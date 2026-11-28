@@ -1,5 +1,6 @@
 import {
   ArchiveIcon,
+  ArrowCounterClockwiseIcon,
   ArrowsLeftRightIcon,
   ClockCounterClockwiseIcon,
   DownloadSimpleIcon,
@@ -19,7 +20,8 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { archiveSurveyProjectAction } from "../actions";
+import { archiveSurveyProjectAction, bringBackSurveyVersionAction } from "../actions";
+import { ConfirmAction } from "@/components/ui/confirm-action";
 import { Card, CardTitle, Notice, PageHeader } from "@/components/app/primitives";
 import { LotsEditor } from "@/components/survey/boundary-editor";
 import { FindingsList } from "@/components/survey/findings";
@@ -578,6 +580,27 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                       <ArrowsLeftRightIcon size={16} weight="bold" aria-hidden />
                       Compare with version {data.drawing.version}
                     </Link>
+                  ) : null}
+                  {/* Stage 307, ADR 0312: an earlier version saved as the newest, so an update is undone as a whole. Every version is kept. */}
+                  {v.version < data.drawing.version && !sample ? (
+                    <ConfirmAction
+                      className="basis-full"
+                      action={bringBackSurveyVersionAction}
+                      fields={{ projectId, baseVersion: data.drawing.version, version: v.version }}
+                      trigger={
+                        <>
+                          <ArrowCounterClockwiseIcon size={16} weight="bold" aria-hidden />
+                          Bring back version {v.version}
+                        </>
+                      }
+                      triggerVariant="ghost"
+                      question={`Make the plan as it was at version ${v.version}? It's saved as a new version; version ${data.drawing.version} and every other stay in the history, so you can bring them back too. The points stay as imported.`}
+                      confirmLabel={`Bring back version ${v.version}`}
+                      pendingLabel="Bringing it back…"
+                      keepLabel="Keep the plan as it is"
+                      danger={false}
+                      disabledReason={readOnly}
+                    />
                   ) : null}
                 </li>
               ))}

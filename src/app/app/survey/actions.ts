@@ -478,6 +478,33 @@ export async function addToSurveyPlanAction(input: z.input<typeof addInput>): Pr
 }
 
 /**
+ * "Bring back version N" (stage 307, ADR 0312): an earlier version of the plan saved as the newest, as it was, so an update or a run of
+ * changes is undone as a whole. Nothing is lost: every version stays in the history, so the one brought back from can be brought back
+ * too. Points never change between versions, and those imported since stay in the project; the plan as it was simply doesn't draw them.
+ * Only on the version the surveyor saw, and only a version that can still be read.
+ */
+export async function bringBackSurveyVersionAction(_prev: { status: string }, form: FormData): Promise<{ status: "idle" } | { status: "error"; message: string } | { status: "done"; message: string }> {
+  const projectId = String(form.get("projectId") ?? "");
+  const baseVersion = Number(form.get("baseVersion"));
+  const version = Number(form.get("version"));
+  if (!uuid.safeParse(projectId).success || !Number.isInteger(baseVersion) || !Number.isInteger(version) || version < 1 || version >= baseVersion) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const g = await writer();
+  if (!g.ok) return { status: "error", message: g.message };
+  const data = await loadSurveyProject(g.w.user, g.w.actor.orgId, projectId);
+  if (!data) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
+  if (data.drawing.version !== baseVersion) return { status: "error", message: SURVEY_MESSAGES.VERSION_CONFLICT };
+  const earlier = await loadSurveyDrawing(g.w.user, projectId, version);
+  if (!earlier) return { status: "error", message: `Version ${version} isn't in this plan's history.` };
+  if (!earlier.readable) return { status: "error", message: `Version ${version}'s saved settings can't be read any more, so it can't be brought back.` };
+  const next = tidy(pruneProvenance(structuredClone(earlier.document)), data);
+  if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: `Version ${version} doesn't pass today's checks of a plan, so it can't be brought back as it was. Compare it with the latest and make the changes on the plan.` };
+  const saved = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId, baseVersion, document: next, note: `Brought back version ${version}` });
+  if (!saved.ok) return { status: "error", message: saved.message };
+  revalidatePath(`/app/survey/${projectId}`);
+  return { status: "done", message: `Version ${version} is back, saved as version ${saved.value}. Every version is kept, so version ${baseVersion} can be brought back too.` };
+}
+
+/**
  * Finishes a Generate Plan run that was cut off after its files were imported (stage 235): the project keeps every imported file,
  * so the plan is drawn from its points now, as the run would have. The run's record says so, or, when it can no longer be written
  * (the sweep closed it), a new record does. Sketch photos aren't kept until they're read, so a cut-off read is read again from the

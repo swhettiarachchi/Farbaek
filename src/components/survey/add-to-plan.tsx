@@ -1,11 +1,12 @@
 "use client";
 
-import { CheckCircleIcon, FileTextIcon, ImageIcon, UploadSimpleIcon, WarningCircleIcon, XIcon } from "@/components/icons";
+import { ArrowCounterClockwiseIcon, CheckCircleIcon, FileTextIcon, ImageIcon, UploadSimpleIcon, WarningCircleIcon, XIcon } from "@/components/icons";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import { readSketchesAction, readTitleIntoPlanAction } from "@/app/app/survey/ai-actions";
-import { addToSurveyPlanAction, type AddState } from "@/app/app/survey/actions";
+import { addToSurveyPlanAction, bringBackSurveyVersionAction, type AddState } from "@/app/app/survey/actions";
+import { ConfirmAction } from "@/components/ui/confirm-action";
 import { SKETCH_LIMITS, sketchTooSmall } from "@/core/survey/autosurvey/sketch";
 import { START_LIMITS, kindOfUpload, notReadYet, readSurveyFile, type FileRead } from "@/core/survey/autosurvey/start";
 import { conflictSaid, pointConflicts } from "@/core/survey/autosurvey/update";
@@ -279,9 +280,29 @@ export function AddToPlan({ projectId, baseVersion, crsId, known, keptSketches, 
             </p>
           ))}
           {outcome.version !== outcome.before ? (
-            <Link href={`/app/survey/${projectId}?step=history&compare=${outcome.before}`} className="w-fit font-medium text-accent underline-offset-2 hover:underline">
-              See what changed since version {outcome.before}
-            </Link>
+            <>
+              <Link href={`/app/survey/${projectId}?step=history&compare=${outcome.before}`} className="w-fit font-medium text-accent underline-offset-2 hover:underline">
+                See what changed since version {outcome.before}
+              </Link>
+              {/* Stage 307: the update undone as a whole, the plan as it was before it saved as the newest. The points stay imported. */}
+              <ConfirmAction
+                action={bringBackSurveyVersionAction}
+                fields={{ projectId, baseVersion: outcome.version, version: outcome.before }}
+                trigger={
+                  <>
+                    <ArrowCounterClockwiseIcon size={16} weight="bold" aria-hidden />
+                    Undo this update
+                  </>
+                }
+                triggerVariant="ghost"
+                question={`Make the plan as it was at version ${outcome.before}, before this update? It's saved as a new version, and the update stays in the history. The points added stay in the project, unused.`}
+                confirmLabel={`Bring back version ${outcome.before}`}
+                pendingLabel="Bringing it back…"
+                keepLabel="Keep the update"
+                danger={false}
+                disabledReason={readOnly}
+              />
+            </>
           ) : null}
         </div>
       ) : null}

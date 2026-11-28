@@ -44,7 +44,7 @@ This page maps every requirement to the code, says plainly what isn't built, and
 | Extra measurements, corrections, changed boundaries or features | Lots step, Plan step editor, the assistant (spoken or typed), one-press corrections | Built |
 | Find what changed and update only the affected parts | `updateForNewPoints`: only what the new points change is redrawn; anything confirmed, edited or taken off stays, and is said (stage 306) | Built |
 | Recalculate and validate | Every save is checked again; geometry is worked out from the points each time | Built |
-| History, traceability, undo and redo | Append-only versions with notes, the History step compares any version with the latest in words, sources with SHA-256, provenance per item, undo and redo in the editor | **Partly**: no way to go back to an earlier version |
+| History, traceability, undo and redo | Append-only versions with notes, the History step compares any version with the latest in words, sources with SHA-256, provenance per item, undo and redo in the editor; any earlier version brought back in one press, and an update undone from its summary (stage 307, ADR 0312) | Built |
 | A simple update experience | One card, one press, what changed said with a link to the comparison (stage 306) | Built |
 
 ## 4. The frontend
