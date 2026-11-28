@@ -515,6 +515,8 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
 
   // ---- Lines: matched, classified, tested against the coordinates.
   const lines: LineRef[] = [];
+  // Lines drawn straight past a number written twice (stage 308): what the lot's card says when it's built from one.
+  const straightened = new Map<string, string>();
   // Lines the sketch draws that couldn't be drawn (a number not surveyed, one point twice, crossing itself), with the points they did match.
   const dropped: { line: SketchLine; ids: Set<string> }[] = [];
   // Square corners drawn without a number (stage 262), from the lines that match.
@@ -606,6 +608,78 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       settled,
     };
     lines.push({ line, points: mt.points, closes: mt.closes, kind: cls.kind, written: cls.fromWriting, proposal });
+  }
+
+  // ---- A number on a line that is written twice on the sketch, at its own point and again beside its neighbour on the line, and that
+  // alone makes the line cross others where no number is when taken at its own point (stage 308, ADR 0313): the one on the line is the
+  // copy beside its neighbour, so the line runs straight from the number before it to the number after. On the owner's real job a "10"
+  // written beside 20 on the boundary's jog made 18-10-20 cut across three walls of the house. Said on the line, which waits for the
+  // surveyor; never a line's ends, a closed or curved line, or a number that isn't written twice.
+  {
+    const copies = misplacedNumbers(options.placed ?? [], points).filter((m) => m.alsoAtOwn && m.pointId);
+    const legsOf = (l: LineRef) => {
+      const pts = l.closes && l.points.length > 2 ? [...l.points, l.points[0]!] : l.points;
+      return pts.slice(1).map((q, i) => [pts[i]!, q] as const);
+    };
+    const others = (self: LineRef) => lines.filter((o) => o !== self && o.proposal && o.line.style !== "dashed");
+    const crossesOthers = (self: LineRef, a: SurveyPoint, b: SurveyPoint) => others(self).some((o) => legsOf(o).some(([c, d]) => crossesAway(a, b, c, d)));
+    // The line's own legs too: the straight leg must not cross the rest of the line.
+    const crossesItself = (pts: readonly SurveyPoint[]) => pts.slice(1).some((b, i) => pts.slice(1).some((d, j) => Math.abs(i - j) > 1 && crossesAway(pts[i]!, b, pts[j]!, d)));
+    for (const ref of lines) {
+      // Only a straight line read as drawn: never a dashed one (they pass over others), a curved one, or a closed one (stage 308 review).
+      if (!ref.proposal || ref.closes || ref.line.style === "dashed" || ref.line.style === "curved" || ref.proposal.arcs.length > 0 || copies.length === 0) continue;
+      for (let k = 1; k + 1 < ref.points.length; k++) {
+        const [before, v, after] = [ref.points[k - 1]!, ref.points[k]!, ref.points[k + 1]!];
+        // The copy on this line's own photo, beside a neighbour on the line.
+        const copy = copies.find((m) => m.file === ref.line.file && m.pointId === v.pointId && (m.likely === before.pointId || m.likely === after.pointId));
+        if (!copy || !(crossesOthers(ref, before, v) || crossesOthers(ref, v, after)) || crossesOthers(ref, before, after) || before.id === after.id) continue;
+        const straight = [...ref.points.slice(0, k), ...ref.points.slice(k + 1)];
+        const newId = itemId("line", straight.map((p) => p.id));
+        // Never two lines with one id (stage 308 review): another line already drawn straight there, of the same kind, is this line, read
+        // twice; of another kind, the reading is left as read and its crossing asked about.
+        const twin = lines.find((o) => o !== ref && o.proposal?.id === newId);
+        if (crossesItself(straight) || (twin && (twin.kind !== ref.kind || twin.proposal!.code !== ref.proposal.code))) continue;
+        const crossed = others(ref).filter((o) => o !== twin && legsOf(o).some(([c, d]) => crossesAway(before, v, c, d) || crossesAway(v, after, c, d)));
+        const oldId = ref.proposal.id;
+        if (twin) {
+          twin.proposal!.from.push(...ref.proposal.from.filter((x) => !twin.proposal!.from.includes(x)));
+          twin.proposal!.evidence.push(`Also drawn on the sketch as ${list(ref.line.points)}: ${v.pointId} is written there beside ${copy.likely} as well as at its own point, and taken at point ${v.pointId} that line would cross ${list(crossed.map((o) => `the line through ${list(ids(o.points))}`))} where no number is, so it's read as this line.`);
+          for (const q of questions) {
+            if (q.item === oldId) q.item = newId;
+            if (q.lines) q.lines = [...new Set(q.lines.map((x) => (x === oldId ? newId : x)))];
+          }
+          for (const o of crossed) {
+            o.proposal!.settled = false;
+            o.proposal!.level = "check";
+            o.proposal!.evidence.push(`The line ${list(ref.line.points)} on the sketch would cross it where no number is if ${v.pointId} on it were read at point ${v.pointId}; it was read as the line through ${list(ids(straight))} instead. If this line's numbers are the misread ones, correct it on the Lots step.`);
+          }
+          straightened.set(newId, `the line ${list(ref.line.points)} on the sketch is read as this one through ${list(ids(straight))}, its ${v.pointId} being the one written beside ${copy.likely}: check it on the sketch.`);
+          ref.proposal = null;
+          break;
+        }
+        ref.points = straight;
+        ref.proposal.points = straight;
+        ref.proposal.id = newId;
+        ref.proposal.level = "check";
+        ref.proposal.settled = false;
+        ref.proposal.evidence.push(
+          `${v.pointId} is written on the sketch at its own point and again beside ${copy.likely}. Taken at point ${v.pointId}, this line would cross ${list(crossed.map((o) => `the line through ${list(ids(o.points))}`))} where no number is, so the ${v.pointId} on it is read as the one beside ${copy.likely}: drawn from ${before.pointId} straight to ${after.pointId}. Check it on the sketch.`,
+        );
+        // What was asked about the line goes with it under its new id (its kind, stage 308 review).
+        for (const q of questions) {
+          if (q.item === oldId) q.item = newId;
+          if (q.lines) q.lines = q.lines.map((x) => (x === oldId ? newId : x));
+        }
+        // The misread may be in a line it crossed instead: each waits for the surveyor, and says why.
+        for (const o of crossed) {
+          o.proposal!.settled = false;
+          o.proposal!.level = "check";
+          o.proposal!.evidence.push(`The line through ${list(ids(straight))} would cross it where no number is if ${v.pointId} on it were read at point ${v.pointId}; it was read as the ${v.pointId} beside ${copy.likely} instead. If this line's numbers are the misread ones, correct it on the Lots step.`);
+        }
+        straightened.set(newId, `${v.pointId} on the line ${list(ids([before, v, after]))} is read as the ${v.pointId} written beside ${copy.likely}, so the line runs from ${before.pointId} straight to ${after.pointId}: check it on the sketch.`);
+        k--;
+      }
+    }
   }
 
   // ---- The lot: a lot area with numbered corners, else the largest closed cycle the boundary lines make.
@@ -1091,6 +1165,14 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
             ? `Its corner ${m.label} is also written on the sketch beside where ${m.likely} would be; the ${m.label} written at its own point was taken.`
             : `Its corner ${m.label} may be misread: it's written on the sketch ${m.likelyWritten ? `far from where point ${m.label} would be` : `where point ${m.likely} would be`}.`,
         );
+    // A line of the lot drawn straight past a number written twice (stage 308 review): said on the lot's card too.
+    for (const l of lines) {
+      const said = l.proposal ? straightened.get(l.proposal.id) : undefined;
+      if (said && ofLot(l)) {
+        lot.evidence.push(`Its outline uses a line read past a number: ${said}`);
+        lot.level = "check";
+      }
+    }
     if (lot.evidence.some((e) => e.includes("may be misread"))) lot.level = "check";
   }
   // ---- Square corners without numbers (stage 262, ADR 0270): squared to the longest surveyed line at either of their points, as a
