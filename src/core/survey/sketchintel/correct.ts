@@ -10,7 +10,7 @@
  */
 import type { SketchReading } from "../autosurvey/sketch";
 import type { SurveyDocument } from "../document";
-import { numberKey, type SketchCorrection } from "./corrected";
+import { correctedReadings, numberKey, type SketchCorrection } from "./corrected";
 import { applySketch, sketchItemId } from "./apply";
 import type { SketchInterpretation } from "./interpret";
 import type { SurveyPoint } from "../parcel";
@@ -24,7 +24,7 @@ export { correctedDrawing, correctedReadings, numberKey, type SketchCorrection }
  * Recorded with no person (`by: null`), so every screen says they're Farbaek's; what they draw waits for the surveyor like everything
  * the sketch draws, and each is put back in one press. One round only: a correction never leads to another without the surveyor.
  */
-export function autoCorrections(questions: readonly { suggest?: { file: string; reading: string; label: string; to: string } }[], readings: readonly SketchReading[], at: Date): SketchCorrection[] {
+export function autoCorrections(questions: readonly { suggest?: { file: string; reading: string; label: string; to: string } }[], readings: readonly SketchReading[], at: Date, existing: readonly SketchCorrection[] = []): SketchCorrection[] {
   const out: SketchCorrection[] = [];
   // A number written more than once on its photo can't be corrected at one place: a correction renumbers every copy.
   const written = (file: string, text: string) => readings.filter((r) => r.file === file && r.kind === "point" && numberKey(r.text) === numberKey(text)).length;
@@ -33,6 +33,10 @@ export function autoCorrections(questions: readonly { suggest?: { file: string; 
     if (!s) continue;
     const raw = readings.find((r) => r.id === s.reading && r.file === s.file && r.kind === "point");
     if (!raw || written(s.file, raw.text) > 1 || out.some((c) => c.file === s.file && numberKey(c.label) === numberKey(raw.text))) continue;
+    // The number it would become is written on the photo too, somewhere else (stage 309): both points are on the sketch, so the place
+    // only asks. A house's corners 14 and 17, close on the ground, are written close on the sketch, and a sketch isn't drawn to scale.
+    // Counted as the numbers now read, with the corrections already made (a re-read keeps them, stage 306).
+    if (correctedReadings(readings, existing).some((r) => r.file === s.file && r.kind === "point" && r.id !== raw.id && numberKey(r.text) === numberKey(s.to))) continue;
     out.push({ file: s.file, label: raw.text, to: s.to, by: null, at: at.toISOString() });
   }
   // Two numbers on one photo corrected to the same point would join two corners into one: neither is made.
@@ -49,7 +53,7 @@ export function withAutoCorrections(doc: SurveyDocument, points: readonly Survey
   if (!sketch || !asRead) return { document: doc, corrections: [] };
   // A sketch that may be another job's (stage 303) is never corrected by Farbaek: where its numbers are written says nothing about this job.
   if (looksLikeAnotherJob(strangeNumbers(asRead))) return { document: doc, corrections: [] };
-  const plain = autoCorrections(asRead.questions, sketch.readings, at);
+  const plain = autoCorrections(asRead.questions, sketch.readings, at, sketch.corrections ?? []);
   if (plain.length === 0) return { document: doc, corrections: [] };
   const corrected: SurveyDocument = { ...doc, sketch: { ...sketch, corrections: [...(sketch.corrections ?? []), ...plain] } };
   const after = interpretDocument(corrected, points);
