@@ -11,6 +11,8 @@ import { hasInvisible } from "@/core/survey/import/delimited";
 import { acceptCheck, sketchCheckSchema, type CheckItem, type SketchCheck } from "@/core/survey/sketchintel/verify";
 import { SKETCH_CHECK_PROMPT, sketchCheckMessage, type SketchCheckOutcome, type SketchChecker } from "@/server/ai/sketch-checker";
 import { mergeSketchReads } from "@/core/survey/autosurvey/sketch-merge";
+import { mergeSettled, settleRead, settleRivals } from "@/core/survey/autosurvey/line-places";
+import type { SurveyPoint } from "@/core/survey/parcel";
 import type { ProviderUsage } from "@/server/ai/contract-drafter";
 import { TIERS, tierModels } from "@/core/agent/routing";
 import { routeModel } from "@/server/ai/routing";
@@ -50,7 +52,7 @@ type Deps = WriteDeps & AiUsageDeps & FreeUsageDeps & SurveyDraftDeps;
 export async function readFieldSketches(
   deps: Deps,
   source: ModelSource<SketchReader>,
-  input: { orgId: string; userId: string; projectId: string; images: readonly SketchImage[]; now: Date },
+  input: { orgId: string; userId: string; projectId: string; images: readonly SketchImage[]; now: Date; points?: readonly SurveyPoint[] },
 ): Promise<WriteResult<SketchRecord>> {
   const role = await requireContributor(deps, input.orgId);
   if (!role.ok) return role;
@@ -84,10 +86,23 @@ export async function readFieldSketches(
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage, reason: "failed" });
     return fail(first.failure === "PROVIDER_BUSY" ? "AI_BUSY" : first.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", FAILURES[first.failure]);
   }
-  const outcome = { ok: true as const, output: mergeSketchReads(worked[0]!.output, ...worked.slice(1).map((w) => w.output)), usage: usage ?? worked[0]!.usage };
+  // Each read's numbers settled by where they're written (stage 312, ADR 0316), before the reads are merged; then the numbers two reads
+  // gave differently at one place. Without the points, a line's ? only splits it.
+  const files = images.map((i) => i.name);
+  const settledReads = worked.map((w) => settleRead(w.output, input.points ?? [], files));
+  const rivals = settleRivals(mergeSketchReads(settledReads[0]!.output, ...settledReads.slice(1).map((s) => s.output)), input.points ?? [], files);
+  // Only what the record can keep: one entry it can't must never fail the whole read.
+  const fits = (s: string) => s.trim().length > 0 && s.length <= 32;
+  const settled = mergeSettled([...settledReads.map((s) => s.settled), rivals.settled])
+    .flatMap((s) => {
+      const along = (s.along ?? []).filter(fits).slice(0, 4);
+      return files[s.image] !== undefined && fits(s.read) && fits(s.to) ? [{ file: files[s.image]!, x: Math.round(s.x), y: Math.round(s.y), read: s.read, to: s.to, how: s.how, reads: Math.min(s.reads, 9), ...(along.length > 0 ? { along } : {}) }] : [];
+    })
+    .slice(0, 60);
+  const outcome = { ok: true as const, output: rivals.output, usage: usage ?? worked[0]!.usage };
   let record: SketchRecord;
   try {
-    record = sketchRecordSchema.parse(acceptSketch(outcome.output, images.map((i) => i.name), outcome.usage.model, input.now));
+    record = sketchRecordSchema.parse({ ...acceptSketch(outcome.output, files, outcome.usage.model, input.now), ...(settled.length > 0 ? { settled } : {}) });
   } catch {
     // A failure in Farbaek's own checks is never charged.
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });

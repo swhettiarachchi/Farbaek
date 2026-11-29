@@ -17,7 +17,7 @@ This page maps every requirement to the code, says plainly what isn't built, and
 | --- | --- | --- |
 | Analyse every coordinate and survey data file | `import/detect.ts` (format from the content), one strict reader per format in `import/*`, every file read again on the server | Built |
 | Understand sketches, handwriting, numbers, measurements, symbols | Claude reads each sketch three times side by side (`server/survey/sketches.ts`, ADRs 0260, 0265). Readings and the drawing's lines, symbols and areas are kept as written (`autosurvey/sketch.ts`) | Built |
-| Match the sketch to the surveyed coordinates | Numbers matched to points; where each is written checked against the coordinates (`photoPlaces`); a number written where another point belongs is asked about and corrected in one press (ADRs 0255, 0257, 0260) | Built |
+| Match the sketch to the surveyed coordinates | Numbers matched to points; where each is written checked against the coordinates (`photoPlaces`); a number written where another point belongs is asked about and corrected in one press (ADRs 0255, 0257, 0260); each line's numbers settled by where they're written, so a turned 6 or 9 and a corner whose number can't be read still join the right points (stage 312, ADR 0316) | Built |
 | Identify boundaries, walls, roads, buildings, access | `sketchintel/interpret.ts`: the lot, lines by kind, roads with their width, a house as the room its walls close round, joins offered (ADRs 0249, 0262, 0309, 0310); field codes (`autodraft.ts`, `fieldToFinish.ts`) | Built |
 | How the sources relate | Sketch against instrument, file against file (`pointClashes`), observations against coordinates; the second reading checks the plan against the photo (ADR 0271) | Built |
 | Missing information, inconsistencies, conflicts | 59+ server checks (`qc.ts`), the "Needs you" list (`exceptions.ts`), measurements on the sketch against the coordinates, another job's sketch, a too-small photo | Built |
@@ -80,7 +80,7 @@ Each stage is its own branch and PR, with tests, a fresh review, an ADR where a 
    - says what changed, with a link to the comparison.
 2. **Stage 307, go back to an earlier version.** One press on the History step saves an earlier version as the newest, so an update can be undone as a whole.
 3. **Stage 311, the boundaries described from the drawing (done, ADR 0315).** The names of adjoining lands written on the sketch are placed beside the lot's sides. North, East, South and West are then filled from those names, the roads and the Lots step's neighbours, each waiting for the surveyor. A subdivision's outer land is still to come.
-4. **Stage 312, more total station formats.** Topcon, Nikon and Carlson RW5 raw files are read from their published format documents. They are reduced with the same tested code as SDR and GSI, and tested on files laid out from those documents.
+4. **Stage 313, more total station formats.** Topcon, Nikon and Carlson RW5 raw files are read from their published format documents. They are reduced with the same tested code as SDR and GSI, and tested on files laid out from those documents.
 5. **Owner's call:**
    - reading PDFs, Word files and DWG (each a new dependency);
    - the district worked out from the coordinates (a public boundary dataset to download and check).

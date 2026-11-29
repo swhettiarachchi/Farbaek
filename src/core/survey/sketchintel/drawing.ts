@@ -23,7 +23,12 @@ export const SketchDrawingOutput = {
         points: z
           .array(z.string())
           .describe(
-            "The point numbers written along this drawn line, in order from one end to the other, exactly as written: at least its two ends. Where the line passes a numbered point, list that number at its place. Where it turns a square corner with no number, the word corner at that place, between two numbers. Never a number that isn't written at the line.",
+            "The point numbers written along this drawn line, in order from one end to the other, exactly as written: at least its two ends. Where the line passes a numbered point, list that number at its place. Where it turns a square corner with no number, the word corner at that place, between two numbers. Where it ends at or passes a numbered mark whose number can't be read, ? at that place. Never a number that isn't written at the line, and never a guessed one.",
+          ),
+        places: z
+          .array(z.object({ x: z.number(), y: z.number() }))
+          .describe(
+            "Where each entry in points is on the photo, in the same order: for a number, the middle of its writing, as photoX and photoY are given; for corner or ?, the place on the line. Same 0 to 1000 units across and down the photo as given. Approximate is fine.",
           ),
         label: z.string().describe("Writing along or beside this line, exactly as written: MW, fence, drain, a road's name, an owner's name. Empty when nothing is written there."),
         style: z.enum(SKETCH_LINE_STYLES).describe("single; double (two parallel lines, as walls are drawn); dashed; hatched (short marks across it); crossed (x marks along it); curved; other"),
@@ -90,7 +95,7 @@ export type SketchDrawing = z.infer<typeof sketchDrawingSchema>;
 
 export interface DrawingAnswer {
   /** `reads`: when the photos were read more than once and merged, how many of the reads drew the line (stage 257); never the model's. */
-  lines: { image: number; points: string[]; label: string; style: string; closes: boolean; certain: boolean; reads?: number; runsOn?: string }[];
+  lines: { image: number; points: string[]; label: string; style: string; closes: boolean; certain: boolean; reads?: number; runsOn?: string; places?: ({ x: number; y: number } | null)[] }[];
   symbols: { image: number; kind: string; label: string; at: string }[];
   areas: { image: number; label: string; around: string[] }[];
 }

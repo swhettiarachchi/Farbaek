@@ -260,7 +260,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   const job = jobRow && jobRow.state === "running" ? JobTracker.resume(p.admin, p.common.orgId, jobRow) : null;
   const end = async (state: "done" | "failed", detail: string) => job?.stage("sketches", state, detail);
   const source = { family: "anthropic" as const, create: (s: { model: string }) => createAnthropicSketchReader({ model: s.model, client: p.client }) };
-  const r = await readFieldSketches(p.ai.deps, source, { orgId: p.common.orgId, userId: p.common.userId, projectId, images, now: new Date() });
+  const r = await readFieldSketches(p.ai.deps, source, { orgId: p.common.orgId, userId: p.common.userId, projectId, images, now: new Date(), points: p.data.points });
   if (!r.ok) {
     await end("failed", r.message);
     return { status: "error", message: r.message };

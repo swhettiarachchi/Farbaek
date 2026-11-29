@@ -23,6 +23,8 @@ import { roadWidth } from "../roads";
 import { printable } from "./apply";
 import { buildingEntry, classifyArea, classifyLine, isRoadName, LAYER_OF, namesKind, symbolEntry, type LineKind, type SketchHabit } from "./classify";
 import type { SketchArea, SketchDrawing, SketchLine } from "./drawing";
+import { numbersBeside } from "./beside";
+import { numberKey } from "./corrected";
 import { indexPoints, matchNote, matchPoint, type PointIndex } from "./match";
 import { facesOf, within, type Face } from "./faces";
 import { misplacedNumbers, photoPlaces, type PlacedNumber } from "./placement";
@@ -45,6 +47,11 @@ export interface InterpretOptions {
   widths?: readonly string[];
   /** Road names written in the readings, as written: with one, a road between two surveyed sides can be drawn (stage 243). */
   roadNames?: readonly string[];
+  /**
+   * Numbers Farbaek settled by where they're written (stage 312, ADR 0316), from the sketch record: a line through one says so, asks the
+   * surveyor to look, and never joins the lines confirmed together in one press.
+   */
+  settled?: readonly { file: string; read: string; to: string; how: "unread" | "misread" | "rival"; reads?: number; along?: readonly string[] }[];
   /** Roads read on the sketch written only as a code of the plan's list that could also be short for a road (stage 311): drawn without a name. */
   roadAsCode?: readonly string[];
   /**
@@ -208,6 +215,14 @@ type JoinTries = { single: (JoinTry & { faces: Face[] })[]; together: { pairs: J
 
 /** The longest stroke a read may have missed between two numbers, on the ground, for Farbaek to offer joining them (stage 303). */
 export const JOIN_MAX_M = 1;
+/** What a number settled by its place (stage 312) rests on, for the card of a line through it. */
+function placeWords(s: { read: string; to: string; how: "unread" | "misread" | "rival"; reads?: number }): string {
+  const where = `it's written where point ${s.to} is, going by where the other numbers are written`;
+  if (s.how === "unread") return `The number at ${s.to} couldn't be read on the sketch: ${where}, so Farbaek takes it as ${s.to}.`;
+  if (s.how === "rival") return `The reads gave ${s.read} and ${s.to} for one number: ${where}, so Farbaek reads it as ${s.to}.`;
+  return `${s.to} was read as ${s.read}${(s.reads ?? 1) > 1 ? ` by ${s.reads} reads` : ""}, but ${where}, far from where ${s.read} is, so Farbaek reads it as ${s.to}.`;
+}
+
 const list = (xs: readonly string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
 const ids = (ps: readonly SurveyPoint[]) => ps.map((p) => p.pointId);
 const deg = (r: number) => (r * 180) / Math.PI;
@@ -548,6 +563,14 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     // it or at least two separate reads of the sketch drew it through the same numbers (stage 295: on a hand sketch the reader is rarely
     // sure of any one line, and two reads agreeing is what the lot is built from).
     let settled = mt.exact && (line.certain || ((line.reads ?? 1) >= 2 && !line.points.some((label) => doubtedNumbers.has(`${line.file}|${label}`))));
+    // Numbers on it Farbaek settled by where they're written (stage 312): said, and the line waits for the surveyor's look.
+    // Only where it was settled: on this line between the numbers beside it there. A number settled in a reading alone is said by the reading.
+    const byPlace = (options.settled ?? []).filter((s) => s.file === line.file && (s.along ?? []).length > 0 && line.points.some((p, j) => numberKey(p) === numberKey(s.to) && numbersBeside(line.points, j, line.closes).some((n) => s.along!.includes(n))));
+    for (const s of byPlace) evidence.push(placeWords(s));
+    if (byPlace.length > 0) {
+      level = "check";
+      settled = false;
+    }
     const arcs: ArcRun[] = [];
     let blocked = false;
     if (line.style === "curved" && mt.points.length >= 3) {
@@ -589,6 +612,8 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       continue;
     }
     if (!cls.fromWriting && !cls.fromHabit) ask([line.id], line.file, `What is ${named}? ${cls.why[0]!.toUpperCase()}${cls.why.slice(1)}.`, ["It's drawn as the sketch shows it; confirm what it is, or remove it."], { item: id, answeredBy: "confirm" });
+    if (byPlace.length > 0)
+      ask([line.id], line.file, `On ${named}, Farbaek read ${list(byPlace.map((s) => (s.how === "unread" ? `the number it couldn't read as ${s.to}` : `${s.read} as ${s.to}`)))} by where ${byPlace.length === 1 ? "it's" : "they're"} written on the sketch.`, ["Check it on the sketch: confirm the line if it's right, or correct it on the Lots step."], { item: id, answeredBy: "confirm" });
     const proposal: LineProposal = {
       kind: "line",
       id,

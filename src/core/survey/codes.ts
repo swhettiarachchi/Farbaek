@@ -41,6 +41,8 @@ export const COMMON_CODES: readonly CodeEntry[] = [
   entry("RW", "Retaining Wall", "line"),
   entry("LF", "Live Fence", "line", "dashed"),
   entry("NF", "Net Fence", "line", "dashed"),
+  // A wire fence (stage 312): on the owner's father's second real job, and in his plans' Reference.
+  entry("WF", "Wire Fence", "line", "dashed"),
   entry("U", "Undefined", "line"),
   entry("CP", "Concrete Post", "mark"),
   entry("EP", "Electric Post", "mark"),
@@ -126,9 +128,16 @@ export function commonCodes(): CodeEntry[] {
   return COMMON_CODES.map((c) => ({ ...c }));
 }
 
-/** True while the library is still exactly the common list, so the legend can say it hasn't been reviewed. */
+/**
+ * The common list as plans were given it before: without the wire fence (stage 312). A plan still on one of them is still on the common
+ * list, unchecked, so its legend keeps saying so and it's never carried as a list the surveyor checked.
+ */
+const EARLIER_COMMON_LISTS: readonly (readonly CodeEntry[])[] = [COMMON_CODES.filter((c) => c.code !== "WF")];
+
+/** True while the library is still exactly the common list (as it is, or as an earlier plan was given it), so the legend can say it hasn't been reviewed. */
 export function codesAreCommonList(codes: readonly CodeEntry[]): boolean {
-  return codes.length === COMMON_CODES.length && codes.every((c, i) => JSON.stringify(c) === JSON.stringify(COMMON_CODES[i]));
+  const same = (list: readonly CodeEntry[]) => codes.length === list.length && codes.every((c, i) => JSON.stringify(c) === JSON.stringify(list[i]));
+  return [COMMON_CODES, ...EARLIER_COMMON_LISTS].some(same);
 }
 
 /** The library entry for a point's code, matched exactly first, then ignoring case. */
