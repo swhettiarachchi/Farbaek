@@ -29,6 +29,7 @@ import type { ToolModel } from "@/agent-runtime/models/types";
 import { createLocalRunner, type CommandRunner } from "@/agent-runtime/runners";
 import { AgentWorkspace, materialize } from "@/agent-runtime/workspace";
 import type { DisplayEvent, Effort, ProposalReview, RunDetail, RunSummary } from "../shared/api";
+import { replaceFile } from "./replace-file";
 
 /** What a run needs from Farbaek, model steps included. FarbaekAgentClient fits. */
 export interface RunApi extends GatewayClient {
@@ -159,11 +160,9 @@ export class RunManager {
     return write;
   }
 
-  private async write(run: StoredRun): Promise<void> {
-    const file = path.join(this.runsDir, `${run.id}.json`);
-    await fs.mkdir(this.runsDir, { recursive: true });
-    await fs.writeFile(`${file}.tmp`, JSON.stringify(run), "utf8");
-    await fs.rename(`${file}.tmp`, file);
+  /** One write of a run at a time, in order, each saving the run as it is when its turn comes (a finished run and Submit both save it). */
+  private write(run: StoredRun): Promise<void> {
+    return replaceFile(path.join(this.runsDir, `${run.id}.json`), () => JSON.stringify(run));
   }
 
   /**

@@ -32,6 +32,7 @@ import { RunError, RunManager } from "./runs";
 import { HandoffError, HandoffManager } from "./handoffs";
 import { SecretStore } from "./secrets";
 import { storeDataDir } from "./data-dir";
+import { replaceFile } from "./replace-file";
 
 app.setName("Farbaek Agent");
 // Installed from the Microsoft Store: data outside AppData, which Windows redirects for packages (ADR 0098).
@@ -111,10 +112,9 @@ async function loadSettings(): Promise<void> {
   }
 }
 
-async function saveSettings(): Promise<void> {
-  const file = path.join(dataDir(), "settings.json");
-  await fs.writeFile(`${file}.tmp`, JSON.stringify(settings), "utf8");
-  await fs.rename(`${file}.tmp`, file);
+/** One save at a time, each writing the settings as they are when its turn comes. */
+function saveSettings(): Promise<void> {
+  return replaceFile(path.join(dataDir(), "settings.json"), () => JSON.stringify(settings));
 }
 
 async function appState(): Promise<AppState> {
