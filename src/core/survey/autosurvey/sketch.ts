@@ -170,7 +170,7 @@ export const sketchRecordSchema = z.object({
         y: z.number().int().min(0).max(PHOTO_MAX),
         read: short(32).pipe(z.string().min(1)),
         to: short(32).pipe(z.string().min(1)),
-        how: z.enum(["unread", "misread", "rival"]),
+        how: z.enum(["unread", "misread", "rival", "corner"]),
         reads: z.number().int().min(1).max(9),
         /** For a number on a line: the numbers beside it there, so only a line between them says it was settled. */
         along: z.array(short(32)).max(4).optional(),

@@ -188,6 +188,33 @@ export function auditLots(doc: SurveyDocument, points: readonly SurveyPoint[]): 
       const pct = Math.round((Math.abs(written.m2 - areaM2) / written.m2) * 100);
       doubts.push(`"${written.text}" is written inside it on the sketch, as a surveyor writes the field area, and it measures ${m2(areaM2)}: ${pct}% ${areaM2 < written.m2 ? "less" : "more"}.`);
     }
+    // The field area written outside the plan's only lot (stage 318, ADR 0322): a lot drawn smaller than the land leaves the figure out.
+    // Only one figure, written within the drawing (among the places of the points the plan's lines and lot use: a traverse station far
+    // off never widens it), no larger than all the plan's lines cover, and only when the lot is smaller than it: a figure outside a lot
+    // drawn larger is the neighbour's, or something else.
+    const drawn = [...new Set([...doc.features.flatMap((f) => f.points), ...doc.lots.flatMap((l) => l.points)])].map((id) => byId.get(id)).filter((p): p is SurveyPoint => Boolean(p));
+    if (!written && doc.lots.length === 1 && drawn.length >= 3) {
+      const outside = new Map<string, number>();
+      for (const file of files) {
+        const place = photoPlaces(placed, all, file);
+        if (!place) continue;
+        const photoRing = pts.map(place);
+        const at = drawn.map(place);
+        const [x0, x1, y0, y1] = [Math.min(...at.map((p) => p.x)), Math.max(...at.map((p) => p.x)), Math.min(...at.map((p) => p.y)), Math.max(...at.map((p) => p.y))];
+        for (const r of readings) {
+          if (r.file !== file || !r.photo || r.kind === "point" || r.from || r.to) continue;
+          const v = writtenArea(r.text, points);
+          if (v === null || within(r.photo, photoRing) || r.photo.x < x0 || r.photo.x > x1 || r.photo.y < y0 || r.photo.y > y1) continue;
+          outside.set(r.text.trim(), v);
+        }
+      }
+      const covers = (Math.max(...drawn.map((p) => p.e)) - Math.min(...drawn.map((p) => p.e))) * (Math.max(...drawn.map((p) => p.n)) - Math.min(...drawn.map((p) => p.n)));
+      const [only] = outside.size === 1 ? [...outside] : [];
+      if (only && only[1] <= covers && areaM2 < only[1] * (1 - AREA_DIFFERS)) {
+        const pct = Math.round(((only[1] - areaM2) / only[1]) * 100);
+        doubts.push(`"${only[0]}" is written on the sketch where a surveyor writes the field area, outside the lot as drawn, and the lot measures ${m2(areaM2)}: ${pct}% less. It may leave out part of the land.`);
+      }
+    }
 
     // Corners whose numbers are written far from their points: said beside the doubts.
     const corners = new Set(pts.map((p) => p.pointId));
