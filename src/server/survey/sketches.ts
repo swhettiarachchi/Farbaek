@@ -89,10 +89,12 @@ export async function readFieldSketches(
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage, reason: "failed" });
     return fail(first.failure === "PROVIDER_BUSY" ? "AI_BUSY" : first.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", FAILURES[first.failure]);
   }
-  // Each read's numbers settled by where they're written (stage 312, ADR 0316), before the reads are merged; then the numbers two reads
-  // gave differently at one place. Without the points, a line's ? only splits it.
+  // Each read's numbers settled by where they're written (stage 312, ADR 0316), before the reads are merged; then the numbers the reads
+  // gave differently at one place. Each photo is fitted once, from every read's numbers (stage 317, ADR 0321), so a number one read got
+  // wrong is placed by where the others read it. Without the points, a line's ? only splits it.
   const files = images.map((i) => i.name);
-  const settledReads = worked.map((w) => settleRead(w.output, input.points ?? [], files));
+  const allReads = worked.flatMap((w) => w.output.readings);
+  const settledReads = worked.map((w) => settleRead(w.output, input.points ?? [], files, allReads));
   const rivals = settleRivals(mergeSketchReads(settledReads[0]!.output, ...settledReads.slice(1).map((s) => s.output)), input.points ?? [], files);
   // Only what the record can keep: one entry it can't must never fail the whole read.
   const fits = (s: string) => s.trim().length > 0 && s.length <= 32;
