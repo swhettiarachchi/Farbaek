@@ -9,6 +9,7 @@ import type { SurveyPoint } from "../parcel";
 import { correctedReadings } from "./corrected";
 import { placedNumbers } from "./findings";
 import { photoPlaces } from "./placement";
+import { PHOTO_MAX } from "./check-record";
 import { checkItems } from "./verify";
 
 /** The most places one check asks about: far more than a sketch numbers. */
@@ -26,7 +27,7 @@ export interface CheckPlace {
 }
 
 /**
- * Each surveyed point's place on each photo with a fit, on the photo (0 to 1000 across and down): the points the plan draws first, then
+ * Each surveyed point's place on each photo with a fit, on the photo (in its pixels, across and down): the points the plan draws first, then
  * the rest, so a mark the plan leaves out is looked at too.
  */
 export function checkPlaces(doc: SurveyDocument, points: readonly SurveyPoint[], files: readonly string[]): CheckPlace[] {
@@ -39,10 +40,13 @@ export function checkPlaces(doc: SurveyDocument, points: readonly SurveyPoint[],
   files.forEach((file, image) => {
     const place = photoPlaces(placed, points, file);
     if (!place) return;
+    // On the photo: within its size in pixels when the read kept it (stage 316), else within the largest Farbaek keeps.
+    const size = sketch.sizes?.find((s) => s.file === file);
+    const [w, h] = size ? [size.width, size.height] : [PHOTO_MAX, PHOTO_MAX];
     for (const p of points) {
       const at = place(p);
       const [x, y] = [Math.round(at.x), Math.round(at.y)];
-      if (x >= 0 && x <= 1000 && y >= 0 && y <= 1000) out.push({ point: p.pointId, image, x, y, used: used.has(p.pointId) });
+      if (x >= 0 && x <= w && y >= 0 && y <= h) out.push({ point: p.pointId, image, x, y, used: used.has(p.pointId) });
     }
   });
   return out.sort((a, b) => Number(b.used) - Number(a.used)).slice(0, PLACES_LIMIT);

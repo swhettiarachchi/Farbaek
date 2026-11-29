@@ -4,7 +4,7 @@
  * point belongs, which is the mark of a misread (an upside-down 20 read as 10, where 10 is another point). It is only ever a question:
  * no position is taken from a photo, no number is changed, and nothing is moved.
  *
- * Places are in the photo's own frame, 0 to 1000 across and down, as the reader gave them (approximate). The fit is affine, so a photo
+ * Places are in the photo's own pixels, across and down, as the reader gave them (approximate; stage 316). The fit is affine, so a photo
  * taken turned, at a slant or of a sketch drawn squashed still fits. It's found by consensus, so a few misreads or a far station can't
  * steer it: exact fits through three numbers at a time are tried (all of them for a small sketch, a fixed sample for a large one), the
  * one the most numbers agree with is kept, and least squares over those numbers refines it.
@@ -47,7 +47,7 @@ export interface Misplaced {
 }
 
 /**
- * Farbaek's defaults, in photo units (a thousandth of the photo's width or height): at least six numbers to fit, and that many agreeing
+ * Farbaek's defaults, in the photo's pixels (a sent photo is about 1,000 to 1,500 across): at least six numbers to fit, and that many agreeing
  * with the fit; a number agrees within 120. A number is said to be out of place when it's 150 from its own point and within 80 of
  * another point's place, and nearer that one by half. Measured on one real sketch (ADR 0255): its well-read numbers fit within about 130.
  */
@@ -55,7 +55,8 @@ export const PLACEMENT = { minNumbers: 6, agreeWithin: 120, outOfPlace: 150, nea
 
 type Frame = { e0: number; n0: number; s: number };
 type Affine = { ax: [number, number, number]; ay: [number, number, number] };
-type Pair = { p: SurveyPoint; x: number; y: number };
+/** A number written on the photo, matched to its point; `label` groups the places one number is written at. */
+type Pair = { p: SurveyPoint; x: number; y: number; label: string };
 
 const det3 = (a: readonly number[]) => a[0]! * (a[4]! * a[8]! - a[5]! * a[7]!) - a[1]! * (a[3]! * a[8]! - a[5]! * a[6]!) + a[2]! * (a[3]! * a[7]! - a[4]! * a[6]!);
 
@@ -116,10 +117,10 @@ function leastSquares(pairs: readonly Pair[]): { f: Frame; a: Affine } | null {
   return s ? { f, a: { ax: s[0]!, ay: s[1]! } } : null;
 }
 
-/** A fixed sample of index triples: all of them for up to 14 numbers, else a repeatable pseudo-random set. */
+/** A fixed sample of index triples: all of them for up to 24 numbers, else a repeatable pseudo-random set. */
 function triples(n: number, most: number): [number, number, number][] {
   const out: [number, number, number][] = [];
-  if (n <= 14) {
+  if (n <= 24) {
     for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) for (let k = j + 1; k < n; k++) out.push([i, j, k]);
     return out;
   }
@@ -135,17 +136,34 @@ function triples(n: number, most: number): [number, number, number][] {
   return out;
 }
 
+/**
+ * The numbers that agree with a fit, one place each: a number written at more than one place (read two ways, or written twice) agrees
+ * when any of its places does, by its nearest (stage 316). So a misread copy of a number never stops its own place from counting, and a
+ * number never counts twice. With the sum of each number's distance, capped, to break ties.
+ */
+function agreeing(f: Frame, a: Affine, pairs: readonly Pair[], within: number): { agree: Pair[]; err: number } {
+  const nearest = new Map<string, { q: Pair; d: number }>();
+  for (const q of pairs) {
+    const d = offOf(f, a, q);
+    const was = nearest.get(q.label);
+    if (!was || d < was.d) nearest.set(q.label, { q, d });
+  }
+  const all = [...nearest.values()];
+  return { agree: all.filter((x) => x.d <= within).map((x) => x.q), err: all.reduce((t, x) => t + Math.min(x.d, within), 0) };
+}
+
 /** The fit most of the photo's numbers agree with, refined over them; null when too few agree. */
 function consensus(pairs: readonly Pair[], limits: typeof PLACEMENT): { f: Frame; a: Affine } | null {
   const n = pairs.length;
   const f = frameOf(pairs);
   let best: { a: Affine; agree: Pair[]; err: number } | null = null;
   for (const [i, j, k] of triples(n, limits.triples)) {
-    const a = through(f, [pairs[i]!, pairs[j]!, pairs[k]!]);
+    const three = [pairs[i]!, pairs[j]!, pairs[k]!];
+    // One number can't be at two of the three places.
+    if (new Set(three.map((q) => q.label)).size < 3) continue;
+    const a = through(f, three);
     if (!a) continue;
-    const offs = pairs.map((q) => offOf(f, a, q));
-    const agree = pairs.filter((_, x) => offs[x]! <= limits.agreeWithin);
-    const err = offs.reduce((t, d) => t + Math.min(d, limits.agreeWithin), 0);
+    const { agree, err } = agreeing(f, a, pairs, limits.agreeWithin);
     if (!best || agree.length > best.agree.length || (agree.length === best.agree.length && err < best.err)) best = { a, agree, err };
   }
   if (!best || best.agree.length < limits.minNumbers) return null;
@@ -155,7 +173,7 @@ function consensus(pairs: readonly Pair[], limits: typeof PLACEMENT): { f: Frame
   for (let round = 0; round < 2; round++) {
     const refined = leastSquares(agree);
     if (!refined) break;
-    const now = pairs.filter((q) => offOf(refined.f, refined.a, q) <= limits.agreeWithin);
+    const now = agreeing(refined.f, refined.a, pairs, limits.agreeWithin).agree;
     if (now.length < limits.minNumbers) break;
     fit = refined;
     agree = now;
@@ -165,13 +183,14 @@ function consensus(pairs: readonly Pair[], limits: typeof PLACEMENT): { f: Frame
 
 /** The numbers written on one photo, matched to the survey, and the fit most of them agree with; null when too few agree. */
 function photoFit(here: readonly PlacedNumber[], index: ReturnType<typeof indexPoints>, limits: typeof PLACEMENT) {
-  // A label written twice on one photo can't say which place is its own, and a number two surveyed points share can't say which
-  // point is its own: neither is fitted, and a shared number is never said to be out of place.
+  // A number two surveyed points share can't say which point is its own: it isn't fitted, and is never said to be out of place. A label
+  // written twice on one photo is fitted by whichever of its places agrees (stage 316): a read that gave a 6 as 9 somewhere else
+  // mustn't silence the 6 where it's written.
   const counts = new Map<string, number>();
   for (const p of here) counts.set(p.label, (counts.get(p.label) ?? 0) + 1);
   const matched = here.map((p) => ({ ...p, m: matchPoint(p.label, index) })).filter((x) => x.m.how !== "ambiguous");
-  const pairs = matched.filter((x) => x.m.point && counts.get(x.label) === 1).map((x) => ({ p: x.m.point!, x: x.x, y: x.y }));
-  if (pairs.length < limits.minNumbers) return null;
+  const pairs = matched.filter((x) => x.m.point).map((x) => ({ p: x.m.point!, x: x.x, y: x.y, label: x.m.point!.id }));
+  if (new Set(pairs.map((q) => q.label)).size < limits.minNumbers) return null;
   const fit = consensus(pairs, limits);
   return fit ? { fit, matched, counts } : null;
 }
@@ -181,17 +200,25 @@ function photoFit(here: readonly PlacedNumber[], index: ReturnType<typeof indexP
  * with the fit of the others, else where the fit puts it. Null when too few numbers agree. Only to say which drawn area a label is
  * written in, never a position on the ground.
  */
+/** Fits already worked out, by the numbers placed, the points and the photo: the engine asks again for the same ones (stage 316). */
+const fitsMade = new WeakMap<readonly PlacedNumber[], WeakMap<readonly SurveyPoint[], Map<string, ReturnType<typeof photoFit>>>>();
+
 export function photoPlaces(placed: readonly PlacedNumber[], points: readonly SurveyPoint[], file: string, limits = PLACEMENT): ((p: SurveyPoint) => { x: number; y: number }) | null {
-  const got = photoFit(
-    placed.filter((p) => p.file === file),
-    indexPoints(points),
-    limits,
-  );
+  const byPoints = fitsMade.get(placed) ?? new WeakMap<readonly SurveyPoint[], Map<string, ReturnType<typeof photoFit>>>();
+  fitsMade.set(placed, byPoints);
+  const byFile = byPoints.get(points) ?? new Map<string, ReturnType<typeof photoFit>>();
+  byPoints.set(points, byFile);
+  // Only Farbaek's own limits are kept: a test's own ones are worked out each time.
+  const key = limits === PLACEMENT ? file : null;
+  const got = key !== null && byFile.has(key) ? byFile.get(key)! : photoFit(placed.filter((p) => p.file === file), indexPoints(points), limits);
+  if (key !== null) byFile.set(key, got);
   if (!got) return null;
-  const { fit, matched, counts } = got;
+  const { fit, matched } = got;
   return (p) => {
     const at = placeOf(fit.f, fit.a, p);
-    const own = matched.find((x) => x.m.point?.id === p.id && counts.get(x.label) === 1);
+    // Where its number is written, by the writing nearest the fit's place, when that agrees: a number written twice (one place a
+    // misread) is placed at the writing the fit counts, as the fit counts it (stage 316).
+    const own = matched.filter((x) => x.m.point?.id === p.id).reduce<(typeof matched)[number] | null>((best, x) => (!best || Math.hypot(x.x - at.x, x.y - at.y) < Math.hypot(best.x - at.x, best.y - at.y) ? x : best), null);
     return own && Math.hypot(own.x - at.x, own.y - at.y) <= limits.agreeWithin ? { x: own.x, y: own.y } : at;
   };
 }

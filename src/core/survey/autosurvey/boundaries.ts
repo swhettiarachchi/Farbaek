@@ -30,7 +30,7 @@ export type Side = (typeof SIDES)[number];
 
 /** A road's edge within this of both ends of a side runs along it, metres: a wall's thickness and a little over. */
 export const ALONG_ROAD_M = 0.5;
-/** A name written on a sketch photo at most this far from a side, in the photo's 0 to 1000 units, is beside it. */
+/** A name written on a sketch photo at most this far from a side, in the photo's pixels, is beside it. */
 export const BESIDE_SIDE = 150;
 /** The longest a boundary description may be, as the sheet's field allows. */
 export const BOUNDARY_MAX = 200;

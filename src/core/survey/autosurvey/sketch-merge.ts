@@ -19,7 +19,7 @@ import type { SketchOutputReading, SketchReadOutput } from "./sketch";
 
 type Line = DrawingAnswer["lines"][number];
 
-/** How near two readings of the same writing are on the photo, in its 0 to 1000 units, to be the same one. */
+/** How near two readings of the same writing are on the photo, in its pixels, to be the same one. */
 const SAME_WRITING = 60;
 
 const label = (s: string) => s.trim();

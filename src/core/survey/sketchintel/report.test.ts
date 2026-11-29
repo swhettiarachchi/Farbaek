@@ -25,7 +25,8 @@ const ANSWER: SketchReadOutput = {
     reading({ kind: "dimension", text: "2.5", certain: true, doubt: "", photoX: 400, photoY: 500 }),
     reading({ kind: "feature", text: "MW", near: "5" }),
     reading({ kind: "point", text: "060", photoX: 900, photoY: 880 }),
-    reading({ kind: "point", text: "77", certain: false, doubt: "77 or 71", photoX: 1004, photoY: 20 }),
+    // Off the photo: a place before its left edge (a place past 1000 is a tall photo's pixels, kept since stage 316).
+    reading({ kind: "point", text: "77", certain: false, doubt: "77 or 71", photoX: -4, photoY: 20 }),
     reading({ kind: "road", text: "Station Road", certain: false, doubt: "the first word is faint" }),
   ],
   unreadable: ["a figure along the side from 62 to 61"],
@@ -147,10 +148,13 @@ describe("the interpretation report", () => {
   it("writes Markdown with every section, and the sketch's text escaped", () => {
     const sketch = record();
     sketch.readings.push({ id: "r99", file: "sketch.jpg", kind: "note", text: "a|b <script>", from: "", to: "", near: "" });
-    const md = sketchReportMarkdown(sketchReport({ sketch, points: SYNTH_POINTS, codes, crs: LOCAL, interpretation: null }));
+    // Where on the photo, by its size in pixels (stage 316): a photo 1,000 across and 1,250 down.
+    const md = sketchReportMarkdown(sketchReport({ sketch: { ...sketch, sizes: [{ file: "sketch.jpg", width: 1000, height: 1250 }] }, points: SYNTH_POINTS, codes, crs: LOCAL, interpretation: null }));
     for (const h of ["## Each side of the sketch", "## Point numbers", "## Measurements not along one drawn side", "## Other writing", "## Unclear or uncertain, for the surveyor to decide", "## Seen but not read"]) expect(md).toContain(h);
     expect(md).toContain(`a${String.fromCharCode(92)}|b &lt;script>`);
     expect(md).not.toContain("<script>");
-    expect(md).toContain("| 5 to 41 | double line | MW | 6.00 | The side's measured length | 6.000 m on the grid | Agrees with the survey | Clearly | High | sketch.jpg, 10% across, 80% down |");
+    expect(md).toContain("| 5 to 41 | double line | MW | 6.00 | The side's measured length | 6.000 m on the grid | Agrees with the survey | Clearly | High | sketch.jpg, 10% across, 64% down |");
+    // A read that didn't keep its photo's size says the pixels.
+    expect(sketchReportMarkdown(sketchReport({ sketch, points: SYNTH_POINTS, codes, crs: LOCAL, interpretation: null }))).toContain("sketch.jpg, about 100 across and 800 down, in the photo's pixels |");
   });
 });

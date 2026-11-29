@@ -13,6 +13,8 @@ import { SKETCH_CHECK_PROMPT, sketchCheckMessage, type SketchCheckOutcome, type 
 import { mergeSketchReads } from "@/core/survey/autosurvey/sketch-merge";
 import { mergeSettled, settleRead, settleRivals } from "@/core/survey/autosurvey/line-places";
 import type { CheckPlace } from "@/core/survey/sketchintel/places";
+import { PHOTO_MAX } from "@/core/survey/sketchintel/check-record";
+import { imageSize } from "@/core/chat/files";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import type { ProviderUsage } from "@/server/ai/contract-drafter";
 import { TIERS, tierModels } from "@/core/agent/routing";
@@ -103,7 +105,12 @@ export async function readFieldSketches(
   const outcome = { ok: true as const, output: rivals.output, usage: usage ?? worked[0]!.usage };
   let record: SketchRecord;
   try {
-    record = sketchRecordSchema.parse({ ...acceptSketch(outcome.output, files, outcome.usage.model, input.now), ...(settled.length > 0 ? { settled } : {}) });
+    // Each photo's size, as it was read: a place on it is in these pixels (stage 316).
+    const sizes = images.flatMap((im) => {
+      const s = imageSize(new Uint8Array(im.data));
+      return s && s.width >= 1 && s.height >= 1 && s.width <= PHOTO_MAX && s.height <= PHOTO_MAX ? [{ file: im.name, width: s.width, height: s.height }] : [];
+    });
+    record = sketchRecordSchema.parse({ ...acceptSketch(outcome.output, files, outcome.usage.model, input.now), ...(settled.length > 0 ? { settled } : {}), ...(sizes.length > 0 ? { sizes } : {}) });
   } catch {
     // A failure in Farbaek's own checks is never charged.
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });

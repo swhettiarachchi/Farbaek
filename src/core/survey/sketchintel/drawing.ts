@@ -28,7 +28,7 @@ export const SketchDrawingOutput = {
         places: z
           .array(z.object({ x: z.number(), y: z.number() }))
           .describe(
-            "Where each entry in points is on the photo, in the same order: for a number, the middle of its writing, as photoX and photoY are given; for corner or ?, the place on the line. Same 0 to 1000 units across and down the photo as given. Approximate is fine.",
+            "Where each entry in points is on the photo, in the same order: for a number, the middle of its writing, as photoX and photoY are given; for corner or ?, the place on the line. In the photo's pixels as you see it, as photoX and photoY are given. Approximate is fine.",
           ),
         label: z.string().describe("Writing along or beside this line, exactly as written: MW, fence, drain, a road's name, an owner's name. Empty when nothing is written there."),
         style: z.enum(SKETCH_LINE_STYLES).describe("single; double (two parallel lines, as walls are drawn); dashed; hatched (short marks across it); crossed (x marks along it); curved; other"),

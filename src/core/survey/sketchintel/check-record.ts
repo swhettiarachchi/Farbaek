@@ -4,6 +4,12 @@
  */
 import { z } from "zod";
 
+/**
+ * The largest place on a photo Farbaek keeps, in the photo's own pixels (stage 316): Claude gives where writing is in the pixels of the
+ * photo as it sees it, not on a 0 to 1000 scale, so a tall photo's lower part runs past 1000. Far beyond any photo Farbaek sends.
+ */
+export const PHOTO_MAX = 10_000;
+
 /** The most items one check asks about, and the most missing lines it keeps: far more than a sketch draws. */
 export const CHECK_LIMITS = { items: 120, missing: 40, note: 200, places: 120 } as const;
 
@@ -25,8 +31,8 @@ export const sketchCheckSchema = z.object({
       z.object({
         point: text(32).pipe(z.string().min(1)),
         file: text(200),
-        x: z.number().int().min(0).max(1000),
-        y: z.number().int().min(0).max(1000),
+        x: z.number().int().min(0).max(PHOTO_MAX),
+        y: z.number().int().min(0).max(PHOTO_MAX),
         seen: z.enum(["number", "other_number", "mark", "nothing", "unsure"]),
         written: text(32),
         note: text(CHECK_LIMITS.note),

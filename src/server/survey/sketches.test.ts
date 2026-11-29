@@ -135,6 +135,10 @@ describe("numbers settled by where they're written (stage 312, ADR 0316)", () =>
     if (!r.ok) return;
     expect(r.value.drawing?.lines.map((l) => l.points)).toEqual([["3", "4"]]);
     expect(r.value.settled).toEqual([{ file: "s.jpg", ...at("4"), read: "?", to: "4", how: "unread", reads: 3, along: ["3"] }]);
+    // Each photo's size is kept with the read, from the bytes Claude saw (stage 316).
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x03, 0xc0, 0, 0, 0x05, 0x00, 8, 2, 0, 0, 0]);
+    const sized = await readFieldSketches(fakeDeps().deps, { family: "anthropic", create: () => fakeReader({ ok: true, output: read, usage }) }, { ...input([{ name: "s.jpg", mediaType: "image/png", data: png }]), points });
+    expect(sized.ok && sized.value.sizes).toEqual([{ file: "s.jpg", width: 960, height: 1280 }]);
     // Without the points, the ? only ends the line, which leaves one number: nothing is drawn.
     const bare = await readFieldSketches(fakeDeps().deps, { family: "anthropic", create: () => fakeReader({ ok: true, output: read, usage }) }, input([photo("s.jpg")]));
     expect(bare.ok && bare.value.drawing?.lines).toEqual([]);

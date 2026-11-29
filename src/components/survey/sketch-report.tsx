@@ -5,12 +5,15 @@ import { LocalTime } from "@/components/ui/local-time";
 import { StatusGlyph, type Status } from "@/components/ui/status-badge";
 import type { ReadingStatus } from "@/core/survey/autosurvey/sketch";
 import { CONFIDENCE_RULE, CONFIDENCE_WORDS, HOW_MATCHED, STATUS_WORDS, photoWords, type ReportEntry, type ReportSide, type SketchReport, type UnclearItem } from "@/core/survey/sketchintel/report";
+import { SketchRing } from "./sketch-ring";
+
+type Size = { width: number; height: number } | null;
 
 const GLYPH: Record<ReadingStatus, Status> = { agrees: "done", close: "info", differs: "attention", unmatched: "attention", not_checked: "off" };
 
 /** Where on which photo, as a link to the photo when it's kept, with the place in words. */
-function Where({ file, photo, url }: { file: string; photo: { x: number; y: number } | null; url: string | null }) {
-  const place = photoWords(photo);
+function Where({ file, photo, url, size }: { file: string; photo: { x: number; y: number } | null; url: string | null; size: Size }) {
+  const place = photoWords(photo, size);
   return (
     <span className="text-ink-3">
       {url ? (
@@ -25,18 +28,7 @@ function Where({ file, photo, url }: { file: string; photo: { x: number; y: numb
   );
 }
 
-/** The photo, small, with a ring where the writing is: so the surveyor can see what was read, and where. */
-function Marked({ url, photo, label }: { url: string; photo: { x: number; y: number }; label: string }) {
-  return (
-    <a href={url} target="_blank" rel="noopener noreferrer" className="relative block w-32 shrink-0 overflow-hidden rounded-sm ring-1 ring-line hover:ring-line-strong sm:w-40">
-      {/* eslint-disable-next-line @next/next/no-img-element -- a private photo from Farbaek's own route, read with the person's session */}
-      <img src={url} alt={`The sketch photo, with ${label} ringed`} loading="lazy" className="block h-auto w-full" />
-      <span aria-hidden className="absolute size-6 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-accent" style={{ left: `${photo.x / 10}%`, top: `${photo.y / 10}%` }} />
-    </a>
-  );
-}
-
-function Entry({ e, url }: { e: ReportEntry; url: string | null }) {
+function Entry({ e, url, size }: { e: ReportEntry; url: string | null; size: Size }) {
   return (
     <li className="grid gap-0.5 text-sm">
       <span className="text-ink">
@@ -48,27 +40,27 @@ function Entry({ e, url }: { e: ReportEntry; url: string | null }) {
           {STATUS_WORDS[e.status]}. {e.read === "clear" ? "Read clearly" : `Read with doubt${e.doubt ? `: ${e.doubt}` : ""}`}. How sure: {CONFIDENCE_WORDS[e.confidence].toLowerCase()}.
         </span>
       </span>
-      <Where file={e.file} photo={e.photo} url={url} />
+      <Where file={e.file} photo={e.photo} url={url} size={size} />
     </li>
   );
 }
 
 /** Uncertain items, each with its photo and a ring where it's written, and why it's here. */
-function Unclear({ items, photoUrl }: { items: readonly UnclearItem[]; photoUrl: (file: string) => string | null }) {
+function Unclear({ items, photoUrl, sizeOf }: { items: readonly UnclearItem[]; photoUrl: (file: string) => string | null; sizeOf: (file: string) => Size }) {
   return (
     <ul className="mt-4 grid gap-4">
       {items.map((u, i) => {
         const url = photoUrl(u.file);
         return (
           <li key={`${u.id ?? "x"}-${i}`} className="flex flex-wrap items-start gap-3 sm:flex-nowrap">
-            {url && u.photo ? <Marked url={url} photo={u.photo} label={u.what} /> : null}
+            {url && u.photo ? <SketchRing url={url} photo={u.photo} label={u.what} /> : null}
             <span className="grid min-w-0 gap-0.5 text-sm">
               <span className="flex items-start gap-1.5 font-medium text-ink">
                 <WarningCircleIcon size={16} weight="fill" className={`mt-0.5 shrink-0 ${u.quiet ? "text-ink-3" : "text-caution"}`} aria-hidden />
                 {u.what}
               </span>
               <span className="text-ink-2">{u.reasons.join(" ")}</span>
-              <Where file={u.file} photo={u.photo} url={url} />
+              <Where file={u.file} photo={u.photo} url={url} size={sizeOf(u.file)} />
             </span>
           </li>
         );
@@ -77,7 +69,7 @@ function Unclear({ items, photoUrl }: { items: readonly UnclearItem[]; photoUrl:
   );
 }
 
-function Side({ s, urlOf }: { s: ReportSide; urlOf: (file: string) => string | null }) {
+function Side({ s, urlOf, sizeOf }: { s: ReportSide; urlOf: (file: string) => string | null; sizeOf: (file: string) => Size }) {
   return (
     <li className="grid gap-1 border-t border-line pt-3 first:border-t-0 first:pt-0">
       <span className="text-sm text-ink">
@@ -95,7 +87,7 @@ function Side({ s, urlOf }: { s: ReportSide; urlOf: (file: string) => string | n
       {s.entries.length > 0 ? (
         <ul className="mt-1 grid gap-2">
           {s.entries.map((e) => (
-            <Entry key={e.id} e={e} url={urlOf(e.file)} />
+            <Entry key={e.id} e={e} url={urlOf(e.file)} size={sizeOf(e.file)} />
           ))}
         </ul>
       ) : (
@@ -110,6 +102,7 @@ function Side({ s, urlOf }: { s: ReportSide; urlOf: (file: string) => string | n
  * the point numbers, the other measurements and the writing. Everything here is text from the sketch, shown as text.
  */
 export function SketchReportView({ report: r, photoUrl }: { report: SketchReport; photoUrl: (file: string) => string | null }) {
+  const sizeOf = (file: string): Size => r.sizes.find((s) => s.file === file) ?? null;
   const measured = r.sides.reduce((n, s) => n + s.entries.length, 0) + r.between.length;
   const [needs, quiet] = [r.unclear.filter((u) => !u.quiet), r.unclear.filter((u) => u.quiet)];
   return (
@@ -130,11 +123,11 @@ export function SketchReportView({ report: r, photoUrl }: { report: SketchReport
         <Card>
           <CardTitle icon={QuestionIcon}>For you to decide</CardTitle>
           <p className="mt-1 text-sm text-ink-2">What the survey disagrees with comes first, then what was read with doubt. None of these was used as a fact.</p>
-          {needs.length > 0 ? <Unclear items={needs} photoUrl={photoUrl} /> : <p className="mt-3 text-sm text-ink-2">Nothing needs you here.</p>}
+          {needs.length > 0 ? <Unclear items={needs} photoUrl={photoUrl} sizeOf={sizeOf} /> : <p className="mt-3 text-sm text-ink-2">Nothing needs you here.</p>}
           {quiet.length > 0 ? (
             <div className="mt-4">
               <Disclosure summary={`Also read with doubt (${quiet.length})`} hint="Labels and notes, and measurements the survey agrees with exactly as read. Not used as facts either.">
-                <Unclear items={quiet} photoUrl={photoUrl} />
+                <Unclear items={quiet} photoUrl={photoUrl} sizeOf={sizeOf} />
               </Disclosure>
             </div>
           ) : null}
@@ -160,7 +153,7 @@ export function SketchReportView({ report: r, photoUrl }: { report: SketchReport
         ) : (
           <ul className="mt-4 grid gap-3">
             {r.sides.map((s) => (
-              <Side key={`${s.line}-${s.from}-${s.to}`} s={s} urlOf={photoUrl} />
+              <Side key={`${s.line}-${s.from}-${s.to}`} s={s} urlOf={photoUrl} sizeOf={sizeOf} />
             ))}
           </ul>
         )}
@@ -184,7 +177,7 @@ export function SketchReportView({ report: r, photoUrl }: { report: SketchReport
                 {p.entries.map((e) => (
                   <span key={e.id} className="pl-5 text-ink-3">
                     {e.read === "doubt" ? `Read with doubt${e.doubt ? `: ${e.doubt}` : ""}. ` : ""}
-                    <Where file={e.file} photo={e.photo} url={photoUrl(e.file)} />
+                    <Where file={e.file} photo={e.photo} url={photoUrl(e.file)} size={sizeOf(e.file)} />
                   </span>
                 ))}
               </li>
@@ -198,7 +191,7 @@ export function SketchReportView({ report: r, photoUrl }: { report: SketchReport
           <CardTitle icon={RulerIcon}>Measurements not along one drawn side</CardTitle>
           <ul className="mt-4 grid gap-3">
             {r.between.map((e) => (
-              <Entry key={e.id} e={{ ...e, meaning: e.side ? `${e.meaning}, ${e.side.from} to ${e.side.to}` : e.meaning }} url={photoUrl(e.file)} />
+              <Entry key={e.id} e={{ ...e, meaning: e.side ? `${e.meaning}, ${e.side.from} to ${e.side.to}` : e.meaning }} url={photoUrl(e.file)} size={sizeOf(e.file)} />
             ))}
           </ul>
         </Card>
@@ -209,7 +202,7 @@ export function SketchReportView({ report: r, photoUrl }: { report: SketchReport
           <CardTitle icon={TextTIcon}>Other writing</CardTitle>
           <ul className="mt-4 grid gap-3">
             {r.other.map((e) => (
-              <Entry key={e.id} e={{ ...e, meaning: e.near ? `${e.meaning}, near ${e.near}` : e.meaning }} url={photoUrl(e.file)} />
+              <Entry key={e.id} e={{ ...e, meaning: e.near ? `${e.meaning}, near ${e.near}` : e.meaning }} url={photoUrl(e.file)} size={sizeOf(e.file)} />
             ))}
           </ul>
         </Card>

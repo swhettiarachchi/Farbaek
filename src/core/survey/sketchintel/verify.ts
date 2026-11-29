@@ -236,10 +236,25 @@ export function sketchCheckFindings(doc: SurveyDocument, points: readonly Survey
   const places = check.places ?? [];
   // A point whose own number any photo shows where it falls is where the sketch has it: one photo's blank margin doesn't doubt it.
   const shown = new Set(places.filter((v) => v.seen === "number").map((v) => v.point));
+  // When the check finds its own number at fewer than a third of the plan's points it looked at, the places it was given can't be where
+  // the numbers are (a fit gone wrong, or a photo read in another frame): none of them doubts the plan, and that's said (stage 316).
+  const decisive = new Set(["number", "other_number", "nothing"]);
+  const usedPoints = [...new Set(places.filter((v) => usedNow.has(v.point) && v.used !== false && decisive.has(v.seen)).map((v) => v.point))];
+  const found = usedPoints.filter((p) => shown.has(p)).length;
+  const placesWrong = usedPoints.length >= 3 && found * 3 < usedPoints.length;
+  if (placesWrong)
+    out.push({
+      code: "SKETCH_PLACES_UNUSABLE",
+      severity: "information",
+      message: `The check didn't find most of the plan's points' numbers where Farbaek placed them on the sketch (${found} of ${usedPoints.length}), so what it saw at each place isn't used.`,
+      target: { kind: "project" },
+      action: "Compare the plan's points with the sketch yourself; the lines and the lot were still checked.",
+      blocks: [],
+    });
   const spoken = new Set<string>();
   places.forEach((v, i) => {
     const key = `check:p${i}`;
-    if (shown.has(v.point) || spoken.has(v.point)) return;
+    if (placesWrong || shown.has(v.point) || spoken.has(v.point)) return;
     // Only a point the plan drew when it was checked, and draws now: a check never doubts what it wasn't asked about.
     if (usedNow.has(v.point) && v.used !== false && (v.seen === "other_number" || v.seen === "nothing")) {
       spoken.add(v.point);
