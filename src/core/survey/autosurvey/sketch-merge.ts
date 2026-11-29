@@ -145,6 +145,12 @@ const near = (a: SketchOutputReading, b: SketchOutputReading) =>
 const sameReading = (a: SketchOutputReading, b: SketchOutputReading) =>
   a.image === b.image && a.kind === b.kind && norm(a.text) === norm(b.text) && label(a.from) === label(b.from) && label(a.to) === label(b.to) && near(a, b);
 
+/**
+ * What a reading says when another read gave the same writing differently: how the writing is settled by its place later (stage 312)
+ * knows two readings for one writing, and never two numbers written side by side.
+ */
+export const rivalDoubt = (text: string, other: string) => `read once as ${text} and once as ${other}`;
+
 /** Two readings of the same kind written at the same place, as both reads placed them, that say different things: a 6 and a 9. */
 const rival = (a: SketchOutputReading, b: SketchOutputReading) =>
   a.image === b.image && a.kind === b.kind && norm(a.text) !== norm(b.text) && a.photoX !== undefined && a.photoY !== undefined && b.photoX !== undefined && b.photoY !== undefined && Math.hypot(a.photoX - b.photoX, a.photoY - b.photoY) <= SAME_WRITING / 2;
@@ -163,9 +169,9 @@ export function mergeReadings(first: readonly SketchOutputReading[], second: rea
       for (const x of out.slice(0, fromFirst)) {
         if (!rival(x, added)) continue;
         x.certain = false;
-        x.doubt = `read once as ${x.text} and once as ${added.text}`;
+        x.doubt = rivalDoubt(x.text, added.text);
         added.certain = false;
-        added.doubt = `read once as ${added.text} and once as ${x.text}`;
+        added.doubt = rivalDoubt(added.text, x.text);
       }
       out.push(added);
       continue;

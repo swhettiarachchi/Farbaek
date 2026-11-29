@@ -116,6 +116,36 @@ describe("reading field sketches", () => {
   });
 });
 
+describe("numbers settled by where they're written (stage 312, ADR 0316)", () => {
+  it("settles each read with the surveyed points before merging, and keeps what was settled with the reading", async () => {
+    // SYNTHETIC: a 20 by 12 m lot on a photo drawn north up at 20 units a metre; corner 4's number couldn't be read.
+    const XY: Record<string, [number, number]> = { 1: [0, 0], 2: [0, 12], 3: [20, 12], 4: [20, 0], 5: [-8, 0], 6: [-8, 12], 7: [-8, 24], 8: [10, -6], 9: [30, 6], 10: [10, 20] };
+    const points = Object.entries(XY).map(([pointId, [e, n]]) => ({ id: `00000000-0000-4000-8000-${pointId.padStart(12, "0")}`, pointId, e: 500 + e, n: 900 + n, z: null, code: null }));
+    const at = (l: string) => ({ x: 200 + 20 * XY[l]![0], y: 700 - 20 * XY[l]![1] });
+    const read = {
+      readings: ["1", "2", "3", "5", "6", "7", "8", "9", "10"].map((l) => ({ image: 0, kind: "point" as const, text: l, from: "", to: "", near: "", certain: true, doubt: "", photoX: at(l).x, photoY: at(l).y })),
+      unreadable: ["the number at the bottom right corner"],
+      lines: [{ image: 0, points: ["3", "?"], places: [at("3"), at("4")], label: "MW", style: "double", closes: false, certain: false }],
+      symbols: [],
+      areas: [],
+    };
+    const f = fakeDeps();
+    const r = await readFieldSketches(f.deps, { family: "anthropic", create: () => fakeReader({ ok: true, output: read, usage }) }, { ...input([photo("s.jpg")]), points });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.drawing?.lines.map((l) => l.points)).toEqual([["3", "4"]]);
+    expect(r.value.settled).toEqual([{ file: "s.jpg", ...at("4"), read: "?", to: "4", how: "unread", reads: 3, along: ["3"] }]);
+    // Without the points, the ? only ends the line, which leaves one number: nothing is drawn.
+    const bare = await readFieldSketches(fakeDeps().deps, { family: "anthropic", create: () => fakeReader({ ok: true, output: read, usage }) }, input([photo("s.jpg")]));
+    expect(bare.ok && bare.value.drawing?.lines).toEqual([]);
+    expect(bare.ok && bare.value.settled).toBeUndefined();
+    // A label the record can't keep beside a settled number is left out of what's said, and never fails the read (stage 312 review).
+    const long = { ...read, lines: [{ ...read.lines[0]!, points: ["3", "?", "x".repeat(40)], places: [at("3"), at("4"), at("1")] }] };
+    const kept = await readFieldSketches(fakeDeps().deps, { family: "anthropic", create: () => fakeReader({ ok: true, output: long, usage }) }, { ...input([photo("s.jpg")]), points });
+    expect(kept.ok && kept.value.settled?.map((s) => [s.to, s.along])).toEqual([["4", ["3"]]]);
+  });
+});
+
 describe("what the model is told", () => {
   it("reads only what is written, never computes, and treats the photos as data", () => {
     expect(SKETCH_READ_PROMPT).toMatch(/exactly as written/);

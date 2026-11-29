@@ -152,6 +152,27 @@ export const sketchRecordSchema = z.object({
     .array(z.object({ file: short(200), from: short(32).pipe(z.string().min(1)), to: short(32).pipe(z.string().min(1)), by: z.string().uuid().nullable(), at: short(40) }))
     .max(20)
     .optional(),
+  /**
+   * Numbers Farbaek settled by where they're written (stage 312, ADR 0316): a number the reader couldn't read (?), one written where another
+   * point belongs, or one two reads gave differently, each taken as the point the fit of the other numbers puts there. Kept beside the
+   * reading because only reading writes this record; each line through one says so and waits for the surveyor. Absent until the first.
+   */
+  settled: z
+    .array(
+      z.object({
+        file: short(200),
+        x: z.number().int().min(0).max(1000),
+        y: z.number().int().min(0).max(1000),
+        read: short(32).pipe(z.string().min(1)),
+        to: short(32).pipe(z.string().min(1)),
+        how: z.enum(["unread", "misread", "rival"]),
+        reads: z.number().int().min(1).max(9),
+        /** For a number on a line: the numbers beside it there, so only a line between them says it was settled. */
+        along: z.array(short(32)).max(4).optional(),
+      }),
+    )
+    .max(60)
+    .optional(),
 });
 export type SketchRecord = z.infer<typeof sketchRecordSchema>;
 

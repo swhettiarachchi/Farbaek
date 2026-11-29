@@ -56,7 +56,7 @@ export function interpretDocument(doc: SurveyDocument, points: readonly SurveyPo
   ];
   // Point numbers read with doubt (stage 295 review): reads agreeing never settle a line through one.
   const doubtfulNumbers = readings.filter((r) => r.kind === "point" && r.certain === false).map((r) => ({ file: r.file, label: r.text }));
-  return interpretSketch(drawing, points, doc.codes, { statedM2: stated?.m2 ?? null, widths, roadNames, doubtfulWidths, doubtfulRoadNames, placed: placedNumbers(readings), labels, gates, roadAsCode, doubtfulNumbers, habits: doc.sketchHabits ?? [] });
+  return interpretSketch(drawing, points, doc.codes, { statedM2: stated?.m2 ?? null, widths, roadNames, doubtfulWidths, doubtfulRoadNames, placed: placedNumbers(readings), labels, gates, roadAsCode, doubtfulNumbers, habits: doc.sketchHabits ?? [], settled: doc.sketch?.settled ?? [] });
 }
 
 /**
