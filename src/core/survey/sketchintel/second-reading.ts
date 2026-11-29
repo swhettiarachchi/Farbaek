@@ -4,7 +4,9 @@
  * second reading (the check, ADR 0271) looks at each drawn item again and says whether the sketch draws it so.
  *
  * A line is left out of the drawing only when both say so: the first read drew it once and wasn't sure of it, and the second reading
- * doesn't find it drawn. A line read more than once, or read with certainty, is never left out; it's asked about, as before. What the
+ * doesn't find it drawn. A line read more than once, or read with certainty, is never left out; it's asked about, as before. Except one
+ * the second reading finds drawn to the other shot of the same post (stage 319, ADR 0323): two surveyed points at one mark, the line
+ * ending at one by the reads and at the other by the check. A sketch can't tell the reads which, and the check looked at that place. What the
  * plan drew from the line and nobody has confirmed is redrawn without it; anything the surveyor confirmed is never changed. Each line
  * left out is said on the plan, with what the check said, and put back in one press. Kept only when the plan keeps at least as many lots:
  * when leaving them all out would lose one, each is left out alone, so the plan keeps its lot and loses what the check doesn't find
@@ -16,35 +18,78 @@ import { redrawFromCorrection } from "./correct";
 import { correctedReadings } from "./corrected";
 import { interpretDocument, placedNumbers } from "./findings";
 import { misplacedNumbers } from "./placement";
-import type { SketchInterpretation } from "./interpret";
+import { ONE_MARK_M, type LineProposal, type SketchInterpretation } from "./interpret";
 
 type LeftOut = NonNullable<NonNullable<SurveyDocument["sketch"]>["leftOut"]>[number];
 
 /** The sketch's lines to leave out: each drawn once with doubt, as a line on the plan the check doesn't find drawn so. */
 export function linesToLeaveOut(doc: SurveyDocument, interpretation: SketchInterpretation | null, at: Date): LeftOut[] {
+  return leaveOut(doc, interpretation, at).list;
+}
+
+/** The lines to leave out, and which of them go only because the check finds them at the other shot of a post (stage 319). */
+function leaveOut(doc: SurveyDocument, interpretation: SketchInterpretation | null, at: Date): { list: LeftOut[]; otherShot: Set<string> } {
+  const none = { list: [] as LeftOut[], otherShot: new Set<string>() };
   const sketch = doc.sketch;
   const check = sketch?.check;
-  if (!sketch?.drawing || !check || !interpretation) return [];
+  if (!sketch?.drawing || !check || !interpretation) return none;
   const already = new Set((sketch.leftOut ?? []).map((l) => l.line));
   const verdicts = new Map(check.items.filter((v) => v.key.startsWith("feature:")).map((v) => [v.key.slice("feature:".length), v]));
-  const out: LeftOut[] = [];
-  for (const p of interpretation.proposals) {
-    if (p.kind !== "line") continue;
+  // The check's verdict on a line as it was drawn when checked: the same numbers, in the same order either way.
+  const verdictOn = (p: LineProposal) => {
     const v = verdicts.get(p.id);
-    // The check's verdict is about the line as it was drawn when checked: the same numbers, in the same order either way.
     const now = p.points.map((x) => x.pointId);
     const same = v && (v.points.join("|") === now.join("|") || v.points.join("|") === [...now].reverse().join("|") || (p.closed && v.points.join("|") === now.slice(0, -1).join("|")));
-    if (!v || v.verdict !== "not_drawn" || !same) continue;
+    return same ? v : null;
+  };
+  const lines = interpretation.proposals.filter((p): p is LineProposal => p.kind === "line");
+  /**
+   * Another line the check finds drawn that's this one ending at the other shot of the same post (stage 319): of the same kind, drawn the
+   * same way (a dashed roof line never stands for a wall), with the same points but one end, that end within ONE_MARK_M of this one's.
+   */
+  const atOtherShot = (p: LineProposal) =>
+    !p.closed &&
+    lines.some((q) => {
+      if (q.id === p.id || q.closed || q.feature !== p.feature || q.dashed !== p.dashed || q.points.length !== p.points.length || verdictOn(q)?.verdict !== "drawn") return false;
+      return [q.points, [...q.points].reverse()].some((qs) => {
+        const differ = qs.flatMap((x, i) => (x.id === p.points[i]!.id ? [] : [i]));
+        if (differ.length !== 1 || (differ[0] !== 0 && differ[0] !== qs.length - 1)) return false;
+        const [a, b] = [p.points[differ[0]!]!, qs[differ[0]!]!];
+        return Math.hypot(a.e - b.e, a.n - b.n) <= ONE_MARK_M;
+      });
+    });
+  const out: LeftOut[] = [];
+  const otherShot = new Set<string>();
+  for (const p of lines) {
+    const v = verdictOn(p);
+    if (!v || v.verdict !== "not_drawn") continue;
     // Only a line still waiting for the surveyor: one they confirmed (kept through a new read) or drew themselves is theirs.
     const mark = doc.provenance[`feature:${p.id}`];
     if (!mark || mark.source !== "ai_photo" || mark.reviewed) continue;
+    const shot = atOtherShot(p);
     for (const id of p.from) {
       const line = sketch.drawing.lines.find((l) => l.id === id);
-      if (!line || line.certain || (line.reads ?? 1) > 1 || already.has(id) || out.some((o) => o.line === id)) continue;
+      if (!line || already.has(id) || out.some((o) => o.line === id)) continue;
+      const once = !line.certain && (line.reads ?? 1) <= 1;
+      if (!once && !shot) continue;
+      if (!once) otherShot.add(id);
       out.push({ line: id, points: line.points.slice(0, 60), note: v.note.slice(0, 200), at: at.toISOString() });
     }
   }
-  return out.slice(0, Math.max(0, 30 - already.size));
+  return { list: out.slice(0, Math.max(0, 30 - already.size)), otherShot };
+}
+
+/**
+ * Whether every lot drawn after has the corners of a lot drawn before, two surveyed points at one mark (ADR 0322) counted as one: a line
+ * left out for the other shot of a post may move a lot's corner to that post's other shot, and nothing else (stage 319).
+ */
+function sameLotsByMark(before: SketchInterpretation | null, after: SketchInterpretation | null): boolean {
+  const lotsOf = (i: SketchInterpretation | null) => (i?.proposals ?? []).flatMap((p) => (p.kind === "lot" ? [p.corners] : []));
+  const all = [...lotsOf(before), ...lotsOf(after)].flat();
+  const mark = (p: SurveyPoint) => all.filter((q) => Math.hypot(q.e - p.e, q.n - p.n) <= ONE_MARK_M).map((q) => q.id).sort()[0]!;
+  const sets = (i: SketchInterpretation | null) => lotsOf(i).map((cs) => [...new Set(cs.map(mark))].sort().join("|"));
+  const was = sets(before);
+  return sets(after).every((s) => was.includes(s));
 }
 
 export interface SecondReading {
@@ -63,7 +108,7 @@ export interface SecondReading {
 export function withSecondReading(doc: SurveyDocument, points: readonly SurveyPoint[], at: Date): SecondReading {
   const unchanged: SecondReading = { document: doc, leftOut: [], removed: [], added: [] };
   const before = interpretDocument(doc, points);
-  const leave = linesToLeaveOut(doc, before, at);
+  const { list: leave, otherShot } = leaveOut(doc, before, at);
   const sketch = doc.sketch;
   if (leave.length === 0 || !sketch) return unchanged;
   const lots = (i: SketchInterpretation | null) => i?.proposals.filter((p) => p.kind === "lot").length ?? 0;
@@ -87,6 +132,15 @@ export function withSecondReading(doc: SurveyDocument, points: readonly SurveyPo
     if (chosen.length === 0) return unchanged;
     candidate = leaving(chosen);
     after = interpretDocument(candidate, points);
+  }
+  // A line left out for the other shot of a post (stage 319) may only move a lot's corner to that post's other shot. When the lots drawn
+  // after are any other, those lines stay, and the rest go as before.
+  if (chosen.some((l) => otherShot.has(l.line)) && !sameLotsByMark(before, after)) {
+    chosen = chosen.filter((l) => !otherShot.has(l.line));
+    if (chosen.length === 0) return unchanged;
+    candidate = leaving(chosen);
+    after = interpretDocument(candidate, points);
+    if (lots(after) < lots(before)) return unchanged;
   }
   const redrawn = redrawFromCorrection(candidate, before, after);
   return { document: redrawn.document, leftOut: chosen, removed: redrawn.removed, added: redrawn.added };
