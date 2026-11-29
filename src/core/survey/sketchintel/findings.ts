@@ -49,6 +49,11 @@ export function interpretDocument(doc: SurveyDocument, points: readonly SurveyPo
   const doubtfulRoadNames = unsure.filter((r) => writtenWidth(r.text) === null).map((r) => r.text);
   // Where other writing is on each photo (to say which drawn area a label is in), and where a gate is written or drawn (stage 254).
   const labels = readings.filter((r) => r.kind !== "point" && r.photo).map((r) => ({ text: r.text, file: r.file, x: r.photo!.x, y: r.photo!.y }));
+  // The words written along lines, and the other way a read gave each (stage 314): "read once as MW and once as WF".
+  const words = readings.filter((r) => r.kind === "feature" && r.photo).map((r) => {
+    const m = /^read once as (.+) and once as (.+)$/.exec(r.doubt ?? "");
+    return { text: r.text.trim(), file: r.file, x: r.photo!.x, y: r.photo!.y, ...(r.certain === false ? { certain: false } : {}), ...(m && m[1]!.trim() === r.text.trim() ? { rival: m[2]!.trim() } : {}) };
+  });
   const gates = [
     ...readings.filter((r) => r.kind !== "point" && r.near && isGateWord(r.text)).map((r) => [r.near]),
     ...drawing.symbols.filter((s) => s.kind === "gate" && s.at).map((s) => [s.at]),
@@ -56,7 +61,7 @@ export function interpretDocument(doc: SurveyDocument, points: readonly SurveyPo
   ];
   // Point numbers read with doubt (stage 295 review): reads agreeing never settle a line through one.
   const doubtfulNumbers = readings.filter((r) => r.kind === "point" && r.certain === false).map((r) => ({ file: r.file, label: r.text }));
-  return interpretSketch(drawing, points, doc.codes, { statedM2: stated?.m2 ?? null, widths, roadNames, doubtfulWidths, doubtfulRoadNames, placed: placedNumbers(readings), labels, gates, roadAsCode, doubtfulNumbers, habits: doc.sketchHabits ?? [], settled: doc.sketch?.settled ?? [] });
+  return interpretSketch(drawing, points, doc.codes, { statedM2: stated?.m2 ?? null, widths, roadNames, doubtfulWidths, doubtfulRoadNames, placed: placedNumbers(readings), labels, gates, roadAsCode, doubtfulNumbers, habits: doc.sketchHabits ?? [], settled: doc.sketch?.settled ?? [], words });
 }
 
 /**

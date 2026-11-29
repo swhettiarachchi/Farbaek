@@ -52,6 +52,8 @@ export interface InterpretOptions {
    * surveyor to look, and never joins the lines confirmed together in one press.
    */
   settled?: readonly { file: string; read: string; to: string; how: "unread" | "misread" | "rival"; reads?: number; along?: readonly string[] }[];
+  /** The words written along lines where they are on the photo, and the other way a read gave one (stage 314). */
+  words?: readonly { text: string; file: string; x: number; y: number; rival?: string; certain?: boolean }[];
   /** Roads read on the sketch written only as a code of the plan's list that could also be short for a road (stage 311): drawn without a name. */
   roadAsCode?: readonly string[];
   /**
@@ -97,6 +99,8 @@ export interface LineProposal extends Base {
   arcs: ArcRun[];
   /** Drawn dashed on the sketch (a roof's edge, a proposed line): drawn dashed on the plan too (stage 254). */
   dashed: boolean;
+  /** Its word as the record has it, when Farbaek settled the word another way by how the sketch draws walls (stage 314). */
+  readAs?: string;
   /** Drawn on past its first or last point on the sketch, a neighbour's wall carrying on: drawn so on the plan (stage 261). */
   runsOn: "start" | "end" | "both" | null;
   /**
@@ -215,6 +219,11 @@ type JoinTries = { single: (JoinTry & { faces: Face[] })[]; together: { pairs: J
 
 /** The longest stroke a read may have missed between two numbers, on the ground, for Farbaek to offer joining them (stage 303). */
 export const JOIN_MAX_M = 1;
+/** A word written within this of a line's path on the photo, by the fit, is written along it (photo units). */
+const WORD_ALONG = 60;
+/** How far past a line's end, where it's drawn on, a word is still along it (photo units). */
+const WORD_RUN_ON = 200;
+
 /** What a number settled by its place (stage 312) rests on, for the card of a line through it. */
 function placeWords(s: { read: string; to: string; how: "unread" | "misread" | "rival"; reads?: number }): string {
   const where = `it's written where point ${s.to} is, going by where the other numbers are written`;
@@ -538,7 +547,81 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   const dropped: { line: SketchLine; ids: Set<string> }[] = [];
   // Square corners drawn without a number (stage 262), from the lines that match.
   const squares: { a: SurveyPoint; b: SurveyPoint; line: SketchLine }[] = [];
-  for (const line of drawing.lines) {
+  // A line's word read two ways (stage 314, ADR 0318), settled by how this sketch draws walls: placed on the photo by the fit.
+  const fits = new Map<string, ReturnType<typeof photoPlaces>>();
+  const placeOn = (file: string) => {
+    if (!fits.has(file)) fits.set(file, photoPlaces(options.placed ?? [], points, file));
+    return fits.get(file) ?? null;
+  };
+  type XY = { x: number; y: number };
+  // Each line's path on the photo, carried on past an end it's drawn on past, and round its closing leg.
+  const paths = new Map<SketchLine, XY[]>();
+  for (const l of drawing.lines) {
+    const place = placeOn(l.file);
+    const m = place ? matchLine(l, index) : null;
+    if (!place || !m || m.points.length < 2) continue;
+    const path = m.points.map(place);
+    const carry = (to: XY, from: XY) => {
+      const d = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+      return { x: to.x + ((to.x - from.x) / d) * WORD_RUN_ON, y: to.y + ((to.y - from.y) / d) * WORD_RUN_ON };
+    };
+    if (m.closes) path.push(path[0]!);
+    else {
+      if (l.runsOn === "start" || l.runsOn === "both") path.unshift(carry(path[0]!, path[1]!));
+      if (l.runsOn === "end" || l.runsOn === "both") path.push(carry(path.at(-1)!, path.at(-2)!));
+    }
+    paths.set(l, path);
+  }
+  const off = (w: XY, path: readonly XY[]) => Math.min(...path.slice(1).map((q, k) => pointSegmentDistance({ e: w.x, n: w.y }, { e: path[k]!.x, n: path[k]!.y }, { e: q.x, n: q.y })));
+  const onPhoto = (l: SketchLine) => (options.words ?? []).filter((w) => w.file === l.file);
+  /** Words written along a line: within reach of its path. */
+  const near = (l: SketchLine) => {
+    const path = paths.get(l);
+    return path ? onPhoto(l).filter((w) => off(w, path) <= WORD_ALONG) : [];
+  };
+  /** Words that are this line's own: along it, and nearer it than any other line on the photo (a neighbour's word at a shared corner isn't). */
+  const own = (l: SketchLine) =>
+    near(l).filter((w) => {
+      const mine = off(w, paths.get(l)!);
+      return drawing.lines.every((o) => o === l || o.file !== l.file || !paths.has(o) || off(w, paths.get(o)!) >= mine);
+    });
+  const isWall = (word: string) => classifyLine(word, "single", codes).kind === "wall";
+  const clear = (w: { rival?: string; certain?: boolean }) => !w.rival && w.certain !== false;
+  const sameWord = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  // A wall's word written clearly (read the same by every read, with no doubt) along a double line of that word: this sketch draws walls
+  // double. Unless a single line of a wall's word has one written clearly along it too, away from every double one (its other stroke).
+  const wallsDouble = new Map<string, SketchLine>();
+  const wallsSingle = new Set<string>();
+  for (const l of drawing.lines) {
+    const word = l.label.trim();
+    if (!word || !isWall(word)) continue;
+    const clearWall = near(l).filter((w) => clear(w) && sameWord(w.text, word));
+    if (l.style === "double" && clearWall.length > 0 && !wallsDouble.has(l.file)) wallsDouble.set(l.file, l);
+    const doubles = drawing.lines.filter((o) => o.style === "double" && o.file === l.file && sameWord(o.label, word) && paths.has(o));
+    if (l.style === "single" && clearWall.some((w) => doubles.every((o) => off(w, paths.get(o)!) > WORD_ALONG))) wallsSingle.add(l.file);
+  }
+  const wordByStyle = (line: SketchLine): { label: string; read: string; why: string } | null => {
+    const shown = wallsDouble.get(line.file);
+    const label = line.label.trim();
+    if (!shown || wallsSingle.has(line.file) || shown === line || !label || (line.style !== "single" && line.style !== "double")) return null;
+    const mine = own(line);
+    // Its word written clearly along it: as read.
+    if (mine.some((w) => clear(w) && sameWord(w.text, label))) return null;
+    const pair = mine.find((w) => w.rival && (sameWord(w.text, label) || sameWord(w.rival, label)));
+    if (!pair) return null;
+    const [a, b] = [pair.text, pair.rival!];
+    // Exactly one of the two is a wall, and the other a word Farbaek knows.
+    if (isWall(a) === isWall(b)) return null;
+    const [wall, other] = isWall(a) ? [a, b] : [b, a];
+    if (classifyLine(other, "single", codes).kind === "line") return null;
+    const word = line.style === "double" ? wall : other;
+    if (sameWord(word, label)) return null;
+    const along = list(shown.points.filter((p) => !isCornerWord(p) && !/^\?+$/.test(p.trim())));
+    return { label: word, read: label, why: `The word along it was read as both ${a} and ${b}. This sketch draws its walls double (${along}, with ${shown.label.trim()} written clearly along it), and this line is drawn ${line.style}, so it's read as ${word}.` };
+  };
+  for (const given of drawing.lines) {
+    const settledWord = wordByStyle(given);
+    const line = settledWord ? { ...given, label: settledWord.label } : given;
     const mt = matchLine(line, index);
     if (mt.unmatched.length === 0) for (const [a, b] of mt.corners) if (a.id !== b.id) squares.push({ a, b, line });
     const cls = classifyLine(line.label, line.style, codes, options.habits ?? []);
@@ -554,7 +637,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       continue;
     }
     const id = itemId("line", mt.points.map((p) => p.id));
-    const evidence: string[] = [`Drawn on ${line.file} through ${list(ids(mt.points))}${line.label ? `, with "${line.label}" written along it` : ""}${line.style !== "single" ? ` (${line.style})` : ""}.`];
+    const evidence: string[] = [`Drawn on ${line.file} through ${list(ids(mt.points))}${given.label ? `, with "${given.label}" written along it` : ""}${line.style !== "single" ? ` (${line.style})` : ""}.`];
     evidence.push(`Read as a ${cls.kind === "line" ? "line of unknown kind" : cls.kind === "building" ? "building's wall" : cls.kind}: ${cls.why}.`);
     evidence.push(...mt.notes);
     // The surveyor's habit says what it is as surely as writing would (stage 298).
@@ -568,6 +651,12 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     const byPlace = (options.settled ?? []).filter((s) => s.file === line.file && (s.along ?? []).length > 0 && line.points.some((p, j) => numberKey(p) === numberKey(s.to) && numbersBeside(line.points, j, line.closes).some((n) => s.along!.includes(n))));
     for (const s of byPlace) evidence.push(placeWords(s));
     if (byPlace.length > 0) {
+      level = "check";
+      settled = false;
+    }
+    // Its word settled by how the sketch draws walls (stage 314): said, and the line waits for the surveyor's look.
+    if (settledWord) {
+      evidence.push(settledWord.why);
       level = "check";
       settled = false;
     }
@@ -625,6 +714,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       layer: LAYER_OF[cls.kind],
       code: cls.code?.code ?? "",
       label: line.label,
+      ...(settledWord ? { readAs: settledWord.read } : {}),
       // A closed line of unknown kind, or a building's wall, is drawn round to its start, never as a closed outline: on its layer that
       // would be a building, which only its label and the lines round it make (stage 254).
       points: (cls.kind === "line" || cls.kind === "building") && mt.closes ? [...mt.points, mt.points[0]!] : mt.points,
