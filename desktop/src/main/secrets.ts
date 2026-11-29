@@ -13,6 +13,7 @@
 import { safeStorage } from "electron";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { replaceFile } from "./replace-file";
 
 export type SecretName = "agent-token" | "mesh-device-key";
 
@@ -38,10 +39,7 @@ export class SecretStore {
   async set(name: SecretName, value: string): Promise<void> {
     const a = this.availability();
     if (!a.available) throw new Error(a.reason ?? "Secrets can't be stored on this computer.");
-    await fs.mkdir(this.dir, { recursive: true });
-    const file = this.file(name);
-    await fs.writeFile(`${file}.tmp`, safeStorage.encryptString(value), { mode: 0o600 });
-    await fs.rename(`${file}.tmp`, file);
+    await replaceFile(this.file(name), () => safeStorage.encryptString(value), { mode: 0o600 });
   }
 
   async get(name: SecretName): Promise<string | null> {

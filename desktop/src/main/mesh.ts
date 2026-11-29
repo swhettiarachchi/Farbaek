@@ -28,6 +28,7 @@ import { transferEvents } from "./nearby-events";
 import { arrivalWords, canOpen, canPreview, displayName, kindOf, offerWords, placeLabel, summarise, type KnownFolder } from "./nearby-words";
 import { ReceivedLog, type ReceivedEntry } from "./received-log";
 import type { SecretStore } from "./secrets";
+import { replaceFile } from "./replace-file";
 
 type Handle = <A extends z.ZodType>(channel: string, args: A, fn: (input: z.infer<A>) => Promise<unknown>) => void;
 
@@ -349,8 +350,7 @@ export class DesktopMesh {
 
   private async rememberSaveFolder(folder: string): Promise<void> {
     this.saveFolder = folder;
-    await fs.writeFile(`${this.saveSettingsFile}.tmp`, JSON.stringify({ saveFolder: folder }), "utf8");
-    await fs.rename(`${this.saveSettingsFile}.tmp`, this.saveSettingsFile);
+    await replaceFile(this.saveSettingsFile, () => JSON.stringify({ saveFolder: folder }));
   }
 
   /** Where one click saves: the folder the person last chose, if it's still there, otherwise Downloads. */
