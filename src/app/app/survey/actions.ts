@@ -9,6 +9,7 @@ import { autoDraft } from "@/core/survey/autodraft";
 import { START_LIMITS, gridProblem, importOrder, importPointsOf, pointClashes, readSurveyFile, readTogether, statedSurveyDate, drawsWithDsrList, type FileRead, type StartProblem } from "@/core/survey/autosurvey/start";
 import { startName } from "@/core/survey/autosurvey/job-facts";
 import { codesAreCommonList, dsrCodes } from "@/core/survey/codes";
+import { KEEP_KEY } from "@/core/survey/keep-keys";
 import { LIBRARY_LIMITS, libraryFor, parseCodeLibrary } from "@/core/survey/codelib";
 import { withDefaults } from "@/core/survey/autosurvey/defaults";
 import { asThePlanHasThem, conflictSaid, pointConflicts, updateForNewPoints } from "@/core/survey/autosurvey/update";
@@ -626,7 +627,7 @@ export async function saveSurveyDrawingAction(input: { projectId: string; baseVe
  * Only a near miss the plan has now can be kept.
  */
 export async function setKeptAsSurveyedAction(input: { projectId: string; baseVersion: number; key: string; keep: boolean }): Promise<SurveyFormState> {
-  if (!uuid.safeParse(input.projectId).success || !Number.isInteger(input.baseVersion) || typeof input.key !== "string" || !/^(?:(?:dup|leg):[0-9a-f:|-]{36,120}|sketch:r\d{1,3}|check:[im]\d{1,3}|sketch:job|left:l\d{1,3}|join:[^\s|+]{1,32}\|[^\s|+]{1,32}(?:\+[^\s|+]{1,32}\|[^\s|+]{1,32}){0,5})$/.test(input.key)) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  if (!uuid.safeParse(input.projectId).success || !Number.isInteger(input.baseVersion) || typeof input.key !== "string" || !KEEP_KEY.test(input.key)) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
   const g = await writer();
   if (!g.ok) return { status: "error", message: g.message };
   const data = await loadSurveyProject(g.w.user, g.w.actor.orgId, input.projectId);

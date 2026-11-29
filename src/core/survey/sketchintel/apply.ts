@@ -50,6 +50,12 @@ export function applySketch(doc: SurveyDocument, interpretation: SketchInterpret
   for (const p of interpretation.proposals) {
     const id = sketchItemId(p);
     if (taken.has(id)) {
+      // A line still waiting for the surveyor, read again with another word (stage 314): the plan takes the word its card gives.
+      if (p.kind === "line") {
+        const f = next.features.find((x) => x.id === id);
+        const waiting = next.provenance[`feature:${id}`];
+        if (f && waiting?.source === "ai_photo" && !waiting.reviewed && f.code !== p.code) Object.assign(f, { code: p.code, layer: p.layer });
+      }
       skipped.push(p.kind === "symbol" ? `The ${p.meaning.toLowerCase()} at point ${p.point.pointId} is already on the plan.` : p.kind === "lot" ? "The sketch's lot is already on the plan." : p.kind === "road" ? "The sketch's road is already on the plan." : `The line through ${p.points.map((x) => x.pointId).join(", ")} is already on the plan.`);
       continue;
     }
@@ -63,7 +69,8 @@ export function applySketch(doc: SurveyDocument, interpretation: SketchInterpret
       mark(`lot:${id}`, "lot");
     } else if (p.kind === "line" || p.kind === "building") {
       const pts = p.points.map((x) => x.id);
-      if (next.features.some((f) => f.id === id || (f.code === p.code && same(f.points, pts)))) {
+      // The same line drawn already, under its word or, for a word Farbaek settled, under the word as read (by the field codes, say).
+      if (next.features.some((f) => f.id === id || (same(f.points, pts) && (f.code === p.code || (p.kind === "line" && p.readAs !== undefined && f.code === p.readAs))))) {
         skipped.push(`The line through ${p.points.map((x) => x.pointId).join(", ")} is already on the plan.`);
         continue;
       }

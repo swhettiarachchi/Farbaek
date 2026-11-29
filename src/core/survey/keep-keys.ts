@@ -1,0 +1,6 @@
+/**
+ * The keys the surveyor's "keep as drawn" and "keep as surveyed" answers are saved under, as the server takes them: one pattern, shared by
+ * the action that saves an answer and the tests that check every finding's key fits it (stage 315 review: a new kind of key the action
+ * didn't know left a doubt that couldn't be answered).
+ */
+export const KEEP_KEY = /^(?:(?:dup|leg):[0-9a-f:|-]{36,120}|sketch:r\d{1,3}|check:[imp]\d{1,3}|sketch:job|left:l\d{1,3}|join:[^\s|+]{1,32}\|[^\s|+]{1,32}(?:\+[^\s|+]{1,32}\|[^\s|+]{1,32}){0,5})$/;

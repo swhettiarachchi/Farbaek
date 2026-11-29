@@ -11,7 +11,8 @@
  */
 import { z } from "zod";
 import type { SurveyDocument } from "../document";
-import { lotName } from "../document";
+import { drawnPointIds, lotName } from "../document";
+import { numberKey } from "./corrected";
 import type { SurveyPoint } from "../parcel";
 import type { Finding } from "../qc";
 import { CHECK_LIMITS, type SketchCheck } from "./check-record";
@@ -75,15 +76,29 @@ export const SketchCheckOutput = z.object({
       }),
     )
     .describe("Lines the sketch clearly draws between numbered points that no item in the plan's list covers"),
+  places: z
+    .array(
+      z.object({
+        place: z.number().describe("The place's number in the list of places"),
+        seen: z
+          .enum(["number", "other_number", "mark", "nothing", "unsure"])
+          .describe("number: that point's own number is written at a mark there; other_number: a different number is written there; mark: a corner, post or mark is drawn there but its number can't be read; nothing: nothing is drawn there; unsure: the photo can't tell"),
+        written: z.string().describe("For other_number: the number written there, exactly as written. Empty otherwise."),
+        note: z.string().describe("For other_number, mark, nothing or unsure: what is there, in a few words. Empty for number."),
+      }),
+    )
+    .describe("For every place in the list: what the sketch has there"),
 });
 export type SketchCheckAnswer = z.infer<typeof SketchCheckOutput>;
+/** A check's answer as Farbaek takes it: one from before the places (stage 315) has none. */
+export type SketchCheckReply = Omit<SketchCheckAnswer, "places"> & { places?: SketchCheckAnswer["places"] };
 
 /**
  * The model's answer made safe to keep: a verdict for an item that wasn't asked about, or a second one for the same item, is dropped; a
  * missing line on a photo that wasn't sent, with fewer than two numbers, or with invisible characters, is dropped. Notes and labels are
  * trimmed and cut to their limits. Nothing else is taken from it.
  */
-export function acceptCheck(answer: SketchCheckAnswer, items: readonly CheckItem[], files: readonly string[], model: string, at: Date, clean: (s: string, max: number) => string, invisible: (s: string) => boolean): SketchCheck {
+export function acceptCheck(answer: SketchCheckReply, items: readonly CheckItem[], files: readonly string[], model: string, at: Date, clean: (s: string, max: number) => string, invisible: (s: string) => boolean, places: readonly { point: string; image: number; x: number; y: number; used?: boolean }[] = []): SketchCheck {
   const seen = new Set<number>();
   const verdicts: SketchCheck["items"] = [];
   for (const v of answer.items) {
@@ -103,7 +118,22 @@ export function acceptCheck(answer: SketchCheckAnswer, items: readonly CheckItem
     if (ps.length < 2 || ps.length > 60) continue;
     missing.push({ file: files[m.image]!, points: ps, label });
   }
-  return { model: clean(model, 80), at: at.toISOString(), items: verdicts, missing };
+  // What the sketch has at each place asked about (stage 315): one answer a place, on a photo that was sent.
+  const seenAt = new Set<number>();
+  const placeVerdicts: NonNullable<SketchCheck["places"]> = [];
+  for (const v of answer.places ?? []) {
+    if (!Number.isInteger(v.place) || v.place < 0 || v.place >= places.length || seenAt.has(v.place) || placeVerdicts.length >= CHECK_LIMITS.places) continue;
+    const p = places[v.place]!;
+    if (!Number.isInteger(p.image) || p.image < 0 || p.image >= files.length) continue;
+    seenAt.add(v.place);
+    const other = v.seen === "other_number" ? clean(v.written, 32) : "";
+    const seen = v.seen !== "other_number" ? v.seen : !other ? "mark" : numberKey(other) === numberKey(p.point) ? "number" : "other_number";
+    const written = seen === "other_number" ? other : "";
+    const note = seen === "number" ? "" : clean(v.note, CHECK_LIMITS.note);
+    if (invisible(written) || invisible(note)) continue;
+    placeVerdicts.push({ point: p.point, file: files[p.image]!, x: p.x, y: p.y, seen, written, note, ...(p.used !== undefined ? { used: p.used } : {}) });
+  }
+  return { model: clean(model, 80), at: at.toISOString(), items: verdicts, missing, ...(places.length > 0 ? { places: placeVerdicts } : {}) };
 }
 
 /** Whether a line through these numbers, in order, is on the plan: as one of its items' runs of consecutive numbers, either way round. */
@@ -199,11 +229,50 @@ export function sketchCheckFindings(doc: SurveyDocument, points: readonly Survey
         keep: { key, kept: false },
       });
   }
+  // Where Farbaek puts each point on the photo, what the check saw there (stage 315): a point the plan draws with another number or
+  // nothing at its place holds approval until the surveyor looks; a mark at a point the plan leaves out is said.
+  const drawn = drawnPointIds(doc);
+  const usedNow = new Set([...items.flatMap((it) => it.points), ...points.filter((p) => drawn.has(p.id)).map((p) => p.pointId)]);
+  const places = check.places ?? [];
+  // A point whose own number any photo shows where it falls is where the sketch has it: one photo's blank margin doesn't doubt it.
+  const shown = new Set(places.filter((v) => v.seen === "number").map((v) => v.point));
+  const spoken = new Set<string>();
+  places.forEach((v, i) => {
+    const key = `check:p${i}`;
+    if (shown.has(v.point) || spoken.has(v.point)) return;
+    // Only a point the plan drew when it was checked, and draws now: a check never doubts what it wasn't asked about.
+    if (usedNow.has(v.point) && v.used !== false && (v.seen === "other_number" || v.seen === "nothing")) {
+      spoken.add(v.point);
+      const said = v.seen === "other_number" ? `Where point ${v.point} falls on the sketch, an independent check sees "${v.written}" written, not ${v.point}.` : `Where point ${v.point} falls on the sketch, an independent check sees nothing drawn.`;
+      if (kept.has(key)) out.push({ code: "SKETCH_CHECK_KEPT", severity: "information", message: `Kept as drawn: ${said}`, target: { kind: "project" }, action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });
+      else
+        out.push({
+          code: "SKETCH_PLACE_DOUBT",
+          severity: "professional_review",
+          message: said,
+          target: { kind: "project" },
+          detail: [`On ${v.file}, where the other numbers place it.`, v.note ? `The check says: ${v.note}` : ""].filter(Boolean).join(" "),
+          action: "Look at the sketch there. If the plan uses the right point, keep it as drawn; if not, correct the lines through it.",
+          blocks: ["approval"],
+          keep: { key, kept: false },
+        });
+    } else if (!usedNow.has(v.point) && v.seen === "mark" && spoken.add(v.point))
+      out.push({
+        code: "SKETCH_PLACE_UNUSED",
+        severity: "information",
+        message: `Where point ${v.point} falls on the sketch, an independent check sees a mark whose number can't be read, and the plan doesn't use ${v.point}.`,
+        target: { kind: "project" },
+        ...(v.note ? { detail: `The check says: ${v.note}` } : {}),
+        action: "If the sketch draws a line or a post there, add it on the Plan step.",
+        blocks: [],
+      });
+  });
   const confirmed = live.filter((v) => v.verdict === "drawn").length;
+  const agreeing = places.filter((v) => v.seen === "number").length;
   out.push({
     code: "SKETCH_CHECKED",
     severity: "information",
-    message: `The plan was checked against the sketch: ${confirmed} of ${live.length} ${live.length === 1 ? "item" : "items"} the check was asked about ${confirmed === 1 ? "is" : "are"} drawn so there.`,
+    message: `The plan was checked against the sketch: ${confirmed} of ${live.length} ${live.length === 1 ? "item" : "items"} the check was asked about ${confirmed === 1 ? "is" : "are"} drawn so there${places.length > 0 ? `, and ${agreeing} of the ${places.length} places it looked at show the point's own number` : ""}.`,
     target: { kind: "project" },
     detail: `Checked with ${check.model} at ${check.at}. Items changed since aren't counted.`,
     action: "Nothing to do for the items it found.",
