@@ -42,5 +42,5 @@ Every real read was scored again after the fixes: the same wrong lots are caught
 ## Next
 
 - Check the lot again when the second reading redraws it, so the new lot isn't left unchecked.
-- Find the right lot when the audit doubts one: from the written area, the lines and the fit.
+- Find the right lot when the audit doubts one. It can't be found from the written area alone: 84 outlines of the second job's points come within 1% of 249.397. It has to come from the sketch's lines, read again with their places (stage 312).
 - Generate the second job again on production once stages 312 and 313 are live, and compare it with the printed plan.
