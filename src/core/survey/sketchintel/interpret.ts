@@ -45,6 +45,8 @@ export interface InterpretOptions {
   widths?: readonly string[];
   /** Road names written in the readings, as written: with one, a road between two surveyed sides can be drawn (stage 243). */
   roadNames?: readonly string[];
+  /** Roads read on the sketch written only as a code of the plan's list that could also be short for a road (stage 311): drawn without a name. */
+  roadAsCode?: readonly string[];
   /**
    * Road widths and names read with doubt (stage 245, ADR 0253): never taken, and never a reason to draw a road, but counted, so a
    * conflict with a clear one is still asked about and a width written with doubt isn't said to be missing.
@@ -769,10 +771,14 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   const takenWidth = allWidths.length === 1 && widths.length === 1 ? widths[0]! : null;
   // A road's name read with doubt doesn't name a road, even where the reader also gave it as an area (as it's asked to).
   const doubtfulNames = new Set((options.doubtfulRoadNames ?? []).map((x) => x.trim()));
-  const roadNames = [...new Set([...drawing.areas.filter((a) => classifyArea(a.label, codes).kind === "road" && !doubtfulNames.has(a.label.trim())).map((a) => a.label), ...(options.roadNames ?? [])])];
-  const unsureNames = [...doubtfulNames].filter((x) => isRoadName(x) && !roadNames.includes(x));
+  // A code of the plan's own list is the code, never a road's name (stage 311): "MW" beside a road is its masonry wall.
+  const isCode = (text: string) => codes.some((c) => c.code.toLowerCase() === text.trim().toLowerCase());
+  const roadAreas = drawing.areas.filter((a) => classifyArea(a.label, codes).kind === "road" && !doubtfulNames.has(a.label.trim()));
+  const roadNames = [...new Set([...roadAreas.filter((a) => !isCode(a.label)).map((a) => a.label), ...(options.roadNames ?? [])])];
+  const codeRoads = [...new Set([...roadAreas.filter((a) => isCode(a.label)).map((a) => a.label.trim()), ...(options.roadAsCode ?? [])])];
+  const unsureNames = [...doubtfulNames].filter((x) => isRoadName(x) && !isCode(x) && !roadNames.includes(x));
   let between: RoadProposal | null = null;
-  if (lot && roadNames.length + unsureNames.length > 0) {
+  if (lot && roadNames.length + unsureNames.length + codeRoads.length > 0) {
     const found = roadCandidates(lot);
     const far = [...new Set(found.map((x) => x.far))];
     const named = [...roadNames.map((x) => `"${x}"`), ...unsureNames.map((x) => `"${x}" (read with doubt)`)];
@@ -785,6 +791,12 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       ask(far.map((x) => x.line.id), lot.file, `The sketch names more than one road (${list(named)}), and only one is drawn across from the lot: which it is isn't settled.`, [
         "No road is drawn. Draw it on the Lots step, with its name.",
       ]);
+    else if (far.length === 1 && roadNames.length === 0 && unsureNames.length === 0) {
+      // Only a code is written for it: drawn without a name, which is asked for, as for a road a gate opens onto.
+      const written = list(codeRoads.map((x) => `"${x}"`));
+      between = roadBetween(lot, "", found.filter((x) => x.far === far[0]).sort((x, y) => x.d - y.d)[0]!, `A road is read on the sketch beside the lot, written only as ${written}, a code on the plan's list rather than a road's name.`);
+      if (between) ask(between.from, between.file, "The road's name isn't read from the sketch.", ["The road is drawn without its name. Give the name as the plan should print it, on the Lots step."], { item: between.id, answeredBy: "confirm" });
+    }
     else if (far.length === 1 && roadNames.length === 0)
       ask(far.map((x) => x.line.id), lot.file, `A road's name is written on the sketch as ${named[0]}, so no road is drawn from it.`, ["Check the name on the sketch, and draw the road on the Lots step if it's there."]);
     else if (far.length === 1) between = roadBetween(lot, roadNames[0]!, found.filter((x) => x.far === far[0]).sort((x, y) => x.d - y.d)[0]!);
@@ -1372,7 +1384,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
    * that leaves the lot (never into it or across it) running alongside the far side at
    * a road's distance: the neighbours' walls along the road. Every point is a surveyed one; its width is measured.
    */
-  function roadBetween(lotP: LotProposal, name: string, pick: RoadCandidate): RoadProposal | null {
+  function roadBetween(lotP: LotProposal, name: string, pick: RoadCandidate, unnamed?: string): RoadProposal | null {
     const ring = lotP.corners;
     const onLot = new Set([...lotP.corners, ...lotP.onSides].map((p) => p.id));
     const { far, a, b } = pick;
@@ -1410,7 +1422,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       from: [far.line.id],
       file: far.line.file,
       evidence: [
-        name ? `"${name}" is written on the sketch, naming a road.` : `A gate is written in the lot's side from ${a.pointId} to ${b.pointId}, and a gate opens onto a road or a path: no name is read for it.`,
+        name ? `"${name}" is written on the sketch, naming a road.` : unnamed ? unnamed : `A gate is written in the lot's side from ${a.pointId} to ${b.pointId}, and a gate opens onto a road or a path: no name is read for it.`,
         `Its near side runs along ${list(ids(edgeA))}: the lot's side from ${a.pointId} to ${b.pointId}${extra}. Its far side runs along ${list(ids(edgeB))}, drawn across from it.`,
         `Between them it measures ${m(width.minM)} to ${m(width.maxM)} (${ft(width.minM)} to ${ft(width.maxM)} ft), from the surveyed points.`,
       ],
