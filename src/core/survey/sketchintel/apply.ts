@@ -70,7 +70,8 @@ export function applySketch(doc: SurveyDocument, interpretation: SketchInterpret
     } else if (p.kind === "line" || p.kind === "building") {
       const pts = p.points.map((x) => x.id);
       // The same line drawn already, under its word or, for a word Farbaek settled, under the word as read (by the field codes, say).
-      if (next.features.some((f) => f.id === id || (same(f.points, pts) && (f.code === p.code || (p.kind === "line" && p.readAs !== undefined && f.code === p.readAs))))) {
+      // A word Farbaek kept, though a writing along it was read another way too (stage 320): the same line drawn under that word.
+      if (next.features.some((f) => f.id === id || (same(f.points, pts) && (f.code === p.code || (p.kind === "line" && ((p.readAs !== undefined && f.code === p.readAs) || (p.alsoReadAs !== undefined && f.code === p.alsoReadAs))))))) {
         skipped.push(`The line through ${p.points.map((x) => x.pointId).join(", ")} is already on the plan.`);
         continue;
       }
