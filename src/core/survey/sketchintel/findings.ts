@@ -37,7 +37,13 @@ export function interpretDocument(doc: SurveyDocument, points: readonly SurveyPo
   const unsure = roads.filter((r) => r.certain === false);
   const widths = clear.filter((r) => writtenWidth(r.text) !== null).map((r) => r.text);
   // A name only when it reads as a road's name: a bare number or an owner's name is neither.
-  const roadNames = clear.filter((r) => writtenWidth(r.text) === null && isRoadName(r.text)).map((r) => r.text);
+  // A code of the plan's own list is the code, never a road's name (stage 311): "MW" is the masonry wall beside the road, though "Mw." can
+  // also be short for Mawatha.
+  const isCode = (text: string) => doc.codes.some((c) => c.code.toLowerCase() === text.trim().toLowerCase());
+  const roadNames = clear.filter((r) => writtenWidth(r.text) === null && isRoadName(r.text) && !isCode(r.text)).map((r) => r.text);
+  // Read as a road but written as a code that could also be short for one ("MW", Mawatha): the reader saw a road there, so it's drawn
+  // without a name, for the surveyor to give. A code that can't name a road ("LF") read as one draws nothing (stage 311 review).
+  const roadAsCode = [...new Set(clear.filter((r) => writtenWidth(r.text) === null && isCode(r.text) && isRoadName(r.text)).map((r) => r.text.trim()))];
   // Every doubtful road writing that isn't a width: a name read with doubt keeps an area of the same name from naming the road too.
   const doubtfulWidths = unsure.filter((r) => writtenWidth(r.text) !== null).map((r) => r.text);
   const doubtfulRoadNames = unsure.filter((r) => writtenWidth(r.text) === null).map((r) => r.text);
@@ -50,7 +56,7 @@ export function interpretDocument(doc: SurveyDocument, points: readonly SurveyPo
   ];
   // Point numbers read with doubt (stage 295 review): reads agreeing never settle a line through one.
   const doubtfulNumbers = readings.filter((r) => r.kind === "point" && r.certain === false).map((r) => ({ file: r.file, label: r.text }));
-  return interpretSketch(drawing, points, doc.codes, { statedM2: stated?.m2 ?? null, widths, roadNames, doubtfulWidths, doubtfulRoadNames, placed: placedNumbers(readings), labels, gates, doubtfulNumbers, habits: doc.sketchHabits ?? [] });
+  return interpretSketch(drawing, points, doc.codes, { statedM2: stated?.m2 ?? null, widths, roadNames, doubtfulWidths, doubtfulRoadNames, placed: placedNumbers(readings), labels, gates, roadAsCode, doubtfulNumbers, habits: doc.sketchHabits ?? [] });
 }
 
 /**

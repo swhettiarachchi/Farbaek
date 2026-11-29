@@ -13,6 +13,7 @@ import { z } from "zod";
 import { applyReview, type AcceptedItem } from "@/core/survey/ai-draft";
 import { saveSurveyDrawingAction } from "./actions";
 import { withSketchSurveyDate } from "@/core/survey/autosurvey/plan-details";
+import { withDrawnBoundaries } from "@/core/survey/autosurvey/boundaries";
 import { sketchFileNames, sketchTooSmall } from "@/core/survey/autosurvey/sketch";
 import { pruneProvenance, surveyDocumentSchema, type SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
@@ -325,7 +326,8 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     }
     return second.document;
   };
-  const next = withCheck(drafted, p.data.points);
+  // What adjoins each side, from the drawing as the check left it (stage 311): only empty descriptions, each waiting for the surveyor.
+  const next = withDrawnBoundaries(withCheck(drafted, p.data.points), p.data.points);
   // Said from the version actually saved: the retry below works the drawing out again on the newest version.
   const noteFor = () => `Read ${photos} with Claude: ${record.readings.length} things as written${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}${corrected.length > 0 ? `; Farbaek read ${corrected.join(" and ")}` : ""}${check ? "; checked against the sketch" : ""}${leftOut > 0 ? `; left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} the check doesn't find` : ""}`.slice(0, 200);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: "The readings didn't pass the plan's own checks, so nothing was saved." };
@@ -335,7 +337,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     // the newest version once, rather than being lost after the read was counted.
     const latest = await loadSurveyProject(p.user, p.common.orgId, projectId);
     if (latest && latest.drawing.readable && latest.drawing.version !== baseVersion) {
-      const again = withCheck(withReadings(latest.drawing.document, latest.points), latest.points);
+      const again = withDrawnBoundaries(withCheck(withReadings(latest.drawing.document, latest.points), latest.points), latest.points);
       if (surveyDocumentSchema.safeParse(again).success) saved = await surveyStore.saveDrawing(p.admin, actor, { projectId, baseVersion: latest.drawing.version, document: again, note: noteFor() });
     }
   }

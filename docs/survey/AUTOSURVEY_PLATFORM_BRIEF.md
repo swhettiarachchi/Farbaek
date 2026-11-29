@@ -22,7 +22,7 @@ This page maps every requirement to the code, says plainly what isn't built, and
 | How the sources relate | Sketch against instrument, file against file (`pointClashes`), observations against coordinates; the second reading checks the plan against the photo (ADR 0271) | Built |
 | Missing information, inconsistencies, conflicts | 59+ server checks (`qc.ts`), the "Needs you" list (`exceptions.ts`), measurements on the sketch against the coordinates, another job's sketch, a too-small photo | Built |
 | Survey calculations and geometry | Bearings, distances, areas, traverses with Bowditch, transit or least squares, COGO constructions, partitions, curves (`angles.ts`, `geometry.ts`, `cogo.ts`, `adjust.ts`, `construct.ts`, `partition.ts`, `lotcurves.ts`) | Built |
-| A complete plan: details, annotations, measurements, descriptions | Sheet, labels, dimensions, leaders, schedules, several sheets; title details filled from earlier plans and the sketch, the deed read into the title (ADR 0310) | **Partly.** North, East, South and West aren't worked out from the drawing; the names of adjoining lands written on the sketch are read but not used |
+| A complete plan: details, annotations, measurements, descriptions | Sheet, labels, dimensions, leaders, schedules, several sheets; title details filled from earlier plans and the sketch, the deed read into the title (ADR 0310); North, East, South and West filled from the roads, the Lots step's neighbours and the names written on the sketch (stage 311, ADR 0315) | **Partly.** For a plan of one lot only: a subdivision's four sides still wait for the surveyor |
 | Independently verify the output | The second reading against the photo (ADR 0271, 0308), the server checks on every save, approval bound to the exact version | Built |
 | Claude for interpretation, deterministic code for every number | Claude only reads; every coordinate, distance, area and line is tested code (survey skill, rule 1) | Built |
 | Never invent | Unreadable values are listed and asked about; nothing about the land is carried from another plan | Built |
@@ -79,8 +79,8 @@ Each stage is its own branch and PR, with tests, a fresh review, an ADR where a 
    - reads the sketches again with the ones already kept, and the deed into the title;
    - says what changed, with a link to the comparison.
 2. **Stage 307, go back to an earlier version.** One press on the History step saves an earlier version as the newest, so an update can be undone as a whole.
-3. **Stage 308, the boundaries described from the drawing.** The names of adjoining lands written on the sketch are placed beside the lot's sides. North, East, South and West are then filled from those names, the roads and the other lots, each waiting for the surveyor.
-4. **Stage 309, more total station formats.** Topcon, Nikon and Carlson RW5 raw files are read from their published format documents. They are reduced with the same tested code as SDR and GSI, and tested on files laid out from those documents.
+3. **Stage 311, the boundaries described from the drawing (done, ADR 0315).** The names of adjoining lands written on the sketch are placed beside the lot's sides. North, East, South and West are then filled from those names, the roads and the Lots step's neighbours, each waiting for the surveyor. A subdivision's outer land is still to come.
+4. **Stage 312, more total station formats.** Topcon, Nikon and Carlson RW5 raw files are read from their published format documents. They are reduced with the same tested code as SDR and GSI, and tested on files laid out from those documents.
 5. **Owner's call:**
    - reading PDFs, Word files and DWG (each a new dependency);
    - the district worked out from the coordinates (a public boundary dataset to download and check).

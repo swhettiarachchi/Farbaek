@@ -6,6 +6,7 @@
  */
 import { inwardCorners } from "./autodraft";
 import { detailDoubt } from "./autosurvey/plan-details";
+import { boundaryDoubt, SIDES, type Side } from "./autosurvey/boundaries";
 import { lookupCode } from "./codes";
 import { itemLabel } from "./compare";
 import { lotName, provenanceLive, unreviewed, type SurveyDocument } from "./document";
@@ -83,6 +84,8 @@ export const doubtContext = (findings: readonly Finding[]): DoubtContext => ({ e
 export function autoDoubt(doc: SurveyDocument, points: readonly SurveyPoint[], key: string, context: DoubtContext = {}): string | null {
   if (doc.provenance[key]?.source !== "auto" || !provenanceLive(doc, key)) return null;
   // The plan number and the place carried from the surveyor's latest plan, and a survey date from a sketch giving several (stage 304).
+  // What adjoins a side, filled from the drawing (stage 311).
+  if (key.startsWith("sheet.boundaries.")) return SIDES.includes(key.slice(17) as Side) ? boundaryDoubt(doc, points, key.slice(17) as Side) : null;
   if (key.startsWith("sheet.")) return detailDoubt(doc, key);
   const byId = new Map(points.map((p) => [p.id, p] as const));
   const at = (ids: readonly string[]) => ids.map((id) => byId.get(id)).filter((p): p is SurveyPoint => p !== undefined);
@@ -317,7 +320,7 @@ export function exceptionsFor(doc: SurveyDocument, points: readonly SurveyPoint[
           // The title already names it.
           item: null,
           // A title detail Farbaek filled in itself (stage 304): from the surveyor's latest plan, or the dates written on the sketch.
-          evidence: key === "sheet.surveyDate" ? "Read from the dates written on the field sketch." : key.startsWith("sheet.") ? "Filled in by Farbaek from your latest plan." : "Drawn from the field data by Farbaek's automatic draft.",
+          evidence: key === "sheet.surveyDate" ? "Read from the dates written on the field sketch." : key.startsWith("sheet.boundaries.") ? "Filled in by Farbaek from what the plan draws along the land's sides." : key.startsWith("sheet.") ? "Filled in by Farbaek from your latest plan." : "Drawn from the field data by Farbaek's automatic draft.",
           next: key.startsWith("sheet.") ? "Confirm it if it's right, or change it on the Plan step." : `Confirm it if the drawing is right, or correct it on the ${it.step === "boundary" ? "Lots" : "Plan"} step.`,
           step: it.step,
           confirm: key,

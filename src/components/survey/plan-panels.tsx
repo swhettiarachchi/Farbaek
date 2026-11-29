@@ -161,7 +161,7 @@ function CheckMark({ doc, field, update, readOnly }: { doc: SurveyDocument; fiel
   const p = doc.provenance[field];
   if (!p || p.reviewed || p.source === "engine") return null;
   // A date the field file states is confirmed by approving the plan (ADR 0235): said, not asked.
-  if (p.source === "auto") return <StatusBadge status="info" label="From the field data" />;
+  if (p.source === "auto") return <StatusBadge status="info" label={field.startsWith("sheet.boundaries.") ? "From the drawing" : "From the field data"} />;
   return (
     <span className="flex flex-wrap items-center gap-2">
       <StatusBadge status="approval" label={p.source === "ai_photo" ? "Read from a photo, check" : "From your description, check"} />

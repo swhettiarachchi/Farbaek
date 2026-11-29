@@ -12,6 +12,7 @@ import { codesAreCommonList, dsrCodes } from "@/core/survey/codes";
 import { LIBRARY_LIMITS, libraryFor, parseCodeLibrary } from "@/core/survey/codelib";
 import { withDefaults } from "@/core/survey/autosurvey/defaults";
 import { asThePlanHasThem, conflictSaid, pointConflicts, updateForNewPoints } from "@/core/survey/autosurvey/update";
+import { withDrawnBoundaries } from "@/core/survey/autosurvey/boundaries";
 import { officeProfileBodySchema, profileFromPlan, profilePrecision, withProfile, type OfficeProfile } from "@/core/survey/profile";
 import { numberKey, redrawFromCorrection } from "@/core/survey/sketchintel/correct";
 import { interpretDocument } from "@/core/survey/sketchintel/findings";
@@ -184,7 +185,9 @@ async function drawFromPoints(w: Writer, projectId: string, note: string, codeLi
   // waiting for the surveyor's check like any list.
   const swap = codeList === "dsr" && data.drawing.document.lots.length === 0;
   const base = swap ? { ...data.drawing.document, codes: dsrCodes(), provenance: { ...data.drawing.document.provenance, codes: { source: "engine" as const, reviewed: false } } } : data.drawing.document;
-  const r = autoDraft({ points: data.points, document: base, surveyorUserId: mine, surveyDate });
+  const drafted = autoDraft({ points: data.points, document: base, surveyorUserId: mine, surveyDate });
+  // What adjoins each side, from the road the codes drew (stage 311).
+  const r = { ...drafted, document: withDrawnBoundaries(drafted.document, data.points) };
   // A lot, lines or a road make a drawn plan worth a version; a date or the surveyor block alone doesn't.
   if (r.shapes === 0) return { ok: true, version: null, drawn: [], notDrawn: r.notDrawn.length > 0 ? r.notDrawn : ["Nothing to draw: the points carry no boundary-mark, line or road codes."] };
   const parsed = surveyDocumentSchema.safeParse(r.document);
@@ -468,7 +471,7 @@ export async function addToSurveyPlanAction(input: z.input<typeof addInput>): Pr
     if (!now || !now.drawing.readable) return { status: "error", message: `${pointsSaid} The plan wasn't updated with them: its latest version couldn't be read. Draw what's needed on the Lots step.${failed}`, problems: [] };
     const u = updateForNewPoints(now.drawing.document, data.points, now.points, statedSurveyDate(added));
     if (u.added.length + u.removed.length === 0) return { status: "done", message: `${pointsSaid}${newPoints > 0 ? " Nothing on the plan changes with them." : ""}${failed}`, version: now.drawing.version, before: i.baseVersion, newPoints, said: u.said, kept: u.kept };
-    const next = tidy(pruneProvenance(u.document), now);
+    const next = tidy(pruneProvenance(withDrawnBoundaries(u.document, now.points)), now);
     if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: `${pointsSaid} The plan couldn't be updated with them: the result didn't pass the plan's own checks. Draw what's needed on the Lots step.${failed}`, problems: [] };
     const saved = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId: i.projectId, baseVersion: now.drawing.version, document: next, note });
     if (saved.ok) return { status: "done", message: `${pointsSaid} The plan is updated as version ${saved.value}.${failed}`, version: saved.value, before: i.baseVersion, newPoints, said: u.said, kept: u.kept };
