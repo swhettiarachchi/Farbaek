@@ -40,6 +40,8 @@ export const SETTLE = {
   rivalWithin: 300,
   /** Two reads' places for one writing are this close (the merge's own measure): a number settled there is said once. */
   sameWriting: 60,
+  /** Two readings that say different things are one writing read two ways only this close (the merge's own measure for rivals). */
+  rivalPlace: 30,
 } as const;
 
 export type SettleHow = "unread" | "misread" | "rival";
@@ -62,12 +64,21 @@ const UNREAD = /^\?+$/;
 const isUnread = (s: string) => UNREAD.test(s.trim());
 const dist = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
 
-/** The fit of one photo, and what it says about a place: the points it puts nearest, and whether a point's number is written elsewhere. */
-function photoFit(output: SketchReadOutput, image: number, file: string, points: readonly SurveyPoint[]) {
-  const readings = output.readings.filter((r) => r.image === image && r.kind === "point");
-  const placed: PlacedNumber[] = readings.flatMap((r) => {
+/**
+ * The fit of one photo, and what it says about a place: the points it puts nearest, and whether a point's number is written elsewhere. Made
+ * from the point readings given: every read's of the photo when there are several (stage 317), so a number one read got wrong and another
+ * got right is placed by where it's really written. `ownRead` are the readings of the read being settled.
+ */
+function photoFit(readingsOfAll: readonly SketchOutputReading[], image: number, file: string, points: readonly SurveyPoint[], ownRead: readonly SketchOutputReading[] = readingsOfAll) {
+  const readings = readingsOfAll.filter((r) => r.image === image && r.kind === "point");
+  const key = (r: { text: string; x: number; y: number }) => `${r.text.trim()}|${r.x}|${r.y}`;
+  const mine = new Set(ownRead.flatMap((r) => {
+    const at = r.image === image && r.kind === "point" ? photoPlace(r.photoX, r.photoY) : null;
+    return at ? [key({ text: r.text, ...at })] : [];
+  }));
+  const placed: (PlacedNumber & { mine: boolean })[] = readings.flatMap((r) => {
     const at = photoPlace(r.photoX, r.photoY);
-    return at ? [{ label: r.text, file, ...at }] : [];
+    return at ? [{ label: r.text, file, ...at, mine: mine.has(key({ text: r.text, ...at })) }] : [];
   });
   const place = photoPlaces(placed, points, file);
   if (!place) return null;
@@ -75,17 +86,21 @@ function photoFit(output: SketchReadOutput, image: number, file: string, points:
   const predicted = points.map((p) => ({ p, at: place(p) }));
   const pointOf = (label: string) => matchPoint(label, index).point;
   /** Point readings of a number written at its own place, as the fit has it: that point is written there, and nowhere else. */
-  const ownPlaces = new Map<string, { x: number; y: number }[]>();
+  const ownPlaces = new Map<string, { x: number; y: number; mine: boolean }[]>();
   for (const n of placed) {
     const p = pointOf(n.label);
     if (!p) continue;
     const own = predicted.find((x) => x.p.id === p.id)!.at;
-    if (dist(own, n) <= SETTLE.near) ownPlaces.set(p.id, [...(ownPlaces.get(p.id) ?? []), { x: n.x, y: n.y }]);
+    if (dist(own, n) <= SETTLE.near) ownPlaces.set(p.id, [...(ownPlaces.get(p.id) ?? []), { x: n.x, y: n.y, mine: n.mine }]);
   }
-  /** The point the fit clearly puts at a place, leaving out any whose number is written at its own place somewhere else; or null. */
+  /**
+   * The point the fit clearly puts at a place, leaving out any whose number is written at its own place somewhere else; or null. Two
+   * places one read gives are two writings beyond `samePlace`; another read may place the same writing up to `sameWriting` away (the
+   * merge's measure), so only farther is somewhere else (stage 317).
+   */
   const clearlyAt = (at: { x: number; y: number }, within: number = SETTLE.near) => {
     const free = predicted
-      .filter((x) => !(ownPlaces.get(x.p.id) ?? []).some((w) => dist(w, at) > SETTLE.samePlace))
+      .filter((x) => !(ownPlaces.get(x.p.id) ?? []).some((w) => dist(w, at) > (w.mine ? SETTLE.samePlace : SETTLE.sameWriting)))
       .map((x) => ({ p: x.p, d: dist(x.at, at) }))
       .sort((a, b) => a.d - b.d);
     const [first, second] = free;
@@ -168,12 +183,20 @@ function splitAtUnread(l: Line): Line[] {
  * One read settled by where its numbers are written: each line's ? and misread numbers, and each misread point reading, as above. The
  * places are dropped from the lines once used; a ? that can't be settled splits its line. Without enough numbers read clearly to fit a
  * photo, its lines are only split.
+ *
+ * `allReads` are the point readings of every read of the same photos (stage 317, ADR 0321): the photo is fitted once from all of them, so
+ * one read's misreads are settled by where the others read each number. Without them, the read is fitted from its own readings.
  */
-export function settleRead(output: SketchReadOutput, points: readonly SurveyPoint[], files: readonly string[]): { output: SketchReadOutput; settled: SettledNumber[] } {
+export function settleRead(
+  output: SketchReadOutput,
+  points: readonly SurveyPoint[],
+  files: readonly string[],
+  allReads: readonly SketchOutputReading[] = output.readings,
+): { output: SketchReadOutput; settled: SettledNumber[] } {
   const settled: SettledNumber[] = [];
   const fits = new Map<number, ReturnType<typeof photoFit>>();
   const fitOf = (image: number) => {
-    if (!fits.has(image)) fits.set(image, files[image] !== undefined ? photoFit(output, image, files[image]!, points) : null);
+    if (!fits.has(image)) fits.set(image, files[image] !== undefined ? photoFit(allReads, image, files[image]!, points, output.readings) : null);
     return fits.get(image)!;
   };
   // A ? is only a line's: as a point reading, a symbol's number or an area's corner it's nothing read.
@@ -227,30 +250,44 @@ export function settleRead(output: SketchReadOutput, points: readonly SurveyPoin
 }
 
 /**
- * The merged reads with each number two reads gave differently at one place (a 6 and a 9) settled: the one whose point the fit puts there,
- * when it clearly is. The other reading goes; the one kept says both. What can't be settled stays as both, each in doubt.
+ * The merged reads with each number the reads gave differently at one place (a 6 and a 9, or a 9, a 6 and a 5 from three reads) settled:
+ * the one whose point the fit puts there, when it clearly is. The other readings go; the one kept says them all. What can't be settled
+ * stays as read, each in doubt.
  */
 export function settleRivals(output: SketchReadOutput, points: readonly SurveyPoint[], files: readonly string[]): { output: SketchReadOutput; settled: SettledNumber[] } {
   const settled: SettledNumber[] = [];
   const drop = new Set<number>();
   const kept = new Map<number, SketchOutputReading>();
   const all = output.readings;
+  // Two readings the merge found to be one writing read two ways: either one's doubt names the other. The merge names only the last
+  // pair it met, so three reads that gave three numbers leave a chain (9 with 6, 6 with 5, 5 with 6), followed here to its end (stage 317).
+  const rivals = (x: SketchOutputReading, y: SketchOutputReading) => x.doubt === rivalDoubt(x.text, y.text) || y.doubt === rivalDoubt(y.text, x.text);
   for (let i = 0; i < all.length; i++) {
     const a = all[i]!;
     const at = a.kind === "point" ? photoPlace(a.photoX, a.photoY) : null;
     if (!at || drop.has(i)) continue;
-    // Only the readings the merge found to be one writing read two ways: two numbers written side by side are both kept.
-    const group = [
-      i,
-      ...all.flatMap((b, j) => {
-        const there = j !== i && b.kind === "point" && b.image === a.image ? photoPlace(b.photoX, b.photoY) : null;
-        return there && !drop.has(j) && dist(there, at) <= SETTLE.samePlace && a.doubt === rivalDoubt(a.text, b.text) && b.doubt === rivalDoubt(b.text, a.text) ? [j] : [];
-      }),
-    ];
+    // Only the readings the merge found to be one writing read differently: two numbers written side by side are both kept.
+    const near = all.flatMap((b, j) => {
+      const there = j !== i && b.kind === "point" && b.image === a.image ? photoPlace(b.photoX, b.photoY) : null;
+      return there && !drop.has(j) && dist(there, at) <= SETTLE.samePlace ? [j] : [];
+    });
+    // Each one joined is within the merge's measure of every reading already in it: a misread between two numbers written side by side
+    // is a rival of each, but never makes the two of them one writing.
+    const place = (k: number) => photoPlace(all[k]!.photoX, all[k]!.photoY)!;
+    const group = [i];
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const j of near) {
+        if (group.includes(j) || !group.some((g) => rivals(all[g]!, all[j]!)) || group.some((g) => dist(place(g), place(j)) > SETTLE.rivalPlace)) continue;
+        group.push(j);
+        grew = true;
+      }
+    }
     const labels = [...new Set(group.map((j) => numberKey(all[j]!.text)))];
     if (labels.length < 2 || labels.some((l) => !l)) continue;
-    // The fit without the readings being decided between: with them, the first one's place would be its own writing, and order would decide.
-    const fit = files[a.image] !== undefined ? photoFit({ ...output, readings: all.filter((_, j) => !group.includes(j)) }, a.image, files[a.image]!, points) : null;
+    // The fit without the readings being decided between, or any already settled away: with them, the first one's place would be its own
+    // writing, and order would decide.
+    const fit = files[a.image] !== undefined ? photoFit(all.filter((_, j) => !group.includes(j) && !drop.has(j)), a.image, files[a.image]!, points) : null;
     if (!fit) continue;
     const ranked = labels.map((l) => ({ l, d: fit.offOwn(l, at) })).sort((x, y) => x.d - y.d);
     const [best, next] = ranked;

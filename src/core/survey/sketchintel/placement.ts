@@ -50,8 +50,12 @@ export interface Misplaced {
  * Farbaek's defaults, in the photo's pixels (a sent photo is about 1,000 to 1,500 across): at least six numbers to fit, and that many agreeing
  * with the fit; a number agrees within 120. A number is said to be out of place when it's 150 from its own point and within 80 of
  * another point's place, and nearer that one by half. Measured on one real sketch (ADR 0255): its well-read numbers fit within about 130.
+ *
+ * A fit is a sketch's shape (stage 317): never a mirror image, and never stretched more than `stretch` times one way than the other. On
+ * every right read of both real jobs the fit stretched 1.1 to 1.7 times; the wrong one taken stretched 10 times, mirrored. One number
+ * read within `sameWriting` of itself, by several reads, is one writing.
  */
-export const PLACEMENT = { minNumbers: 6, agreeWithin: 120, outOfPlace: 150, nearOther: 80, triples: 400 } as const;
+export const PLACEMENT = { minNumbers: 6, agreeWithin: 120, outOfPlace: 150, nearOther: 80, triples: 400, allTriplesUpTo: 40, stretch: 3, sameWriting: 60 } as const;
 
 type Frame = { e0: number; n0: number; s: number };
 type Affine = { ax: [number, number, number]; ay: [number, number, number] };
@@ -117,10 +121,29 @@ function leastSquares(pairs: readonly Pair[]): { f: Frame; a: Affine } | null {
   return s ? { f, a: { ax: s[0]!, ay: s[1]! } } : null;
 }
 
-/** A fixed sample of index triples: all of them for up to 24 numbers, else a repeatable pseudo-random set. */
-function triples(n: number, most: number): [number, number, number][] {
+/**
+ * Whether a map could be how a sketch was drawn (stage 317). A sketch is drawn looking down on the land, so it's never a mirror image: with
+ * the photo's y running down, a map that keeps the land's handedness turns east to north the other way round. And though a sketch isn't
+ * drawn to scale, it's never squeezed to a sliver: the map stretches at most `stretch` times more one way than the other. The two scales
+ * are the map's singular values; a map that collapses the land to a line has no shape at all.
+ */
+function drawnShape(a: Affine, stretch: number): boolean {
+  const [p, q, r, s] = [a.ax[0], a.ax[1], a.ay[0], a.ay[1]];
+  const det = p * s - q * r;
+  if (!Number.isFinite(det) || det >= 0) return false;
+  const sum = p * p + q * q + r * r + s * s;
+  const big = Math.sqrt((sum + Math.sqrt((p * p + q * q - r * r - s * s) ** 2 + 4 * (p * r + q * s) ** 2)) / 2);
+  const small = Math.abs(det) / big;
+  return small > 0 && big <= stretch * small;
+}
+
+/**
+ * The triples of places tried: every one of them for up to `allUpTo` places (stage 317), so the fit never depends on which triples a sample
+ * happened to draw; beyond that, a repeatable pseudo-random set of `most`.
+ */
+function triples(n: number, most: number, allUpTo: number): [number, number, number][] {
   const out: [number, number, number][] = [];
-  if (n <= 24) {
+  if (n <= allUpTo) {
     for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) for (let k = j + 1; k < n; k++) out.push([i, j, k]);
     return out;
   }
@@ -157,12 +180,13 @@ function consensus(pairs: readonly Pair[], limits: typeof PLACEMENT): { f: Frame
   const n = pairs.length;
   const f = frameOf(pairs);
   let best: { a: Affine; agree: Pair[]; err: number } | null = null;
-  for (const [i, j, k] of triples(n, limits.triples)) {
+  for (const [i, j, k] of triples(n, limits.triples, limits.allTriplesUpTo)) {
     const three = [pairs[i]!, pairs[j]!, pairs[k]!];
     // One number can't be at two of the three places.
     if (new Set(three.map((q) => q.label)).size < 3) continue;
     const a = through(f, three);
-    if (!a) continue;
+    // A map no sketch could be drawn by is never taken, however many numbers it happens to pass near (stage 317).
+    if (!a || !drawnShape(a, limits.stretch)) continue;
     const { agree, err } = agreeing(f, a, pairs, limits.agreeWithin);
     if (!best || agree.length > best.agree.length || (agree.length === best.agree.length && err < best.err)) best = { a, agree, err };
   }
@@ -172,7 +196,7 @@ function consensus(pairs: readonly Pair[], limits: typeof PLACEMENT): { f: Frame
   let agree = best.agree;
   for (let round = 0; round < 2; round++) {
     const refined = leastSquares(agree);
-    if (!refined) break;
+    if (!refined || !drawnShape(refined.a, limits.stretch)) break;
     const now = agreeing(refined.f, refined.a, pairs, limits.agreeWithin).agree;
     if (now.length < limits.minNumbers) break;
     fit = refined;
@@ -189,21 +213,31 @@ function photoFit(here: readonly PlacedNumber[], index: ReturnType<typeof indexP
   const counts = new Map<string, number>();
   for (const p of here) counts.set(p.label, (counts.get(p.label) ?? 0) + 1);
   const matched = here.map((p) => ({ ...p, m: matchPoint(p.label, index) })).filter((x) => x.m.how !== "ambiguous");
-  const pairs = matched.filter((x) => x.m.point).map((x) => ({ p: x.m.point!, x: x.x, y: x.y, label: x.m.point!.id }));
+  // One writing read by several reads (stage 317) is one place to fit, where its readings are on average: the same number within
+  // `sameWriting` of it adds nothing but crowds out the triples that find the fit, and the average doesn't depend on which read came first.
+  const writings: { p: SurveyPoint; label: string; xs: number[]; ys: number[] }[] = [];
+  const mean = (v: readonly number[]) => v.reduce((s, x) => s + x, 0) / v.length;
+  const inOrder = [...matched].sort((a, b) => (a.m.point?.id ?? "").localeCompare(b.m.point?.id ?? "") || a.x - b.x || a.y - b.y);
+  for (const x of inOrder) {
+    if (!x.m.point) continue;
+    const label = x.m.point.id;
+    const same = writings.find((w) => w.label === label && Math.hypot(mean(w.xs) - x.x, mean(w.ys) - x.y) <= limits.sameWriting);
+    if (same) {
+      same.xs.push(x.x);
+      same.ys.push(x.y);
+    } else writings.push({ p: x.m.point, label, xs: [x.x], ys: [x.y] });
+  }
+  const pairs: Pair[] = writings.map((w) => ({ p: w.p, x: mean(w.xs), y: mean(w.ys), label: w.label }));
   if (new Set(pairs.map((q) => q.label)).size < limits.minNumbers) return null;
   const fit = consensus(pairs, limits);
   return fit ? { fit, matched, counts } : null;
 }
 
-/**
- * Where each surveyed point is on one photo (stage 254, ADR 0262): where its number is written, when it's written there once and agrees
- * with the fit of the others, else where the fit puts it. Null when too few numbers agree. Only to say which drawn area a label is
- * written in, never a position on the ground.
- */
 /** Fits already worked out, by the numbers placed, the points and the photo: the engine asks again for the same ones (stage 316). */
 const fitsMade = new WeakMap<readonly PlacedNumber[], WeakMap<readonly SurveyPoint[], Map<string, ReturnType<typeof photoFit>>>>();
 
-export function photoPlaces(placed: readonly PlacedNumber[], points: readonly SurveyPoint[], file: string, limits = PLACEMENT): ((p: SurveyPoint) => { x: number; y: number }) | null {
+/** One photo's fit, worked out once for the same numbers and points (stage 316); every triple is tried, so it's kept (stage 317). */
+function fitOf(placed: readonly PlacedNumber[], points: readonly SurveyPoint[], file: string, limits: typeof PLACEMENT) {
   const byPoints = fitsMade.get(placed) ?? new WeakMap<readonly SurveyPoint[], Map<string, ReturnType<typeof photoFit>>>();
   fitsMade.set(placed, byPoints);
   const byFile = byPoints.get(points) ?? new Map<string, ReturnType<typeof photoFit>>();
@@ -212,6 +246,16 @@ export function photoPlaces(placed: readonly PlacedNumber[], points: readonly Su
   const key = limits === PLACEMENT ? file : null;
   const got = key !== null && byFile.has(key) ? byFile.get(key)! : photoFit(placed.filter((p) => p.file === file), indexPoints(points), limits);
   if (key !== null) byFile.set(key, got);
+  return got;
+}
+
+/**
+ * Where each surveyed point is on one photo (stage 254, ADR 0262): where its number is written, when it's written there once and agrees
+ * with the fit of the others, else where the fit puts it. Null when too few numbers agree. Only to say which drawn area a label is
+ * written in, never a position on the ground.
+ */
+export function photoPlaces(placed: readonly PlacedNumber[], points: readonly SurveyPoint[], file: string, limits = PLACEMENT): ((p: SurveyPoint) => { x: number; y: number }) | null {
+  const got = fitOf(placed, points, file, limits);
   if (!got) return null;
   const { fit, matched } = got;
   return (p) => {
@@ -225,14 +269,9 @@ export function photoPlaces(placed: readonly PlacedNumber[], points: readonly Su
 
 /** The numbers on each photo written where a different surveyed point would be, by the fit of all the others. */
 export function misplacedNumbers(placed: readonly PlacedNumber[], points: readonly SurveyPoint[], limits = PLACEMENT): Misplaced[] {
-  const index = indexPoints(points);
   const out: Misplaced[] = [];
   for (const file of [...new Set(placed.map((p) => p.file))]) {
-    const got = photoFit(
-      placed.filter((p) => p.file === file),
-      index,
-      limits,
-    );
+    const got = fitOf(placed, points, file, limits);
     if (!got) continue;
     const { fit, matched } = got;
     // Every surveyed point's place on this photo, worked out once.
