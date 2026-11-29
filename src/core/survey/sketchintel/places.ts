@@ -1,0 +1,49 @@
+/**
+ * Where Farbaek puts each surveyed point on each sketch photo (stage 315, ADR 0319): the fit of where the numbers it read are written to
+ * their surveyed points (ADR 0255), applied to every point, so the independent check can look at each place on the photo and say what the
+ * sketch has there. A point read clearly at its own place is given where it's written; the others where the fit puts them. Nothing is
+ * taken from these places but which point the check is asked about: no position on the plan comes from a photo.
+ */
+import { drawnPointIds, type SurveyDocument } from "../document";
+import type { SurveyPoint } from "../parcel";
+import { correctedReadings } from "./corrected";
+import { placedNumbers } from "./findings";
+import { photoPlaces } from "./placement";
+import { checkItems } from "./verify";
+
+/** The most places one check asks about: far more than a sketch numbers. */
+export const PLACES_LIMIT = 120;
+
+export interface CheckPlace {
+  /** The surveyed point's number. */
+  point: string;
+  /** Which photo, counting from 0 in the order the photos are sent. */
+  image: number;
+  x: number;
+  y: number;
+  /** Whether the plan drew the point when it was placed: only such a point's place can hold approval. */
+  used: boolean;
+}
+
+/**
+ * Each surveyed point's place on each photo with a fit, on the photo (0 to 1000 across and down): the points the plan draws first, then
+ * the rest, so a mark the plan leaves out is looked at too.
+ */
+export function checkPlaces(doc: SurveyDocument, points: readonly SurveyPoint[], files: readonly string[]): CheckPlace[] {
+  const sketch = doc.sketch;
+  if (!sketch) return [];
+  const placed = placedNumbers(correctedReadings(sketch.readings, sketch.corrections ?? []));
+  const drawn = drawnPointIds(doc);
+  const used = new Set([...checkItems(doc, points).flatMap((it) => it.points), ...points.filter((p) => drawn.has(p.id)).map((p) => p.pointId)]);
+  const out: CheckPlace[] = [];
+  files.forEach((file, image) => {
+    const place = photoPlaces(placed, points, file);
+    if (!place) return;
+    for (const p of points) {
+      const at = place(p);
+      const [x, y] = [Math.round(at.x), Math.round(at.y)];
+      if (x >= 0 && x <= 1000 && y >= 0 && y <= 1000) out.push({ point: p.pointId, image, x, y, used: used.has(p.pointId) });
+    }
+  });
+  return out.sort((a, b) => Number(b.used) - Number(a.used)).slice(0, PLACES_LIMIT);
+}

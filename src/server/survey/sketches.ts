@@ -12,6 +12,7 @@ import { acceptCheck, sketchCheckSchema, type CheckItem, type SketchCheck } from
 import { SKETCH_CHECK_PROMPT, sketchCheckMessage, type SketchCheckOutcome, type SketchChecker } from "@/server/ai/sketch-checker";
 import { mergeSketchReads } from "@/core/survey/autosurvey/sketch-merge";
 import { mergeSettled, settleRead, settleRivals } from "@/core/survey/autosurvey/line-places";
+import type { CheckPlace } from "@/core/survey/sketchintel/places";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import type { ProviderUsage } from "@/server/ai/contract-drafter";
 import { TIERS, tierModels } from "@/core/agent/routing";
@@ -140,7 +141,7 @@ const CHECK_FAILURES = {
 export async function checkPlanAgainstSketch(
   deps: Deps,
   source: ModelSource<SketchChecker>,
-  input: { orgId: string; userId: string; projectId: string; images: readonly SketchImage[]; items: readonly CheckItem[]; now: Date },
+  input: { orgId: string; userId: string; projectId: string; images: readonly SketchImage[]; items: readonly CheckItem[]; now: Date; places?: readonly CheckPlace[] },
 ): Promise<WriteResult<SketchCheck>> {
   const role = await requireContributor(deps, input.orgId);
   if (!role.ok) return role;
@@ -152,17 +153,18 @@ export async function checkPlanAgainstSketch(
   // The same model a read takes (never below the standard tier): judging a hand-drawn line needs it as much as reading one does.
   const choice = routeModel({ plan: metering.value.plan, family: source.family, step: "review", effort: "deep" });
   const checker = source.create(TIERS.indexOf(choice.tier) < TIERS.indexOf("standard") ? { ...choice, model: tierModels(source.family, platformModels())["standard"] } : choice);
-  const promptTokens = approxTokens(SKETCH_CHECK_PROMPT) + approxTokens(sketchCheckMessage(images, items)) + SKETCH_TOKENS_PER_IMAGE * images.length;
+  const places = input.places ?? [];
+  const promptTokens = approxTokens(SKETCH_CHECK_PROMPT) + approxTokens(sketchCheckMessage(images, items, places)) + SKETCH_TOKENS_PER_IMAGE * images.length;
   const reserved = await reserveMetered(deps, metering.value, { orgId: input.orgId, userId: input.userId, taskId: null, operation: "survey_read", units: reserveUnits(checker.model, promptTokens + 500, checker.maxOutputTokens), manual: MANUAL_SKETCH_READ });
   if (!reserved.ok) return reserved;
-  const outcome = await checker.check(images, items).catch((): SketchCheckOutcome => ({ ok: false, failure: "PROVIDER_ERROR", usage: null }));
+  const outcome = await checker.check(images, items, undefined, places).catch((): SketchCheckOutcome => ({ ok: false, failure: "PROVIDER_ERROR", usage: null }));
   if (!outcome.ok) {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
     return fail(outcome.failure === "PROVIDER_BUSY" ? "AI_BUSY" : outcome.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", CHECK_FAILURES[outcome.failure]);
   }
   let check: SketchCheck;
   try {
-    check = sketchCheckSchema.parse(acceptCheck(outcome.output, items, images.map((i) => i.name), outcome.usage.model, input.now, cleanSketchText, hasInvisible));
+    check = sketchCheckSchema.parse(acceptCheck(outcome.output, items, images.map((i) => i.name), outcome.usage.model, input.now, cleanSketchText, hasInvisible, places));
   } catch {
     // A failure in Farbaek's own checks is never charged.
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });

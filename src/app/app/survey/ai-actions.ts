@@ -14,6 +14,7 @@ import { applyReview, type AcceptedItem } from "@/core/survey/ai-draft";
 import { saveSurveyDrawingAction } from "./actions";
 import { withSketchSurveyDate } from "@/core/survey/autosurvey/plan-details";
 import { withDrawnBoundaries } from "@/core/survey/autosurvey/boundaries";
+import { checkPlaces } from "@/core/survey/sketchintel/places";
 import { sketchFileNames, sketchTooSmall } from "@/core/survey/autosurvey/sketch";
 import { pruneProvenance, surveyDocumentSchema, type SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
@@ -308,7 +309,9 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   const items = checkItems(drafted, p.data.points);
   if (items.length > 0) {
     const checkSource = { family: "anthropic" as const, create: (s: { model: string }) => createAnthropicSketchChecker({ model: s.model, client: p.client }) };
-    const c = await checkPlanAgainstSketch(p.ai.deps, checkSource, { orgId: p.common.orgId, userId: p.common.userId, projectId, images, items, now: new Date() });
+    // Where Farbaek puts each surveyed point on the photos (stage 315): the check says what the sketch has at each place.
+    const places = checkPlaces(drafted, p.data.points, images.map((im) => im.name));
+    const c = await checkPlanAgainstSketch(p.ai.deps, checkSource, { orgId: p.common.orgId, userId: p.common.userId, projectId, images, items, now: new Date(), places });
     if (c.ok) check = c.value;
     else checkNote = ` ${c.message}`;
   }
@@ -401,7 +404,8 @@ export async function checkSketchAgainAction(form: FormData): Promise<SketchChec
   if (images.length === 0) return { status: "error", message: "The photos of the last read weren't kept with the plan, so it can't be checked against them. Read the sketches again." };
   const items = checkItems(doc, p.data.points);
   const checkSource = { family: "anthropic" as const, create: (s: { model: string }) => createAnthropicSketchChecker({ model: s.model, client: p.client }) };
-  const c = await checkPlanAgainstSketch(p.ai.deps, checkSource, { orgId: p.common.orgId, userId: p.common.userId, projectId, images, items, now: new Date() });
+  const places = checkPlaces(doc, p.data.points, images.map((im) => im.name));
+  const c = await checkPlanAgainstSketch(p.ai.deps, checkSource, { orgId: p.common.orgId, userId: p.common.userId, projectId, images, items, now: new Date(), places });
   if (!c.ok) return { status: "error", message: c.message };
   // The new check answers for itself: answers to the last check's doubts go.
   const withCheck = (d: SurveyDocument): SurveyDocument => ({ ...d, kept: d.kept.filter((k) => !k.startsWith("check:")), sketch: d.sketch ? { ...d.sketch, check: c.value } : d.sketch });

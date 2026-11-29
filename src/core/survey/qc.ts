@@ -5,6 +5,7 @@
  * compliance: a plan is final only when its surveyor approves a version.
  */
 import { auditFindings } from "./sketchintel/audit";
+import { accountFinding } from "./sketchintel/account";
 import { fitArc } from "./arcs";
 import { sketchCheckFindings } from "./sketchintel/verify";
 import { cornerFits, neighbours } from "./construct";
@@ -576,6 +577,8 @@ export function checkSurvey(input: QcInput): Finding[] {
   out.push(...sketchCheckFindings(doc, points));
   // Farbaek's own audit of the lots it drew (stage 313, ADR 0317): a lot the evidence says can't be right is a must-fix.
   out.push(...auditFindings(doc, points));
+  // Everything read on the sketch, accounted for (stage 315, ADR 0319): what each reading became, and what nothing used, named.
+  out.push(...accountFinding(doc, points, input.crsConfirmed ? crs : null));
 
   return out.sort((x, y) => SEVERITY_ORDER.indexOf(x.severity) - SEVERITY_ORDER.indexOf(y.severity));
 }
