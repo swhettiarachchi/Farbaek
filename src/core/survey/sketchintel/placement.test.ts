@@ -65,7 +65,7 @@ describe("a number written where another point would be", () => {
     expect(misplacedNumbers([...placedAll(), ...second], GRID)).toEqual([]);
   });
 
-  it("doesn't let a label written twice on one photo vote for either place", () => {
+  it("counts a label written twice on one photo once, by the place that agrees, and still says the other place is out of place", () => {
     const placed = [...placedAll(), { label: "6", file: "s.jpg", ...photo(byId("11")) }];
     expect(misplacedNumbers(placed, GRID).every((m) => m.label === "6")).toBe(true);
   });

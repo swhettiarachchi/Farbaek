@@ -191,7 +191,7 @@ export function auditLots(doc: SurveyDocument, points: readonly SurveyPoint[]): 
 
     // Corners whose numbers are written far from their points: said beside the doubts.
     const corners = new Set(pts.map((p) => p.pointId));
-    const off = misplacedNumbers(placed, all).filter((m) => m.off > PLACEMENT.outOfPlace && corners.has(m.label.trim()));
+    const off = misplacedNumbers(placed, all).filter((m) => m.off > PLACEMENT.outOfPlace && corners.has(m.label.trim()) && !m.alsoAtOwn);
     if (off.length > 0) notes.push(`${off.length === 1 ? "Its corner" : "Its corners"} ${[...new Set(off.map((m) => m.label.trim()))].join(", ")} ${off.length === 1 ? "is" : "are"} written on the sketch far from where ${off.length === 1 ? "that point" : "those points"} would be, going by where the other numbers are written: ${off.length === 1 ? "it" : "they"} may be misread.`);
 
     out.push({ lotId: lot.id, name, areaM2, doubts, notes, written });

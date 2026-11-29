@@ -41,7 +41,7 @@ export interface ReportEntry {
   id: string;
   text: string;
   file: string;
-  /** Where it's written on the photo as given, 0 to 1000 across and down, or null when the reader didn't say. */
+  /** Where it's written on the photo as given, in its pixels across and down, or null when the reader didn't say. */
   photo: { x: number; y: number } | null;
   /** The two numbered ends it's written between, as written, or null. */
   side: { from: string; to: string } | null;
@@ -98,6 +98,8 @@ export interface SketchReport {
   reader: string;
   readAt: string;
   files: string[];
+  /** Each photo's size in pixels as it was read (stage 316): where a reading is written is in these pixels. */
+  sizes: { file: string; width: number; height: number }[];
   /** Whether measurements were compared with the survey (the coordinate system is confirmed). */
   compared: boolean;
   sides: ReportSide[];
@@ -288,6 +290,7 @@ export function sketchReport({ sketch, points, codes, crs, interpretation, docum
     reader: readerName(sketch.model),
     readAt: sketch.readAt,
     files: sketch.files,
+    sizes: sketch.sizes ?? [],
     compared: crs !== null,
     sides,
     between,
@@ -311,8 +314,15 @@ export const STATUS_WORDS: Record<ReadingStatus, string> = {
 export const CONFIDENCE_RULE =
   "How sure, by a fixed rule: High when read clearly and the survey agrees; Medium when read clearly with nothing in the survey to compare it with, or read with doubt and the survey agrees; Low when read with doubt and not confirmed, or when the survey disagrees or doesn't have the point.";
 
-/** Where on the photo, in words: "62% across, 83% down", or null when the reader didn't say. */
-export const photoWords = (p: { x: number; y: number } | null): string | null => (p ? `${Math.round(p.x / 10)}% across, ${Math.round(p.y / 10)}% down` : null);
+/**
+ * Where on the photo, in words: "62% across, 83% down" by the photo's size in pixels (stage 316), or the pixels themselves for a read
+ * that didn't keep it; null when the reader didn't say.
+ */
+export const photoWords = (p: { x: number; y: number } | null, size?: { width: number; height: number } | null): string | null =>
+  !p ? null : size ? `${Math.min(100, Math.round((100 * p.x) / size.width))}% across, ${Math.min(100, Math.round((100 * p.y) / size.height))}% down` : `about ${p.x} across and ${p.y} down, in the photo's pixels`;
+
+/** A photo's size as the report keeps it, by its file name. */
+export const sizeOf = (r: Pick<SketchReport, "sizes">, file: string) => r.sizes.find((s) => s.file === file) ?? null;
 
 const CR = String.fromCharCode(13);
 const LF = String.fromCharCode(10);
@@ -337,7 +347,7 @@ const cell = (t: string) =>
 
 /** The report as Markdown, for a file a surveyor keeps beside the job. Everything from the sketch is escaped as text. */
 export function sketchReportMarkdown(r: SketchReport, title = "Sketch interpretation report"): string {
-  const where = (e: { file: string; photo: { x: number; y: number } | null }) => cell(`${e.file}${photoWords(e.photo) ? `, ${photoWords(e.photo)}` : ""}`);
+  const where = (e: { file: string; photo: { x: number; y: number } | null }) => cell(`${e.file}${photoWords(e.photo, sizeOf(r, e.file)) ? `, ${photoWords(e.photo, sizeOf(r, e.file))}` : ""}`);
   const read = (e: ReportEntry) => (e.read === "clear" ? "Clearly" : `With doubt${e.doubt ? `: ${e.doubt}` : ""}`);
   const out: string[] = [
     `# ${cell(title)}`,

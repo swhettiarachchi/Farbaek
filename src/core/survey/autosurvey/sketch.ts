@@ -11,7 +11,7 @@
 import { z } from "zod";
 import { correctedReadings } from "../sketchintel/corrected";
 import { SketchDrawingOutput, acceptDrawing, sketchDrawingSchema, type DrawingAnswer } from "../sketchintel/drawing";
-import { sketchCheckSchema } from "../sketchintel/check-record";
+import { PHOTO_MAX, sketchCheckSchema } from "../sketchintel/check-record";
 import { bearingFromDeltas, formatDms, parseBearing, toDms } from "../angles";
 import type { CrsRecord } from "../crs";
 import { gridScaleFactor } from "../scale";
@@ -43,8 +43,8 @@ export function sketchTooSmall(width: number, height: number, name: string): str
 
 /**
  * What the model returns. Every value is text as written: there is no place for a computed, converted or estimated number. The only
- * numbers are which photo a reading is on and where on that photo it's written (stage 245, ADR 0253): a place to find it again, 0 to
- * 1000 across and down the photo as given, never a length, an angle or a coordinate, and never read by anything that draws.
+ * numbers are which photo a reading is on and where on that photo it's written (stage 245, ADR 0253): a place to find it again, in the
+ * photo's own pixels across and down as given (stage 316), never a length, an angle or a coordinate, and never read by anything that draws.
  */
 export const SketchOutputSchema = z.object({
   readings: z.array(
@@ -57,8 +57,8 @@ export const SketchOutputSchema = z.object({
       near: z.string().describe("For anything else: the point number written nearest to it, or empty"),
       certain: z.boolean().describe("True only when every character is clearly read and what it is (a point number, a side's measurement, a dimension, a label) is clear from where it's written. False when either is in doubt"),
       doubt: z.string().describe("When not certain: what is unclear and what else it could be, in a few words, such as '3 or 8' or 'a point number, or part of the distance 1.58 beside it'. Empty when certain"),
-      photoX: z.number().describe("Where the middle of the writing is on the photo as given (not turned round): 0 at the left edge to 1000 at the right. Approximate: only so a person can find it on the photo"),
-      photoY: z.number().describe("Where the middle of the writing is on the photo as given: 0 at the top edge to 1000 at the bottom. Approximate: only so a person can find it on the photo"),
+      photoX: z.number().describe("Where the middle of the writing is across the photo as given (not turned round), in the photo's pixels as you see it: 0 at the left edge. Approximate: only so a person can find it on the photo"),
+      photoY: z.number().describe("Where the middle of the writing is down the photo as given, in the photo's pixels as you see it: 0 at the top edge. Approximate: only so a person can find it on the photo"),
     }),
   ),
   unreadable: z.array(z.string()).describe("Short notes on writing you could see but not read at all, such as 'a figure along the side from 4 to 5'"),
@@ -90,8 +90,8 @@ export const sketchReadingSchema = z.object({
   certain: z.literal(false).optional(),
   /** What's unclear about it and what else it could be, in the reader's words. */
   doubt: short(200).optional(),
-  /** Where it's written on the photo as given, 0 to 1000 across and down: only to find it again, never a measurement. */
-  photo: z.object({ x: z.number().int().min(0).max(1000), y: z.number().int().min(0).max(1000) }).optional(),
+  /** Where it's written on the photo as given, in the photo's pixels across and down (stage 316): only to find it again, never a measurement. */
+  photo: z.object({ x: z.number().int().min(0).max(PHOTO_MAX), y: z.number().int().min(0).max(PHOTO_MAX) }).optional(),
 });
 export type SketchReading = z.infer<typeof sketchReadingSchema>;
 
@@ -102,7 +102,7 @@ const NO_DOUBT = /^(?:none|no|nil|n\/?a|-+|nothing|no doubt|not applicable|empty
 export function photoPlace(x: unknown, y: unknown): { x: number; y: number } | null {
   if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   const [rx, ry] = [Math.round(x), Math.round(y)];
-  return rx >= 0 && rx <= 1000 && ry >= 0 && ry <= 1000 ? { x: rx, y: ry } : null;
+  return rx >= 0 && rx <= PHOTO_MAX && ry >= 0 && ry <= PHOTO_MAX ? { x: rx, y: ry } : null;
 }
 
 /** What was read from a project's sketches, kept with the plan's version. */
@@ -152,6 +152,11 @@ export const sketchRecordSchema = z.object({
     .array(z.object({ file: short(200), from: short(32).pipe(z.string().min(1)), to: short(32).pipe(z.string().min(1)), by: z.string().uuid().nullable(), at: short(40) }))
     .max(20)
     .optional(),
+  /** Each photo's size in pixels as it was read (stage 316): where a reading is written is in these pixels. Absent on reads from before it. */
+  sizes: z
+    .array(z.object({ file: short(200), width: z.number().int().min(1).max(PHOTO_MAX), height: z.number().int().min(1).max(PHOTO_MAX) }))
+    .max(SKETCH_LIMITS.photos)
+    .optional(),
   /**
    * Numbers Farbaek settled by where they're written (stage 312, ADR 0316): a number the reader couldn't read (?), one written where another
    * point belongs, or one two reads gave differently, each taken as the point the fit of the other numbers puts there. Kept beside the
@@ -161,8 +166,8 @@ export const sketchRecordSchema = z.object({
     .array(
       z.object({
         file: short(200),
-        x: z.number().int().min(0).max(1000),
-        y: z.number().int().min(0).max(1000),
+        x: z.number().int().min(0).max(PHOTO_MAX),
+        y: z.number().int().min(0).max(PHOTO_MAX),
         read: short(32).pipe(z.string().min(1)),
         to: short(32).pipe(z.string().min(1)),
         how: z.enum(["unread", "misread", "rival"]),

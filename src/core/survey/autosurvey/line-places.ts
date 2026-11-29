@@ -26,7 +26,7 @@ import type { SurveyPoint } from "../parcel";
 import { rivalDoubt } from "./sketch-merge";
 import { photoPlace, type SketchOutputReading, type SketchReadOutput } from "./sketch";
 
-/** The limits, in the photo's 0 to 1000 units. */
+/** The limits, in the photo's pixels (a sent photo is about 1,000 across). */
 export const SETTLE = {
   /** A number written within this of a point's place is at it. */
   near: 150,

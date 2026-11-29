@@ -21,7 +21,7 @@ For every item, give a verdict:
 - unsure: the photo can't settle it (a number or a leg is unclear, covered or off the photo). Say in note what is unclear.
 Judge each leg between consecutive numbers. A number the plan lists that the sketch writes in a slightly different place, or a little apart from the line, still counts as at that point when the line plainly runs to it.
 
-You also get places: where Farbaek puts each surveyed point on the photo, worked out from where the numbers it read are written (photo units, 0 to 1000 across and down the photo as given, as approximate as a hand sketch is to scale). For every place, look at the sketch there and close round it, and say what is there:
+You also get places: where Farbaek puts each surveyed point on the photo, worked out from where the numbers it read are written (in the photo's pixels as you see it, x across from the left edge and y down from the top edge, the same way a reader of this photo gives where writing is; as approximate as a hand sketch is to scale). For every place, look at the sketch there and close round it, and say what is there:
 - number: that point's own number is written at a mark there (a dot, a corner, a post's box, the end of a line);
 - other_number: a different number is written at the mark there; give it, exactly as written;
 - mark: a corner, a post or a mark is drawn there, but its number can't be read;
