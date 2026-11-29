@@ -51,7 +51,7 @@ export interface InterpretOptions {
    * Numbers Farbaek settled by where they're written (stage 312, ADR 0316), from the sketch record: a line through one says so, asks the
    * surveyor to look, and never joins the lines confirmed together in one press.
    */
-  settled?: readonly { file: string; read: string; to: string; how: "unread" | "misread" | "rival"; reads?: number; along?: readonly string[] }[];
+  settled?: readonly { file: string; read: string; to: string; how: "unread" | "misread" | "rival" | "corner"; reads?: number; along?: readonly string[] }[];
   /** The words written along lines where they are on the photo, and the other way a read gave one (stage 314). */
   words?: readonly { text: string; file: string; x: number; y: number; rival?: string; certain?: boolean }[];
   /** Roads read on the sketch written only as a code of the plan's list that could also be short for a road (stage 311): drawn without a name. */
@@ -225,8 +225,9 @@ const WORD_ALONG = 60;
 const WORD_RUN_ON = 200;
 
 /** What a number settled by its place (stage 312) rests on, for the card of a line through it. */
-function placeWords(s: { read: string; to: string; how: "unread" | "misread" | "rival"; reads?: number }): string {
+function placeWords(s: { read: string; to: string; how: "unread" | "misread" | "rival" | "corner"; reads?: number }): string {
   const where = `it's written where point ${s.to} is, going by where the other numbers are written`;
+  if (s.how === "corner") return `It turns a square corner with no number written at it, drawn where point ${s.to} is, going by where the other numbers are written, so Farbaek takes the corner as ${s.to}.`;
   if (s.how === "unread") return `The number at ${s.to} couldn't be read on the sketch: ${where}, so Farbaek takes it as ${s.to}.`;
   if (s.how === "rival") return `The reads gave ${s.read} and ${s.to} for one number: ${where}, so Farbaek reads it as ${s.to}.`;
   return `${s.to} was read as ${s.read}${(s.reads ?? 1) > 1 ? ` by ${s.reads} reads` : ""}, but ${where}, far from where ${s.read} is, so Farbaek reads it as ${s.to}.`;
@@ -340,6 +341,21 @@ function matchLine(line: SketchLine, index: PointIndex): { points: SurveyPoint[]
 
 /** The word the reader writes where a line turns a square corner that has no number (stage 262). */
 export const isCornerWord = (label: string) => /^corner$/i.test(label.trim());
+
+/**
+ * Two surveyed points this close, each where a line ends, are one mark on a sketch, metres (stage 318, ADR 0322): a post shot twice. A
+ * sketch can't draw them apart, so the two lines meet there. Only line ends: a wall's two faces, each drawn through, are never joined.
+ */
+export const ONE_MARK_M = 0.15;
+
+/** A corner settled at a point (stage 318) is on a line when the point's two neighbours there are the numbers the corner lay between. */
+const cornerBeside = (beside: readonly string[], along: readonly string[]) => beside.length === 2 && beside.every((n) => along.includes(n));
+
+/** The least angle, degrees, between the two lines leaving one mark for their ends to be joined there (stage 318). */
+export const MARK_TURN_DEG = 30;
+
+/** The angle between two directions, degrees. */
+const angleBetween = (ux: number, uy: number, vx: number, vy: number) => (Math.acos(Math.max(-1, Math.min(1, (ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy) || 1)))) * 180) / Math.PI;
 
 function matchPoints(labels: readonly string[], index: PointIndex): { points: SurveyPoint[]; notes: string[]; unmatched: string[]; exact: boolean; corners: [SurveyPoint, SurveyPoint][]; cornerAtEnd: boolean } {
   const points: SurveyPoint[] = [];
@@ -619,7 +635,42 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     const along = list(shown.points.filter((p) => !isCornerWord(p) && !/^\?+$/.test(p.trim())));
     return { label: word, read: label, why: `The word along it was read as both ${a} and ${b}. This sketch draws its walls double (${along}, with ${shown.label.trim()} written clearly along it), and this line is drawn ${line.style}, so it's read as ${word}.` };
   };
+  // A line whose corner Farbaek settled at a surveyed point by where it's drawn (stage 318, ADR 0322), and whose every leg other lines
+  // draw: a double wall's second stroke, turning off a fence's end beside the wall's corner. Drawn once, by those lines, and said on them.
+  // Only lines that will be drawn count: every number matched, not dashed, not a road.
+  const legKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  /** The corner Farbaek settled on this very line: at its point, with both the numbers the corner lay between beside it. */
+  const settledCorner = (l: SketchLine) =>
+    (options.settled ?? []).find((s) => s.how === "corner" && s.file === l.file && l.points.some((p, j) => numberKey(p) === numberKey(s.to) && cornerBeside(numbersBeside(l.points, j, l.closes), s.along ?? []))) ?? null;
+  /** Each leg the sketch's drawn lines run, with the lines that run it; never a line that may be a second stroke itself. */
+  const drawnLegs = new Map<string, Set<string>>();
+  for (const l of drawing.lines) {
+    if (l.style === "dashed" || classifyLine(l.label, l.style, codes, options.habits ?? []).kind === "road" || settledCorner(l)) continue;
+    const ps = l.points.filter((p) => !isCornerWord(p)).map((p) => matchPoint(p, index).point);
+    if (ps.length < 2 || ps.some((p) => !p)) continue;
+    for (let k = 1; k < ps.length; k++) if (ps[k - 1]!.id !== ps[k]!.id) drawnLegs.set(legKey(ps[k - 1]!.id, ps[k]!.id), (drawnLegs.get(legKey(ps[k - 1]!.id, ps[k]!.id)) ?? new Set<string>()).add(l.id));
+  }
+  const retraced: { legs: Set<string>; note: string }[] = [];
+  const retrace = (l: SketchLine): { legs: Set<string>; note: string } | null => {
+    const corner = settledCorner(l);
+    if (!corner || l.closes) return null;
+    const ps = l.points.map((p) => matchPoint(p, index).point);
+    if (ps.length < 3 || ps.some((p) => !p)) return null;
+    const legs = new Set<string>();
+    for (let k = 1; k < ps.length; k++) {
+      const key = legKey(ps[k - 1]!.id, ps[k]!.id);
+      // Every leg drawn by another line too.
+      if (![...(drawnLegs.get(key) ?? [])].some((id) => id !== l.id)) return null;
+      legs.add(key);
+    }
+    return { legs, note: `A second stroke is drawn along it (${list(l.points)}, turning a corner with no number where point ${corner.to} is): it runs where the sketch's other lines already are, so it's drawn once.` };
+  };
   for (const given of drawing.lines) {
+    const twice = retrace(given);
+    if (twice) {
+      retraced.push(twice);
+      continue;
+    }
     const settledWord = wordByStyle(given);
     const line = settledWord ? { ...given, label: settledWord.label } : given;
     const mt = matchLine(line, index);
@@ -648,7 +699,8 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     let settled = mt.exact && (line.certain || ((line.reads ?? 1) >= 2 && !line.points.some((label) => doubtedNumbers.has(`${line.file}|${label}`))));
     // Numbers on it Farbaek settled by where they're written (stage 312): said, and the line waits for the surveyor's look.
     // Only where it was settled: on this line between the numbers beside it there. A number settled in a reading alone is said by the reading.
-    const byPlace = (options.settled ?? []).filter((s) => s.file === line.file && (s.along ?? []).length > 0 && line.points.some((p, j) => numberKey(p) === numberKey(s.to) && numbersBeside(line.points, j, line.closes).some((n) => s.along!.includes(n))));
+    // A corner settled at a point is said only on the line it was settled on: both its neighbours beside it (stage 318).
+    const byPlace = (options.settled ?? []).filter((s) => s.file === line.file && (s.along ?? []).length > 0 && line.points.some((p, j) => numberKey(p) === numberKey(s.to) && (s.how === "corner" ? cornerBeside(numbersBeside(line.points, j, line.closes), s.along!) : numbersBeside(line.points, j, line.closes).some((n) => s.along!.includes(n)))));
     for (const s of byPlace) evidence.push(placeWords(s));
     if (byPlace.length > 0) {
       level = "check";
@@ -702,7 +754,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     }
     if (!cls.fromWriting && !cls.fromHabit) ask([line.id], line.file, `What is ${named}? ${cls.why[0]!.toUpperCase()}${cls.why.slice(1)}.`, ["It's drawn as the sketch shows it; confirm what it is, or remove it."], { item: id, answeredBy: "confirm" });
     if (byPlace.length > 0)
-      ask([line.id], line.file, `On ${named}, Farbaek read ${list(byPlace.map((s) => (s.how === "unread" ? `the number it couldn't read as ${s.to}` : `${s.read} as ${s.to}`)))} by where ${byPlace.length === 1 ? "it's" : "they're"} written on the sketch.`, ["Check it on the sketch: confirm the line if it's right, or correct it on the Lots step."], { item: id, answeredBy: "confirm" });
+      ask([line.id], line.file, `On ${named}, Farbaek read ${list(byPlace.map((s) => (s.how === "unread" ? `the number it couldn't read as ${s.to}` : s.how === "corner" ? `the corner with no number as ${s.to}` : `${s.read} as ${s.to}`)))} by where ${byPlace.length === 1 ? "it's" : "they're"} written on the sketch.`, ["Check it on the sketch: confirm the line if it's right, or correct it on the Lots step."], { item: id, answeredBy: "confirm" });
     const proposal: LineProposal = {
       kind: "line",
       id,
@@ -799,6 +851,14 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     }
   }
 
+  // A second stroke drawn once (stage 318): said on each line it runs along.
+  for (const r of retraced)
+    for (const l of lines) {
+      if (!l.proposal) continue;
+      const along = l.points.some((p, k) => k > 0 && r.legs.has(legKey(l.points[k - 1]!.id, p.id)));
+      if (along && !l.proposal.evidence.includes(r.note)) l.proposal.evidence.push(r.note);
+    }
+
   // ---- The lot: a lot area with numbered corners, else the largest closed cycle the boundary lines make.
   const lotAreas = drawing.areas.map((a) => ({ a, c: classifyArea(a.label, codes) })).filter((x) => x.c.kind === "lot");
   let lot: LotProposal | null = null;
@@ -811,8 +871,10 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   if (!lot) {
     // Boundary lines: walls, fences, hedges, drains and lines of unknown kind; never roads, and never dashed lines (proposed or roof lines).
     const byId = new Map(points.map((p) => [p.id, p]));
-    const owner = new Map<string, string>();
     const ringsFrom = (take: (l: LineRef) => boolean) => {
+      // Which line draws each side, and where two line ends meet at one mark, for this search alone.
+      const owner = new Map<string, string>();
+      const marks = new Map<string, number>();
       const edges = new Map<string, Set<string>>();
       for (const l of lines) {
         if (l.kind === "road" || l.line.style === "dashed" || !take(l)) continue;
@@ -826,33 +888,57 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
           owner.set(a < b ? `${a}|${b}` : `${b}|${a}`, l.line.id);
         }
       }
-      return cycles(edges)
+      // Two line ends at one mark (stage 318, ADR 0322): a point only one line reaches, within ONE_MARK_M of another such point, meets it
+      // there, as the sketch draws them. A point lines pass through is never joined, so a wall's two faces drawn through stay apart.
+      const ends = [...edges.keys()].filter((id) => edges.get(id)!.size === 1).map((id) => byId.get(id)!);
+      for (let i = 0; i < ends.length; i++)
+        for (let j = i + 1; j < ends.length; j++) {
+          const [p, q] = [ends[i]!, ends[j]!];
+          const d = distance(p, q);
+          if (d > ONE_MARK_M || edges.get(p.id)!.has(q.id)) continue;
+          // The two lines leave the mark at an angle, as a fence and a wall meeting at a post do: two lines running on side by side from
+          // it (a wall's two faces) are never joined.
+          const [np, nq] = [byId.get([...edges.get(p.id)!][0]!)!, byId.get([...edges.get(q.id)!][0]!)!];
+          if (angleBetween(np.e - p.e, np.n - p.n, nq.e - q.e, nq.n - q.n) < MARK_TURN_DEG) continue;
+          edges.get(p.id)!.add(q.id);
+          edges.get(q.id)!.add(p.id);
+          marks.set(p.id < q.id ? `${p.id}|${q.id}` : `${q.id}|${p.id}`, d);
+        }
+      const rings = cycles(edges)
         .map((c) => c.map((id) => byId.get(id)!))
         .filter((r) => simple(r))
         .map((r) => ({ r, a: area(r) }))
         .sort((x, y) => y.a - x.a);
+      return { rings, owner, marks };
     };
     // Read more than once and merged (stage 257, ADR 0265): the lot comes from the lines at least two reads drew, while those close round
     // one; a line only one read drew is drawn as read, but doesn't move the lot. Single reads, and reads from before, use every line.
     const merged = lines.some((l) => l.line.reads !== undefined);
     const agreed = (l: LineRef) => (l.line.reads ?? 2) >= 2;
-    const everyRing = ringsFrom(() => true);
-    const agreedRings = merged ? ringsFrom(agreed) : everyRing;
-    const rings = agreedRings.length > 0 && agreedRings[0]!.a > 1 ? agreedRings : everyRing;
+    const every = ringsFrom(() => true);
+    const agreedPass = merged ? ringsFrom(agreed) : every;
+    const pass = agreedPass.rings.length > 0 && agreedPass.rings[0]!.a > 1 ? agreedPass : every;
+    const [everyRing, rings] = [every.rings, pass.rings];
     if (rings.length > 0 && rings[0]!.a > 1) {
       const best = rings[0]!;
       const used = new Set<string>();
+      const atMarks: string[] = [];
       best.r.forEach((p, i) => {
         const q = best.r[(i + 1) % best.r.length]!;
-        used.add(owner.get(p.id < q.id ? `${p.id}|${q.id}` : `${q.id}|${p.id}`) ?? "");
+        const key = p.id < q.id ? `${p.id}|${q.id}` : `${q.id}|${p.id}`;
+        used.add(pass.owner.get(key) ?? "");
+        // Where it runs from one point of a mark to the other: said.
+        const d = pass.marks.get(key);
+        if (d !== undefined) atMarks.push(`${p.pointId} and ${q.pointId} are ${m(d)} apart, one mark on the sketch: the lines ending at each meet there.`);
       });
       const from = [...used].filter(Boolean).sort();
       const label = lotAreas.length === 1 ? lotAreas[0]!.c.name : "";
-      const fromAgreed = merged && rings === agreedRings;
+      const fromAgreed = merged && pass === agreedPass;
       lot = lotProposal(best.r, from, drawing.lines.find((l) => l.id === from[0])?.file ?? "", label, [
         fromAgreed
           ? `The lines at least two reads of the sketch drew close round ${list(ids(best.r))}, the largest outline they make.`
           : `The lines drawn on the sketch close round ${list(ids(best.r))}, the largest outline they make.`,
+        ...atMarks,
       ]);
       const lotId = lot.id;
       // A larger outline that a line only one read drew would make: said and asked, never taken.

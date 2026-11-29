@@ -42,9 +42,25 @@ export const SETTLE = {
   sameWriting: 60,
   /** Two readings that say different things are one writing read two ways only this close (the merge's own measure for rivals). */
   rivalPlace: 30,
+  /**
+   * A corner a line turns with no number written at it is a surveyed point the fit puts this close to where the corner is drawn (stage
+   * 318): the reader saw no number, so the point must be right at the turn, not merely near it.
+   */
+  cornerAt: 40,
+  /** And the point's angle between the line's numbers either side of the corner is within this of square, degrees. */
+  squareWithin: 10,
+  /** Points this close on the ground are one mark (a corner and the post beside it), metres: one of them at a corner is that corner. */
+  oneMark: 0.25,
 } as const;
 
-export type SettleHow = "unread" | "misread" | "rival";
+export type SettleHow = "unread" | "misread" | "rival" | "corner";
+
+/** The angle at c between the legs to a and to b, degrees. */
+const angleAt = (a: { e: number; n: number }, c: { e: number; n: number }, b: { e: number; n: number }) => {
+  const [ux, uy, vx, vy] = [a.e - c.e, a.n - c.n, b.e - c.e, b.n - c.n];
+  const cos = (ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy) || 1);
+  return (Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI;
+};
 
 /** One number Farbaek settled by its place: on which photo, where it's written, as it was read, the point it is, and why. */
 export interface SettledNumber {
@@ -98,9 +114,24 @@ function photoFit(readingsOfAll: readonly SketchOutputReading[], image: number, 
    * places one read gives are two writings beyond `samePlace`; another read may place the same writing up to `sameWriting` away (the
    * merge's measure), so only farther is somewhere else (stage 317).
    */
+  const notElsewhere = (x: { p: SurveyPoint }, at: { x: number; y: number }) => !(ownPlaces.get(x.p.id) ?? []).some((w) => dist(w, at) > (w.mine ? SETTLE.samePlace : SETTLE.sameWriting));
+  /**
+   * The surveyed point a corner drawn without a number is (stage 318): of the points the fit puts within `cornerAt` of where it's drawn,
+   * not its neighbours on the line and not written somewhere else, those square between its neighbours. One is the corner; several at
+   * one mark on the ground (a corner and the post beside it), the one drawn nearest; several apart, none.
+   */
+  const cornerAt = (at: { x: number; y: number }, before: SurveyPoint, after: SurveyPoint) => {
+    const near = predicted
+      .filter((x) => x.p.id !== before.id && x.p.id !== after.id && notElsewhere(x, at) && dist(x.at, at) <= SETTLE.cornerAt)
+      .filter((x) => Math.abs(angleAt(before, x.p, after) - 90) <= SETTLE.squareWithin)
+      .sort((a, b) => dist(a.at, at) - dist(b.at, at));
+    const [first] = near;
+    if (!first || near.some((x) => Math.hypot(x.p.e - first.p.e, x.p.n - first.p.n) > SETTLE.oneMark)) return null;
+    return first.p;
+  };
   const clearlyAt = (at: { x: number; y: number }, within: number = SETTLE.near) => {
     const free = predicted
-      .filter((x) => !(ownPlaces.get(x.p.id) ?? []).some((w) => dist(w, at) > (w.mine ? SETTLE.samePlace : SETTLE.sameWriting)))
+      .filter((x) => notElsewhere(x, at))
       .map((x) => ({ p: x.p, d: dist(x.at, at) }))
       .sort((a, b) => a.d - b.d);
     const [first, second] = free;
@@ -119,7 +150,7 @@ function photoFit(readingsOfAll: readonly SketchOutputReading[], image: number, 
     const p = pointOf(label);
     return p ? (ownPlaces.get(p.id) ?? []) : [];
   };
-  return { clearlyAt, offOwn, pointOf, predicted, writtenAtOwn };
+  return { clearlyAt, cornerAt, offOwn, pointOf, predicted, writtenAtOwn };
 }
 
 /**
@@ -216,13 +247,13 @@ export function settleRead(
     settled.push({ image: r.image, ...at, read: r.text.trim(), to, how: "misread" });
     return { ...r, text: to, certain: false, doubt: `read as ${r.text.trim()}, written where ${to} is` };
   });
-  const lines: Line[] = [];
-  for (const raw of (output.lines ?? []) as Line[]) {
+  // Each line's numbers first; then its corners, which rest on what the read's other lines draw once their numbers are settled.
+  const work = ((output.lines ?? []) as Line[]).map((raw) => {
     const places = Array.isArray(raw.places) && raw.places.length === raw.points.length ? raw.places : null;
-    const fit = places ? fitOf(raw.image) : null;
-    const here: { k: number; s: SettledNumber }[] = [];
+    return { raw, places, fit: places ? fitOf(raw.image) : null, here: [] as { k: number; s: SettledNumber }[], pts: [...raw.points] };
+  });
+  for (const { raw, places, fit, here, pts } of work) {
     // Settled one by one, so a line never names one point twice: not as read, and not as settled.
-    const pts = [...raw.points];
     const named = (to: string, k: number) => pts.some((p, j) => j !== k && numberKey(p) === numberKey(to));
     for (let k = 0; k < pts.length && fit && places; k++) {
       const label = pts[k]!;
@@ -241,6 +272,38 @@ export function settleRead(
       here.push({ k, s: { image: raw.image, ...at, read: label.trim(), to, how: "misread" } });
       pts[k] = to;
     }
+  }
+  // The legs the read's lines draw between numbers, by line, once their numbers are settled; never across a corner or a ?.
+  const index = indexPoints(points);
+  const legKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  const legs = new Map<string, Set<number>>();
+  work.forEach(({ pts }, w) => {
+    const ids = pts.map((p) => (isCornerWord(p) || isUnread(p) ? null : (matchPoint(p, index).point?.id ?? null)));
+    ids.forEach((id, k) => {
+      const prev = k > 0 ? ids[k - 1] : null;
+      if (id && prev && id !== prev) legs.set(legKey(prev, id), (legs.get(legKey(prev, id)) ?? new Set<number>()).add(w));
+    });
+  });
+  const drawnBy = (a: string, b: string, not: number) => [...(legs.get(legKey(a, b)) ?? [])].some((w) => w !== not);
+  work.forEach(({ raw, places, fit, here, pts }, w) => {
+    const named = (to: string, k: number) => pts.some((p, j) => j !== k && numberKey(p) === numberKey(to));
+    // A corner the line turns with no number written at it (stage 318, ADR 0322): the surveyed point the fit puts right where the corner
+    // is drawn, square there between the numbers either side and not one of them, when the read's other lines already draw it to both:
+    // a double wall's second stroke turning off a fence's end beside the wall's corner. A house's corner near a boundary peg has no lines
+    // drawn to the peg from its own corners, and stays a corner (stage 262).
+    for (let k = 1; k + 1 < pts.length && fit && places; k++) {
+      if (!isCornerWord(pts[k]!)) continue;
+      const at = photoPlace(places[k]?.x, places[k]?.y);
+      const [before, after] = [fit.pointOf(pts[k - 1]!), fit.pointOf(pts[k + 1]!)];
+      if (!at || !before || !after || before.id === after.id) continue;
+      const there = fit.cornerAt(at, before, after);
+      if (!there || named(there.pointId, k) || !drawnBy(before.id, there.id, w) || !drawnBy(there.id, after.id, w)) continue;
+      here.push({ k, s: { image: raw.image, ...at, read: "corner", to: there.pointId, how: "corner" } });
+      pts[k] = there.pointId;
+    }
+  });
+  const lines: Line[] = [];
+  for (const { raw, here, pts } of work) {
     for (const { k, s } of here) settled.push({ ...s, along: numbersBeside(pts, k, raw.closes) });
     const line: Line = { ...raw, points: pts };
     delete line.places;
