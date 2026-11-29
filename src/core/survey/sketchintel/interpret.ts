@@ -395,6 +395,14 @@ function matchPoints(labels: readonly string[], index: PointIndex): { points: Su
   return { points, notes, unmatched, exact, corners, cornerAtEnd: pending };
 }
 
+/** Whether a line's legs cross each other, so the plan won't draw it: a closed one's closing leg counts, beside every leg but its neighbours. */
+function legsCross(points: readonly SurveyPoint[], closes: boolean): boolean {
+  const legs = points.length - 1 + (closes ? 1 : 0);
+  const end = (k: number) => points[(k + 1) % points.length]!;
+  for (let i = 0; i < legs; i++) for (let j = i + 2; j < legs; j++) if (!(i === 0 && j === legs - 1 && closes) && segmentsIntersect(points[i]!, end(i), points[j]!, end(j))) return true;
+  return false;
+}
+
 /** Surveyed points the sketch doesn't write along a straight run, but which lie on it: said, never added. */
 function unwrittenOnRun(run: readonly SurveyPoint[], all: readonly SurveyPoint[], onLine: number, taken: ReadonlySet<string>): { p: SurveyPoint; off: number }[] {
   const a = run[0]!;
@@ -661,18 +669,47 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   /** The corner Farbaek settled on this very line: at its point, with both the numbers the corner lay between beside it. */
   const settledCorner = (l: SketchLine) =>
     (options.settled ?? []).find((s) => s.how === "corner" && s.file === l.file && l.points.some((p, j) => numberKey(p) === numberKey(s.to) && cornerBeside(numbersBeside(l.points, j, l.closes), s.along ?? []))) ?? null;
-  /** Each leg the sketch's drawn lines run, with the lines that run it; never a line that may be a second stroke itself. */
+  /**
+   * Each leg the sketch's drawn lines run, with the lines that run it; never a line that may be a second stroke itself, nor one that won't
+   * be drawn (a number that isn't surveyed, or crossing itself, as below), and never across a corner with no number: a line through one
+   * runs round it, not straight between its numbers (stage 321 review).
+   */
   const drawnLegs = new Map<string, Set<string>>();
   for (const l of drawing.lines) {
     if (l.style === "dashed" || classifyLine(l.label, l.style, codes, options.habits ?? []).kind === "road" || settledCorner(l)) continue;
-    const ps = l.points.filter((p) => !isCornerWord(p)).map((p) => matchPoint(p, index).point);
-    if (ps.length < 2 || ps.some((p) => !p)) continue;
-    for (let k = 1; k < ps.length; k++) if (ps[k - 1]!.id !== ps[k]!.id) drawnLegs.set(legKey(ps[k - 1]!.id, ps[k]!.id), (drawnLegs.get(legKey(ps[k - 1]!.id, ps[k]!.id)) ?? new Set<string>()).add(l.id));
+    const mt = matchLine(l, index);
+    if (mt.unmatched.length > 0 || mt.points.length < 2 || legsCross(mt.points, mt.closes)) continue;
+    const ps = l.points.map((p) => (isCornerWord(p) ? null : matchPoint(p, index).point));
+    for (let k = 1; k < ps.length; k++) {
+      const [p, q] = [ps[k - 1], ps[k]];
+      if (p && q && p.id !== q.id) drawnLegs.set(legKey(p.id, q.id), (drawnLegs.get(legKey(p.id, q.id)) ?? new Set<string>()).add(l.id));
+    }
   }
   const retraced: { legs: Set<string>; note: string }[] = [];
+  const worded = new Set(drawing.lines.filter((l) => l.label.trim()).map((l) => l.id));
+  /**
+   * A line with no word along it, that only runs where lines with a word already run (stage 321, ADR 0325): a stroke the sketch drew
+   * twice, such as the short hook at a fence's end beside a wall's corner. Drawn once, by those lines, and said on them. Never a dashed
+   * line (a roof's edge, a proposed line, which the plan draws dashed), never a closed one, and never one with a number or a corner
+   * that isn't a surveyed point (it matches no point).
+   */
+  const wordless = (l: SketchLine): { legs: Set<string>; note: string } | null => {
+    // A plain stroke that nothing says what it is: a double, crossed or curved line, or one the surveyor's habits name, says something.
+    if (l.label.trim() || l.closes || l.style !== "single" || classifyLine(l.label, l.style, codes, options.habits ?? []).kind !== "line") return null;
+    const ps = l.points.map((p) => matchPoint(p, index).point);
+    if (ps.length < 2 || ps.some((p) => !p)) return null;
+    const legs = new Set<string>();
+    for (let k = 1; k < ps.length; k++) {
+      const key = legKey(ps[k - 1]!.id, ps[k]!.id);
+      if (ps[k - 1]!.id === ps[k]!.id || ![...(drawnLegs.get(key) ?? [])].some((id) => id !== l.id && worded.has(id))) return null;
+      legs.add(key);
+    }
+    return { legs, note: `A second stroke with no word along it is drawn along it (${list(l.points)}): it runs where the sketch's other lines already are, so it's drawn once.` };
+  };
   const retrace = (l: SketchLine): { legs: Set<string>; note: string } | null => {
     const corner = settledCorner(l);
-    if (!corner || l.closes) return null;
+    if (!corner) return wordless(l);
+    if (l.closes) return null;
     const ps = l.points.map((p) => matchPoint(p, index).point);
     if (ps.length < 3 || ps.some((p) => !p)) return null;
     const legs = new Set<string>();
@@ -757,16 +794,11 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
         if (unwritten.length > 0) evidence.push(`${list(unwritten.map((u) => u.p.pointId))} also lie${unwritten.length === 1 ? "s" : ""} on it (within ${m(Math.max(...unwritten.map((u) => u.off)))}), but ${unwritten.length === 1 ? "isn't" : "aren't"} written on the sketch: not added.`);
       }
     }
-    // A line crossing itself is drawn wrong or read wrong; a closed one's closing leg counts, beside every leg but its neighbours.
-    const legs = mt.points.length - 1 + (mt.closes ? 1 : 0);
-    const end = (k: number) => mt.points[(k + 1) % mt.points.length]!;
-    for (let i = 0; i < legs && !blocked; i++)
-      for (let j = i + 2; j < legs; j++)
-        if (!(i === 0 && j === legs - 1 && mt.closes) && segmentsIntersect(mt.points[i]!, end(i), mt.points[j]!, end(j))) {
-          ask([line.id], line.file, `${named[0]!.toUpperCase()}${named.slice(1)} crosses itself through the surveyed points, so it wasn't drawn.`, ["Check the order of its numbers on the sketch."]);
-          blocked = true;
-          break;
-        }
+    // A line crossing itself is drawn wrong or read wrong.
+    if (!blocked && legsCross(mt.points, mt.closes)) {
+      ask([line.id], line.file, `${named[0]!.toUpperCase()}${named.slice(1)} crosses itself through the surveyed points, so it wasn't drawn.`, ["Check the order of its numbers on the sketch."]);
+      blocked = true;
+    }
     if (blocked) {
       dropped.push({ line, ids: new Set(mt.points.map((p) => p.id)) });
       continue;
@@ -1619,13 +1651,15 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       for (const x of lines) {
         if (x === far || x.line.style === "dashed") continue;
         const k = x.points.findIndex((p) => p.id === end.id);
-        const run = k === 0 ? x.points.slice(1) : k === x.points.length - 1 && k > 0 ? x.points.slice(0, -1).reverse() : null;
-        if (!run || run.length === 0 || run.some((p) => onLot.has(p.id) || inside(p, ring))) continue;
+        // From the end on along the line either way: a line ending there, or a boundary passing through it and running on (stage 321).
+        for (const run of k < 0 ? [] : [x.points.slice(k + 1), x.points.slice(0, k).reverse()]) {
+        if (run.length === 0 || run.some((p) => onLot.has(p.id) || inside(p, ring))) continue;
         if ([end, ...run].slice(1).some((q, i) => crossesLot(ring, [end, ...run][i]!, q, i === 0 ? sidesAt(end) : []))) continue;
         if (!alongside(heading(end, run.at(-1)!), fh, 25)) continue;
         if (run.some((p) => polyOff(p, far.points) < 2 || polyOff(p, far.points) > 20)) continue;
         if (!run.every((p) => (before ? along(p, a, b) < 0 : along(p, a, b) > 1))) continue;
         return run;
+        }
       }
       return [];
     };
