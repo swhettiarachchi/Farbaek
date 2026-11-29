@@ -84,6 +84,16 @@ describe("the survey date written on the sketch", () => {
     expect(sketchDates(["14.10.2026", "3-1-26"], read).map((d) => d.iso)).toEqual(["2026-01-03", "2026-10-14"]);
   });
 
+  it("takes one day and month read with two years as one date, the most recent, saying both (stage 310)", () => {
+    // The owner's real job: "14/10/" written, read once as "14/10/24".
+    expect(sketchDates(["14/10/24", "14/10/"], read)).toEqual([{ iso: "2026-10-14", written: "14/10/ or 14/10/24" }]);
+    const doc = withSketchSurveyDate({ ...emptyDocument(), sketch: { model: "claude-opus-5-5", readAt: read, files: ["s.jpg"], readings: ["14/10/24", "14/10/"].map((text, i) => ({ id: `r${i + 1}`, file: "s.jpg", kind: "note" as const, text, from: "", to: "", near: "" })), unreadable: [] } });
+    expect(doc.sheet.surveyDate).toBe("2026-10-14");
+    expect(detailDoubt(doc, "sheet.surveyDate")).toBe('The survey date is read from the sketch as "14/10/" or "14/10/24": taken as 2026-10-14, the most recent. Check it.');
+    // Two days stay two dates, the first taken.
+    expect(sketchDates(["15/10", "14/10/24", "14/10"], read).map((d) => d.iso)).toEqual(["2026-10-14", "2026-10-15"]);
+  });
+
   it("takes nothing that isn't one date alone", () => {
     // A dot or a dash without a year is a measurement or a range ("4.10", "12.05", "3-4").
     expect(sketchDates(["4.10", "12.05", "3-4", "2.5"], read)).toEqual([]);

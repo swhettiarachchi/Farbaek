@@ -28,6 +28,7 @@ Using the plan as a surveyor on the second live read of the owner's real job als
     - A day and month need a slash. With a dot or a dash they also need the year, since "4.10" is a measurement.
     - Read from handwriting, it always waits for the surveyor's confirmation.
     - A sketch with more than one date gives the first.
+    - One day and month read with two years ("14/10/24" beside "14/10/") is one date read two ways: the most recent year is taken, and both readings are said (stage 310).
 - **The deed and the old plan are read on the strongest model the plan allows.** They give the title, the description and the boundaries. This is the same model as a sketch's read, and never below the standard tier.
   - In this workspace that is Claude Opus 5.5.
   - A read of up to three photos costs a few US cents more on Opus 5.5 than on Sonnet 5.5. That's small beside a wrong boundary on a legal plan.

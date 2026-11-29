@@ -124,7 +124,16 @@ export function sketchDates(notes: readonly string[], readAt: string): { iso: st
     if (at > today || year < 1990) continue;
     if (!found.has(at)) found.set(at, note.trim());
   }
-  return [...found.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([d, written]) => ({ iso: d, written }));
+  // One day and month read with two years ("14/10/24" beside "14/10/" on the same sketch, stage 310) is one date read two ways: the most
+  // recent year is taken, as a sketch is read soon after its survey, and both readings are said.
+  const byDay = new Map<string, { iso: string; written: string[] }>();
+  for (const [at, written] of [...found.entries()].sort(([a], [b]) => (a < b ? 1 : -1))) {
+    const day = at.slice(5);
+    const one = byDay.get(day);
+    if (one) one.written.push(written);
+    else byDay.set(day, { iso: at, written: [written] });
+  }
+  return [...byDay.values()].sort((a, b) => (a.iso < b.iso ? -1 : 1)).map((d) => ({ iso: d.iso, written: d.written.join(" or ") }));
 }
 
 /** The dates the plan's sketch gives, from its notes as read. */
@@ -154,6 +163,8 @@ export function detailDoubt(doc: SurveyDocument, key: string): string | null {
     const dates = sketchDatesOf(doc);
     const read = dates.find((d) => d.iso === doc.sheet.surveyDate);
     if (read && dates.length > 1) return `The sketch gives ${dates.length} dates (${dates.map((d) => d.written).join(", ")}): the survey date is taken as the first, ${read.iso}. Check it.`;
+    // One date read two ways (stage 310): both readings said.
+    if (read && read.written.includes(" or ")) return `The survey date is read from the sketch as ${read.written.split(" or ").map((w) => `"${w}"`).join(" or ")}: taken as ${read.iso}, the most recent. Check it.`;
     if (read) return `The survey date, ${read.iso}, is read from "${read.written}" written on the sketch: check it.`;
   }
   return null;
