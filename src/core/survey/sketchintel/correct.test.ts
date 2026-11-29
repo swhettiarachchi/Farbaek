@@ -151,6 +151,22 @@ describe("Farbaek's corrections are made only when they're safe and help (stage 
     expect(autoCorrections([{ suggest: { file: "s.jpg", reading: "r1", label: "3", to: "7" } }, { suggest: { file: "s.jpg", reading: "r2", label: "5", to: "7" } }], two, at)).toEqual([]);
   });
 
+  it("never corrects a number into one written elsewhere on its photo: both points are on the sketch, and the place only asks (stage 309)", () => {
+    // A house's corners 14 and 17, close on the ground and written close on the sketch: the 14 isn't made 17.
+    const both: SketchReading[] = [
+      { id: "r1", file: "s.jpg", kind: "point", text: "14", from: "", to: "", near: "" },
+      { id: "r2", file: "s.jpg", kind: "point", text: "17", from: "", to: "", near: "" },
+    ];
+    expect(autoCorrections([{ suggest: { file: "s.jpg", reading: "r1", label: "14", to: "17" } }], both, at)).toEqual([]);
+    // Written only on another photo, it's still made.
+    const elsewhere: SketchReading[] = [both[0]!, { ...both[1]!, file: "t.jpg" }];
+    expect(autoCorrections([{ suggest: { file: "s.jpg", reading: "r1", label: "14", to: "17" } }], elsewhere, at)).toHaveLength(1);
+
+    // Written only through a correction already made (a raw 11 corrected to 17), it counts as written.
+    const through: SketchReading[] = [both[0]!, { ...both[1]!, text: "11" }];
+    expect(autoCorrections([{ suggest: { file: "s.jpg", reading: "r1", label: "14", to: "17" } }], through, at, [{ file: "s.jpg", label: "11", to: "17", by: null, at: "2026-11-29T03:00:00Z" }])).toEqual([]);
+  });
+
   it("draws a square lot right when its corner 4 was written as 9, a point in the middle, and keeps the reading as read", () => {
     const pt = (id: string, e: number, n: number): SurveyPoint => ({ id: `00000000-0000-4000-8000-${id.padStart(12, "0")}`, pointId: id, e: 500_000 + e, n: 600_000 + n, z: null, code: null });
     const points = [pt("1", 0, 0), pt("2", 20, 0), pt("3", 20, 20), pt("4", 0, 20), pt("5", 10, -5), pt("6", 25, 10), pt("7", 10, 25), pt("8", -5, 10), pt("9", 10, 10)];

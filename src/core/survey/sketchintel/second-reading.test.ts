@@ -105,3 +105,59 @@ describe("a line left out, on the plan", () => {
     expect(withLinePutBack(left, POINTS, "l9")).toBeNull();
   });
 });
+
+describe("when leaving every doubted line out would lose the lot (stage 309)", () => {
+  // The right side read two ways, once each, both doubted by the check: 2-6-3 through a 6 inside, and 2-7-3 through 7 on the side. The
+  // 6 on the side is written at 7's place too (it's really 7). The top line runs on to 5 with a misread 5 to 2 beside it, also doubted.
+  const PTS = [...POINTS, at("6", 6, 10), at("7", 10, 10)];
+  const TWO_WAYS = [line("l1", ["1", "2"]), line("l2", ["2", "6", "3"], { reads: 1 }), line("l3", ["4", "3"]), line("l4", ["3", "5"]), line("l5", ["5", "2"], { reads: 1 }), line("l6", ["4", "1"]), line("l7", ["2", "7", "3"], { reads: 1 })];
+  // The photo, 40 px a metre, north up; every number at its own place, and a second 6 beside 7's.
+  const photo = (e: number, n: number) => ({ x: 100 + 40 * e, y: 900 - 40 * n });
+  const own = PTS.map((p, i) => ({ id: `p${i}`, file: "s.jpg", kind: "point" as const, text: p.pointId, from: "", to: "", near: "", photo: photo(p.e - 500_000, p.n - 600_000) }));
+  const copyOf6 = { id: "p99", file: "s.jpg", kind: "point" as const, text: "6", from: "", to: "", near: "", photo: photo(10.3, 10.2) };
+  const doubted = (nums: string): "drawn" | "not_drawn" => (["5,2", "2,5", "2,6,3", "3,6,2", "2,7,3", "3,7,2"].includes(nums) ? "not_drawn" : "drawn");
+  const readChecked = (lines = TWO_WAYS, readings = [...own, copyOf6], verdict = doubted): SurveyDocument => {
+    const base: SurveyDocument = { ...emptyDocument(), codes: commonCodes(), sketch: { model: "claude-opus-5-5", readAt: "2026-11-29T03:00:00Z", files: ["s.jpg"], readings, unreadable: [], drawing: { lines, symbols: [], areas: [] } } };
+    const drawn = applySketch(base, interpretDocument(base, PTS)!).document;
+    const items = checkItems(drawn, PTS).map((it) => ({ key: it.key, points: it.points, verdict: it.kind === "lot" ? ("not_drawn" as const) : verdict(it.points.join(",")), note: "Not drawn so." }));
+    return { ...drawn, sketch: { ...drawn.sketch!, check: { model: "claude-opus-5-5", at: "2026-11-29T03:01:00Z", items, missing: [] } } };
+  };
+  const area = (d: SurveyDocument) =>
+    d.lots.map((l) => {
+      const ps = l.points.map((id) => PTS.find((p) => p.id === id)!);
+      let s = 0;
+      for (let i = 0; i < ps.length; i++) s += ps[i]!.e * ps[(i + 1) % ps.length]!.n - ps[(i + 1) % ps.length]!.e * ps[i]!.n;
+      return Math.round(Math.abs(s / 2));
+    });
+  const out = (d: SurveyDocument) => withSecondReading(d, PTS, new Date("2026-11-29T03:02:00Z"));
+
+  it("leaves out the reading of the stroke whose number is written at the other's point, and the misread side, keeping the lot", () => {
+    const second = out(readChecked());
+    expect(second.leftOut.map((l) => l.line).sort()).toEqual(["l2", "l5"]);
+    expect(area(second.document)).toEqual([200]);
+    // Whichever reading the sketch's drawing lists first.
+    const swapped = TWO_WAYS.filter((l) => l.id !== "l2").concat(TWO_WAYS.find((l) => l.id === "l2")!);
+    expect(out(readChecked(swapped)).leftOut.map((l) => l.line).sort()).toEqual(["l2", "l5"]);
+  });
+
+  it("leaves both readings in when nothing says which is misread, so the plan isn't drawn round a guess", () => {
+    const second = out(readChecked(TWO_WAYS, own));
+    expect(second.leftOut.map((l) => l.line).some((x) => x === "l2" || x === "l7")).toBe(false);
+  });
+
+  it("tries each alone when the rest would still lose the lot, keeping a doubted side the lot needs", () => {
+    // The left side too is read once and doubted: left out with the others, nothing closes, so it stays.
+    const lines = TWO_WAYS.map((l) => (l.id === "l6" ? { ...l, reads: 1 } : l));
+    const second = out(readChecked(lines, [...own, copyOf6], (n) => (n === "4,1" || n === "1,4" ? "not_drawn" : doubted(n))));
+    expect(second.leftOut.map((l) => l.line).sort()).toEqual(["l2", "l5"]);
+    expect(area(second.document)).toEqual([200]);
+  });
+
+  it("leaves out every reading of one drawn line together, never half of it (stage 309 review)", () => {
+    // The misread side given twice, as 5 to 2 and 2 to 5: one drawn line, both readings left out.
+    const twice = [...LINES, line("l8", ["2", "5"], { reads: 1 })];
+    const second = withSecondReading(readAndChecked(twice), POINTS, new Date());
+    expect(second.leftOut.map((l) => l.line).sort()).toEqual(["l5", "l8"]);
+    expect(lotArea(second.document)).toEqual([200]);
+  });
+});
