@@ -4,6 +4,7 @@
  * and what it blocks. Passing every check is not certification or legal
  * compliance: a plan is final only when its surveyor approves a version.
  */
+import { auditFindings } from "./sketchintel/audit";
 import { fitArc } from "./arcs";
 import { sketchCheckFindings } from "./sketchintel/verify";
 import { cornerFits, neighbours } from "./construct";
@@ -573,6 +574,8 @@ export function checkSurvey(input: QcInput): Finding[] {
   out.push(...sketchQuestionFindings(interpretDocument(doc, points), doc));
   // An independent check of the plan against the sketch (ADR 0271): its doubts and the lines it found missing, from the plan as it is now.
   out.push(...sketchCheckFindings(doc, points));
+  // Farbaek's own audit of the lots it drew (stage 313, ADR 0317): a lot the evidence says can't be right is a must-fix.
+  out.push(...auditFindings(doc, points));
 
   return out.sort((x, y) => SEVERITY_ORDER.indexOf(x.severity) - SEVERITY_ORDER.indexOf(y.severity));
 }
