@@ -9,7 +9,7 @@
  * what it means, how sure Farbaek is and why, and what the survey says. The report is made again from what was read and the points as
  * they are now. Nothing in it moves a point or draws a line, and a photo position is only for finding the writing again.
  */
-import { checkReading, readerName, type ReadingStatus, type SketchKind, type SketchReading, type SketchRecord } from "../autosurvey/sketch";
+import { checkReading, readerName, type ReadingStatus, type SketchKind, type SketchReading, type SketchRecord, type WrittenSide } from "../autosurvey/sketch";
 import type { SurveyDocument } from "../document";
 import type { CodeEntry } from "../codes";
 import type { CrsRecord } from "../crs";
@@ -21,6 +21,7 @@ import { placedNumbers, sketchQuestionFindings } from "./findings";
 import { misplacedNumbers } from "./placement";
 import { writtenWidth, type SketchInterpretation } from "./interpret";
 import { indexPoints, matchPoint, type MatchHow } from "./match";
+import { sketchNumbers } from "./number-sides";
 
 /**
  * How sure Farbaek is of one reading, by a fixed rule:
@@ -78,6 +79,12 @@ export interface ReportPoint {
   pointId: string | null;
   how: MatchHow;
   entries: ReportEntry[];
+  /**
+   * Which side of its mark the number is written on, as the reads agree and the plan writes it (stage 323, ADR 0326). "unsettled": the reads'
+   * answers don't agree, or most couldn't tell. "untied": a side was given, but the number couldn't be tied to its point on the photo (too
+   * few numbers to fit the photo, written away from its point, or no such point). Absent when no read gave a side.
+   */
+  written?: { words: WrittenSide; agree: number; of: number } | "unsettled" | "untied";
 }
 
 export interface UnclearItem {
@@ -248,9 +255,14 @@ export function sketchReport({ sketch, points, codes, crs, interpretation, docum
 
   // Every point number the sketch carries: on its lines, at its symbols, round its areas, and written on its own.
   const labels = [...new Set([...drawing.lines.flatMap((l) => l.points), ...drawing.symbols.map((s) => s.at).filter(Boolean), ...drawing.areas.flatMap((a) => a.around), ...pointEntries.keys()])];
+  const numbers = sketchNumbers(sketch, points);
   const pointList: ReportPoint[] = labels.map((label) => {
     const m = matchPoint(label, index);
-    return { label, pointId: m.point?.pointId ?? null, how: m.how, entries: pointEntries.get(label) ?? [] };
+    const side = m.point ? numbers.sides.get(m.point.id) : undefined;
+    const asked = m.point ? (numbers.asked.get(m.point.id) ?? 0) : 0;
+    const given = readings.some((r) => r.kind === "point" && r.text === label && (r.sides ?? []).length > 0);
+    const written = side ? { words: side.words, agree: side.agree, of: side.of } : asked > 0 ? ("unsettled" as const) : given ? ("untied" as const) : undefined;
+    return { label, pointId: m.point?.pointId ?? null, how: m.how, entries: pointEntries.get(label) ?? [], ...(written ? { written } : {}) };
   });
 
   // Apart: what was read with doubt, what the survey disagrees with, and numbers the survey doesn't have.
@@ -322,6 +334,22 @@ export const photoWords = (p: { x: number; y: number } | null, size?: { width: n
   !p ? null : size ? `${Math.min(100, Math.round((100 * p.x) / size.width))}% across, ${Math.min(100, Math.round((100 * p.y) / size.height))}% down` : `about ${p.x} across and ${p.y} down, in the photo's pixels`;
 
 /** A photo's size as the report keeps it, by its file name. */
+/** Which side of its mark a number is written on, said as the report and the plan's sketch panel say it (stage 323). */
+export function writtenSideWords(w: ReportPoint["written"]): string {
+  if (w === undefined) return "Not read";
+  if (w === "unsettled") return "The reads don't agree, so the plan writes it where it's clear";
+  if (w === "untied") return "Not tied to its point on the photo, so the plan writes it where it's clear";
+  const of = w.of === 1 ? "as read" : `as ${w.agree} of ${w.of} reads saw it`;
+  return `${w.words[0]!.toUpperCase()}${w.words.slice(1)}, ${of}`;
+}
+
+/** The same, as a sentence under the number in the report. */
+export function writtenSideSentence(w: NonNullable<ReportPoint["written"]>): string {
+  if (w === "unsettled") return "The reads don't agree which side of its mark it's written on, or couldn't tell, so the plan writes it where it's clear.";
+  if (w === "untied") return "Its side wasn't used: Farbaek couldn't tie the number to its point on the photo, so the plan writes it where it's clear.";
+  return `Written ${w.words} of its mark, ${w.of === 1 ? "as read" : `as ${w.agree} of ${w.of} reads saw it`}: the plan writes it on that side when there's room.`;
+}
+
 export const sizeOf = (r: Pick<SketchReport, "sizes">, file: string) => r.sizes.find((s) => s.file === file) ?? null;
 
 const CR = String.fromCharCode(13);
@@ -375,10 +403,11 @@ export function sketchReportMarkdown(r: SketchReport, title = "Sketch interpreta
   out.push("", "## Point numbers", "");
   if (r.points.length === 0) out.push("No point numbers were read.");
   else {
-    out.push("| Written | Survey point | How matched | Read | How sure | Where on the photo |", "| --- | --- | --- | --- | --- | --- |");
+    out.push("| Written | Survey point | How matched | Read | How sure | Where on the photo | Side of its mark |", "| --- | --- | --- | --- | --- | --- | --- |");
     for (const p of r.points) {
-      if (p.entries.length === 0) out.push(`| ${cell(p.label)} | ${p.pointId ? cell(p.pointId) : "None"} | ${HOW_MATCHED[p.how]} | On the drawing only | | |`);
-      for (const e of p.entries) out.push(`| ${cell(p.label)} | ${p.pointId ? cell(p.pointId) : "None"} | ${HOW_MATCHED[p.how]} | ${cell(read(e))} | ${CONFIDENCE_WORDS[e.confidence]} | ${where(e)} |`);
+      const side = writtenSideWords(p.written);
+      if (p.entries.length === 0) out.push(`| ${cell(p.label)} | ${p.pointId ? cell(p.pointId) : "None"} | ${HOW_MATCHED[p.how]} | On the drawing only | | | ${side} |`);
+      for (const e of p.entries) out.push(`| ${cell(p.label)} | ${p.pointId ? cell(p.pointId) : "None"} | ${HOW_MATCHED[p.how]} | ${cell(read(e))} | ${CONFIDENCE_WORDS[e.confidence]} | ${where(e)} | ${side} |`);
     }
   }
   const table = (heading: string, entries: readonly ReportEntry[], empty: string) => {

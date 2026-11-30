@@ -20,6 +20,19 @@ import type { SurveyPoint } from "../parcel";
 import type { Finding } from "../qc";
 
 export const SKETCH_KINDS = ["point", "distance", "bearing", "dimension", "feature", "adjoining", "road", "note"] as const;
+
+/**
+ * Which way from its mark a point number is written, as seen on the photo as given (stage 323, ADR 0326): up is the photo's top edge,
+ * whatever way the number itself is turned. The plan writes the number on that side of its point.
+ */
+export const WRITTEN_SIDES = ["above", "below", "left", "right", "above left", "above right", "below left", "below right"] as const;
+export type WrittenSide = (typeof WRITTEN_SIDES)[number];
+/** What the reader may answer: a side; on, when it's written over its mark or the mark it names isn't clear; none, for anything but a number. */
+export const SIDE_ANSWERS = [...WRITTEN_SIDES, "on", "none"] as const;
+export const isWrittenSide = (s: unknown): s is WrittenSide => typeof s === "string" && (WRITTEN_SIDES as readonly string[]).includes(s);
+/** What a reading keeps of each read's answer: a side, or on, which counts against any side (a read that couldn't tell). */
+export const KEPT_SIDES = [...WRITTEN_SIDES, "on"] as const;
+export const isKeptSide = (s: unknown): s is (typeof KEPT_SIDES)[number] => s === "on" || isWrittenSide(s);
 export type SketchKind = (typeof SKETCH_KINDS)[number];
 
 /** Six photos at most, each shrunk in the browser to about 0.2 to 0.6 MB; the total stays under the 6 MB a form may carry. */
@@ -59,13 +72,21 @@ export const SketchOutputSchema = z.object({
       doubt: z.string().describe("When not certain: what is unclear and what else it could be, in a few words, such as '3 or 8' or 'a point number, or part of the distance 1.58 beside it'. Empty when certain"),
       photoX: z.number().describe("Where the middle of the writing is across the photo as given (not turned round), in the photo's pixels as you see it: 0 at the left edge. Approximate: only so a person can find it on the photo"),
       photoY: z.number().describe("Where the middle of the writing is down the photo as given, in the photo's pixels as you see it: 0 at the top edge. Approximate: only so a person can find it on the photo"),
+      side: z.enum(SIDE_ANSWERS).describe("For a point number: which way from the mark it names (the corner, the end or turn of a line, the box, dot or circle drawn as a post or peg) its writing is, as seen on the photo as given, with up at the photo's top edge whatever way the number is turned. on when it's written over the mark itself, or you can't tell which mark it names. none for anything that isn't a point number"),
     }),
   ),
   unreadable: z.array(z.string()).describe("Short notes on writing you could see but not read at all, such as 'a figure along the side from 4 to 5'"),
 });
 type ModelReading = z.infer<typeof SketchOutputSchema>["readings"][number];
 /** A reading as `acceptSketch` takes it: how clearly it was read, and where, are optional, as from readers before stage 245. */
-export type SketchOutputReading = Omit<ModelReading, "certain" | "doubt" | "photoX" | "photoY"> & Partial<Pick<ModelReading, "certain" | "doubt" | "photoX" | "photoY">>;
+export type SketchOutputReading = Omit<ModelReading, "certain" | "doubt" | "photoX" | "photoY" | "side"> &
+  Partial<Pick<ModelReading, "certain" | "doubt" | "photoX" | "photoY" | "side">> & {
+    /** Every read's side for this writing, when several reads gave it (stage 323): kept apart, so a side one read alone gives can't stand. */
+    sides?: string[];
+  };
+
+/** The sides the reads gave one writing, as given: none when no read gave one. */
+export const sidesOf = (r: Pick<SketchOutputReading, "side" | "sides">): string[] => r.sides ?? (r.side !== undefined ? [r.side] : []);
 export type SketchOutput = { readings: SketchOutputReading[]; unreadable: string[] };
 
 /**
@@ -92,6 +113,12 @@ export const sketchReadingSchema = z.object({
   doubt: short(200).optional(),
   /** Where it's written on the photo as given, in the photo's pixels across and down (stage 316): only to find it again, never a measurement. */
   photo: z.object({ x: z.number().int().min(0).max(PHOTO_MAX), y: z.number().int().min(0).max(PHOTO_MAX) }).optional(),
+  /**
+   * For a point number: which way from its mark it's written on the photo, as each read that gave it said (stage 323, ADR 0326), or on for a
+   * read that couldn't tell. Only the side the plan writes the number on comes from it, never a position. Absent on reads from before it,
+   * and when no read said.
+   */
+  sides: z.array(z.enum(KEPT_SIDES)).min(1).max(9).optional(),
 });
 export type SketchReading = z.infer<typeof sketchReadingSchema>;
 
@@ -241,6 +268,9 @@ export function acceptSketch(output: SketchReadOutput, given: readonly string[],
     const doubt = NO_DOUBT.test(clean(r.doubt, 200)) ? "" : clean(r.doubt, 200);
     const unsure = r.certain === false || doubt !== "";
     const photo = photoPlace(r.photoX, r.photoY);
+    // A side each read gave, and on from a read that couldn't tell: none of them says nothing, and is left out.
+    const given = r.kind === "point" ? sidesOf(r).filter(isKeptSide).slice(0, 9) : [];
+    const sides = given.some(isWrittenSide) ? given : [];
     readings.push({
       id: `r${readings.length + 1}`,
       file: files[r.image]!,
@@ -252,6 +282,7 @@ export function acceptSketch(output: SketchReadOutput, given: readonly string[],
       ...(unsure ? { certain: false as const } : {}),
       ...(doubt && !hasInvisible(doubt) ? { doubt } : {}),
       ...(photo ? { photo } : {}),
+      ...(sides.length > 0 ? { sides } : {}),
     });
   }
   return {

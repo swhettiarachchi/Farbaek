@@ -18,6 +18,7 @@ For every point number, measurement and label written on the sketch, add one rea
 - near: for anything else, the point number written nearest to it, or empty.
 - image: which photo it's on, counting from 0 in the order given.
 - photoX and photoY: where the middle of the writing is on the photo as given, not turned round, in the photo's pixels as you see it: photoX across from 0 at the left edge, photoY down from 0 at the top edge. Approximate is fine: it's only so the surveyor can find it again.
+- side: for a point number, which way from the mark it names its writing is: the mark is the corner where its lines meet, the end or turn of a line, or the box, dot or circle drawn as a post or peg. Look at the photo as given, with up at the photo's top edge, whatever way the number itself is turned: above, below, left, right, above left, above right, below left or below right. The plan writes the number on that side of its point, as the sketch does. on when the number is written over the mark itself, or you can't tell which mark it names. none for anything that isn't a point number.
 - certain: true only when every character is clearly read and what it is, a point number, a side's measurement, a dimension or a label, is clear from where it's written. doubt: when not certain, what is unclear and what else it could be, in a few words; empty when certain.
 
 Telling the numbers apart, as a surveyor reads their own sketch:

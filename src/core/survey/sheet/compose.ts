@@ -27,7 +27,8 @@ import { SURVEY_ENGINE_VERSION } from "../version";
 import { composeClassic } from "./classic";
 import { LabelSession, solveLabels } from "./labels";
 import { drawTexts } from "./texts";
-import { Placer, atPage, textQuad, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawRoads, drawScaleBar, drawSimpleNorth, overlappingEntities, overlappingLabels, suggestScale, type DrawCtx } from "./draw";
+import { sketchNumbers } from "../sketchintel/number-sides";
+import { Placer, atPage, textQuad, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawRoads, drawScaleBar, drawSketchNumbers, drawSimpleNorth, overlappingEntities, overlappingLabels, suggestScale, type DrawCtx } from "./draw";
 import { textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
 import { MAX_GRID_PLACES, MAX_SHEETS, clipItems, gridEdges, keyToSheets, matchLines, matchSpot, numberSheets, showsDrawing, tileGrid, type Sheet } from "./tiles";
 import { drawingLines, type SheetTemplate } from "./template";
@@ -118,6 +119,16 @@ export function drawnExtent(doc: SurveyDocument, byId: Map<string, SurveyPoint>)
 /** The plan's entire area (kept in deed-extent.ts, where the deed's extent on the face needs it too). */
 export { entireAreaM2 };
 
+/**
+ * The numbers written away from the sketch's side of their point (stage 323): on a plan over several sheets, only those no sheet wrote on
+ * that side, since a corner two sheets share is written on each.
+ */
+function offSide(ctxs: readonly DrawCtx[]): string[] {
+  const notes = ctxs.flatMap((c) => c.sideNotes ?? []);
+  const on = new Set(notes.filter((x) => x.on).map((x) => x.pointId));
+  return [...new Set(notes.filter((x) => !x.on && !on.has(x.pointId)).map((x) => x.pointId))];
+}
+
 function mergeContexts(ctxs: readonly DrawCtx[]): { outside: string[]; joined: { what: string; offM: number }[]; cramped: string[] } {
   const counts = ctxs.map((c) => {
     const m = new Map<string, number>();
@@ -164,6 +175,19 @@ export function commonFindings(pages: SheetPage[], drawing: SceneItem[] | SceneI
     if (merged && merged.cramped.length > 0) {
       findings.push({ code: "LOT_LABEL_CRAMPED", severity: "warning", message: `The label of lot ${merged.cramped.join(", lot ")} is bigger than the lot${scale ? ` at 1:${scale}` : ""}.`, target: { kind: "sheet" }, action: "It's written at the lot's widest point. Check it reads clearly, or choose a larger scale.", blocks: [] });
     }
+  }
+  // Numbers the sketch writes on one side of their point that the sheet had to write elsewhere (stage 323, ADR 0326).
+  const offSketch = offSide(ctxs);
+  if (offSketch.length > 0) {
+    findings.push({
+      code: "NUMBERS_OFF_SKETCH_SIDE",
+      severity: "information",
+      message: `${offSketch.length === 1 ? `Point ${offSketch[0]}'s number is` : `${offSketch.length} point numbers are`} written on another side of ${offSketch.length === 1 ? "its point" : "their points"} than the sketch shows${scale ? ` at 1:${scale}` : ""}.`,
+      target: { kind: "sheet" },
+      detail: `${offSketch.length === 1 ? "Point" : "Points"} ${offSketch.slice(0, 8).join(", ")}${offSketch.length > 8 ? ", and more" : ""}: on the sketch's side, ${offSketch.length === 1 ? "it" : "each"} would cover a line or another label.`,
+      action: "Nothing to do when it reads clearly. To write it where the sketch does, drag it there in the editor, or choose a larger scale.",
+      blocks: [],
+    });
   }
   const crowded = drawings.flatMap((d) => overlappingLabels(d));
   if (crowded.length > 0) {
@@ -379,7 +403,8 @@ export function usedCodes(doc: SurveyDocument, lots: PlanLots, points: readonly 
 
 /** A drawing context on a page. */
 export function drawCtx(out: SceneItem[], v: Viewport, input: ComposeInput, sizes: DrawCtx["sizes"], lines: DrawCtx["lines"], slant: number, bounds: DrawCtx["bounds"] = null): DrawCtx {
-  return { out, v, doc: input.document, byId: new Map(input.points.map((p) => [p.id, p])), sizes, lines, slant, placer: input.labels ? input.labels.placer(bounds) : new Placer(null, bounds), bounds, cramped: [], outside: [] };
+  const numbers = sketchNumbers(input.document.sketch, input.points);
+  return { out, v, doc: input.document, byId: new Map(input.points.map((p) => [p.id, p])), sizes, lines, slant, placer: input.labels ? input.labels.placer(bounds) : new Placer(null, bounds), bounds, cramped: [], outside: [], sides: numbers.sides, written: numbers.written };
 }
 
 function composePanel(input: ComposeInput): ComposedSheet {
@@ -430,6 +455,7 @@ function composePanel(input: ComposeInput): ComposedSheet {
     drawLots(ctx, input.lots, { legLabels: doc.settings.faceDimensions, highlight: doc.sheet.extractOf || null, secondDecimals: doc.settings.secondDecimals, distanceDecimals: doc.settings.distanceDecimals, scheduled: input.scheduledLegs?.keys });
     drawCorners(ctx, input.lots, { numbers: true, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);
+    drawSketchNumbers(ctx, input.lots, { corners: false });
     if (doc.settings.noLotLetters !== true) drawLotLabels(ctx, input.lots, { extentUnder: input.lots.lots.length === 1 ? (a) => formatArp(toArp(a, doc.settings.perchDecimals)) : null, highlight: doc.sheet.extractOf || null });
     drawAdjoining(ctx, doc.adjoining, input.lots);
     // The surveyor's dimension lines (stage 265, ADR 0273), before the words, which keep clear of them.
