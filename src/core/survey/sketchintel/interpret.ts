@@ -415,6 +415,53 @@ function legsCross(points: readonly SurveyPoint[], closes: boolean): boolean {
   return false;
 }
 
+/**
+ * How far off a shortcut a corner it runs past may lie, as a share of the shortcut's leg (stage 328): a corner one read of a sketch
+ * missed is close beside the straight line it drew instead. On the owner's second real job the north wall's corner at 2 is 2.89 m off
+ * the 20.27 m from 11 to 4, 14%. A side closing an outline the other reads left open mostly runs as far from the corners it passes as
+ * the outline is wide; a thin outline's long side doesn't, which is why a shortcut is only ever set aside when the lot closes without it.
+ */
+export const SHORTCUT_BEND = 0.2;
+
+/**
+ * The points of a longer line that a shorter one runs straight past (stage 328): every point of the shorter lies on the longer once, in
+ * the same order either way along it, and between two of them the longer turns at points the shorter skips, each within SHORTCUT_BEND
+ * of the shorter's leg past it. Empty when it doesn't.
+ */
+export function skippedOn(short: readonly SurveyPoint[], long: readonly SurveyPoint[]): SurveyPoint[] {
+  const at = short.map((p) => long.findIndex((q) => q.id === p.id));
+  if (at.length < 2 || at.some((k, i) => k < 0 || long.findLastIndex((q) => q.id === short[i]!.id) !== k)) return [];
+  const up = at[1]! > at[0]!;
+  if (at.some((k, i) => i > 0 && (up ? k <= at[i - 1]! : k >= at[i - 1]!))) return [];
+  const skipped: SurveyPoint[] = [];
+  // In the shorter line's own order.
+  for (let i = 1; i < at.length; i++) {
+    const [a, b] = [short[i - 1]!, short[i]!];
+    for (let k = at[i - 1]! + (up ? 1 : -1); k !== at[i]!; k += up ? 1 : -1) {
+      if (pointSegmentDistance(long[k]!, a, b) > SHORTCUT_BEND * distance(a, b)) return [];
+      skipped.push(long[k]!);
+    }
+  }
+  return skipped;
+}
+
+/**
+ * Two open lines through the same points but their last, either way round (stage 328): the point they share at the far end from the
+ * two last points, and those points. Null when they differ anywhere else, or one's last point is on the other.
+ */
+export function endsApart(pa: readonly SurveyPoint[], pb: readonly SurveyPoint[]): { from: SurveyPoint; a: SurveyPoint; b: SurveyPoint } | null {
+  if (pa.length !== pb.length || pa.length < 2) return null;
+  for (const a of [pa, [...pa].reverse()])
+    for (const b of [pb, [...pb].reverse()]) {
+      const n = a.length;
+      if (!a.slice(0, -1).every((p, k) => p.id === b[k]!.id)) continue;
+      const [ea, eb] = [a[n - 1]!, b[n - 1]!];
+      if (ea.id === eb.id || b.some((q) => q.id === ea.id) || a.some((q) => q.id === eb.id)) continue;
+      return { from: a[0]!, a: ea, b: eb };
+    }
+  return null;
+}
+
 /** Surveyed points the sketch doesn't write along a straight run, but which lie on it: said, never added. */
 function unwrittenOnRun(run: readonly SurveyPoint[], all: readonly SurveyPoint[], onLine: number, taken: ReadonlySet<string>): { p: SurveyPoint; off: number }[] {
   const a = run[0]!;
@@ -769,6 +816,98 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     }
     return { legs, note: `A second stroke is drawn along it (${list(l.points)}, turning a corner with no number where point ${corner.to} is): it runs where the sketch's other lines already are, so it's drawn once.` };
   };
+  // ---- One line the reads drew two ways (stage 328, ADR 0331). Only reads that were merged say how many drew each line.
+  /** Its word as it will be drawn: the word Farbaek settled for it, else as read. Worked out once per line. */
+  const words = new Map<SketchLine, string>();
+  const wordOf = (l: SketchLine) => {
+    let word = words.get(l);
+    if (word === undefined) {
+      const w = wordByStyle(l) ?? wallAndFence(l);
+      word = (w && !w.kept ? w.label : l.label).trim().toLowerCase();
+      words.set(l, word);
+    }
+    return word;
+  };
+  /** The surveyed points of a line that will be drawn as it's read: open, every number surveyed, no corner without a number, not dashed or a road. */
+  const runOf = new Map<SketchLine, SurveyPoint[]>();
+  for (const l of drawing.lines) {
+    if (l.closes || l.style === "dashed" || l.points.some(isCornerWord) || classifyLine(l.label, l.style, codes, options.habits ?? []).kind === "road" || retrace(l)) continue;
+    const mt = matchLine(l, index);
+    if (mt.unmatched.length === 0 && !mt.closes && mt.points.length >= 2 && !legsCross(mt.points, false)) runOf.set(l, mt.points);
+  }
+  /**
+   * Lines that are the reads' other way of drawing a line, by id: the line they're read as, and what's said on it. Drawn as read until the
+   * lot is found; set aside then, only if it closes without them. A side one read drew to close the land stays.
+   */
+  const misread = new Set<SketchLine>();
+  const aside = new Map<string, { kept: string; note: string }>();
+  const twoWays = (kept: SketchLine, gone: SketchLine, note: string) => {
+    misread.add(gone);
+    aside.set(gone.id, { kept: kept.id, note });
+  };
+  const alike = (a: SketchLine, b: SketchLine) => a !== b && a.file === b.file && a.style === b.style && wordOf(a) !== "" && wordOf(a) === wordOf(b);
+  /** Its word as it will be drawn, to say, with a space after it; nothing when it has none. */
+  const said = (l: SketchLine) => {
+    const w = wordByStyle(l) ?? wallAndFence(l);
+    const word = (w && !w.kept ? w.label : l.label).trim();
+    return word ? `${word} ` : "";
+  };
+  // A shortcut: a line only one read drew, whose numbers all lie on a line of its word and stroke that more reads drew, in the same order,
+  // and which runs straight past a number that line turns at, close beside it (SHORTCUT_BEND). On the owner's second real job one read
+  // drew the north wall MW from 11 straight to 4, while two drew it 11, 2, 4: the one read missed the corner at 2, 1.7 m off its 24 m.
+  // A side that closes an outline the others leave open runs far from the numbers it passes, and stays as read.
+  for (const l of drawing.lines) {
+    const ps = runOf.get(l);
+    if (!ps || l.reads !== 1) continue;
+    const by = drawing.lines.find((o) => {
+      const os = runOf.get(o);
+      return os && (o.reads ?? 0) >= 2 && alike(l, o) && skippedOn(ps, os).length === 1;
+    });
+    if (!by) continue;
+    const past = list(ids(skippedOn(ps, runOf.get(by)!)));
+    const mid = ps.length > 2 ? ` through ${list(ids(ps.slice(1, -1)))}` : "";
+    twoWays(by, l, `One read of the sketch drew ${said(l)}from ${ps[0]!.pointId}${mid} to ${ps.at(-1)!.pointId}, straight past ${past}. The reads that drew this line run it through ${past}, so that read is this line with ${past} missed: it isn't drawn, and the lot isn't taken from it. Check it on the sketch.`);
+  }
+  // One stroke read to two ends: two lines only one read drew each, of one word and stroke, through the same numbers but their last, and
+  // their last numbers are one mark apart (ONE_MARK_M). On the owner's second real job one read ended the east fence WF at 6 and another
+  // at 5, 0.12 m apart. The line ends at the number no other line on the sketch reaches (6 is the south wall's end, so 5). Only lines
+  // nothing here sets aside count as reaching, so the reads' order never decides. When that doesn't settle it, or a line could end three
+  // ways, every line is drawn and it's asked.
+  const pairs: { a: SketchLine; b: SketchLine; ends: { from: SurveyPoint; a: SurveyPoint; b: SurveyPoint }; d: number }[] = [];
+  for (let i = 0; i < drawing.lines.length; i++)
+    for (let j = i + 1; j < drawing.lines.length; j++) {
+      const [a, b] = [drawing.lines[i]!, drawing.lines[j]!];
+      const [pa, pb] = [runOf.get(a), runOf.get(b)];
+      if (!pa || !pb || a.reads !== 1 || b.reads !== 1 || misread.has(a) || misread.has(b) || !alike(a, b)) continue;
+      const ends = endsApart(pa, pb);
+      if (ends && distance(ends.a, ends.b) <= ONE_MARK_M) pairs.push({ a, b, ends, d: distance(ends.a, ends.b) });
+    }
+  const inPairs = (l: SketchLine) => pairs.filter((p) => p.a === l || p.b === l).length;
+  /** Every surveyed point each line on the sketch reaches, whatever kind it is: a shot is taken for a line. */
+  const reaching = drawing.lines
+    .filter((o) => !misread.has(o) && inPairs(o) === 0)
+    .map((o) => ({ o, ps: o.points.filter((x) => !isCornerWord(x)).flatMap((x) => matchPoint(x, index).point ?? []) }));
+  const reachedBy = (p: SurveyPoint) => reaching.find((r) => r.ps.some((q) => q.id === p.id)) ?? null;
+  for (const { a, b, ends, d } of pairs) {
+    const [byA, byB] = [reachedBy(ends.a), reachedBy(ends.b)];
+    const from = ends.from.pointId;
+    if (inPairs(a) === 1 && inPairs(b) === 1 && Boolean(byA) !== Boolean(byB)) {
+      const [kept, gone, end, other, at] = byA ? [b, a, ends.b, ends.a, byA] : [a, b, ends.a, ends.b, byB!];
+      twoWays(kept, gone, `One read of the sketch drew ${said(kept)}from ${from} to ${end.pointId}, and another to ${other.pointId}: ${m(d)} apart, one mark on the sketch, so one line read to two ends. It's drawn to ${end.pointId}, as ${other.pointId} is on the line through ${list(ids(at.ps))} already. Check it on the sketch.`);
+    } else
+      ask([a.id, b.id], a.file, `One read of the sketch drew ${said(a)}from ${from} to ${ends.a.pointId}, and another to ${ends.b.pointId}: ${m(d)} apart, one mark on the sketch, so one line read to two ends. Which number it ends at isn't settled by the sketch, so both are drawn.`, [
+        "Check the sketch, and correct the line on the Lots step.",
+      ]);
+  }
+  // A second stroke drawn once (stage 318, 321) along a leg only lines that may be set aside run: they stay drawn, carrying it.
+  for (const r of drawing.lines) {
+    const t = retrace(r);
+    if (!t) continue;
+    for (const key of t.legs) {
+      const users = [...(drawnLegs.get(key) ?? [])].filter((id) => id !== r.id);
+      if (users.length > 0 && users.every((id) => aside.has(id))) for (const id of users) aside.delete(id);
+    }
+  }
   for (const given of drawing.lines) {
     const twice = retrace(given);
     if (twice) {
@@ -857,6 +996,8 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     const proposal: LineProposal = {
       kind: "line",
       id,
+      // Only its own lines: one set aside as its other way (stage 328) isn't on the plan, so the check (stage 319) never judges it, and a
+      // verdict on this line mustn't leave that one out.
       from: [line.id],
       file: line.file,
       evidence,
@@ -968,6 +1109,14 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     if (pts.every((p): p is SurveyPoint => p !== null) && simple(pts)) lot = lotProposal(pts, [lotFromArea.a.id], lotFromArea.a.file, lotFromArea.c.name, [`Lot ${lotFromArea.c.name} is written on ${lotFromArea.a.file} with its corners numbered ${list(lotFromArea.a.around)}.`]);
     else ask([lotFromArea.a.id], lotFromArea.a.file, `Lot ${lotFromArea.c.name}'s corners ${list(lotFromArea.a.around)} don't make an outline from the surveyed points.`, ["Check the numbers, or draw the lot on the Lots step."]);
   }
+  // Only a line that stands for itself alone, not a road, beside the line it's read as, still drawn, can be set aside (stage 328).
+  for (const [goneId, { kept }] of aside) {
+    const gone = lines.find((l) => l.line.id === goneId && l.proposal);
+    const keptRef = lines.find((l) => l.proposal && l.proposal.from.includes(kept));
+    if (!gone || !keptRef || gone === keptRef || gone.proposal!.from.length !== 1 || gone.kind === "road" || keptRef.kind === "road") aside.delete(goneId);
+  }
+  // Whether the lot was found without the lines that may be the reads' other way of drawing a line (stage 328), so they're set aside.
+  let setAside = false;
   if (!lot) {
     // Boundary lines: walls, fences, hedges, drains and lines of unknown kind; never roads, and never dashed lines (proposed or roof lines).
     const byId = new Map(points.map((p) => [p.id, p]));
@@ -1017,8 +1166,27 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     const agreed = (l: LineRef) => (l.line.reads ?? 2) >= 2;
     const every = ringsFrom(() => true);
     const agreedPass = merged ? ringsFrom(agreed) : every;
-    const pass = agreedPass.rings.length > 0 && agreedPass.rings[0]!.a > 1 ? agreedPass : every;
-    const [everyRing, rings] = [every.rings, pass.rings];
+    // Next, every line but those that may be the reads' other way of drawing a line (stage 328, ADR 0331): when the lot closes without
+    // them they're set aside, and when only with them, they're drawn as read and the lot is taken from every line, as before.
+    const keptPass = aside.size > 0 ? ringsFrom((l) => !aside.has(l.line.id)) : every;
+    const closes = (p: typeof every) => p.rings.length > 0 && p.rings[0]!.a > 1;
+    // Only where those lines, and the lines they're read as, run may the lot differ from every line's: anywhere else, another outline
+    // (a house, a part of the land) would be taken for the lot because a line it needs was left out.
+    const tied = new Set(lines.filter((l) => aside.has(l.line.id) || [...aside.values()].some((x) => x.kept === l.line.id)).flatMap((l) => l.points.map((p) => p.id)));
+    const fromEvery = new Set((closes(every) ? every.rings[0]!.r : []).map((p) => p.id));
+    const onlyThere = (p: typeof every) => {
+      const got = new Set(p.rings[0]!.r.map((x) => x.id));
+      return [...got].every((id) => fromEvery.has(id) || tied.has(id)) && [...fromEvery].every((id) => got.has(id) || tied.has(id));
+    };
+    let pass = every;
+    if (closes(agreedPass)) {
+      pass = agreedPass;
+      setAside = aside.size > 0 && onlyThere(agreedPass);
+    } else if (aside.size > 0 && closes(keptPass) && onlyThere(keptPass)) {
+      pass = keptPass;
+      setAside = true;
+    }
+    const [everyRing, rings] = [setAside ? keptPass.rings : every.rings, pass.rings];
     if (rings.length > 0 && rings[0]!.a > 1) {
       const best = rings[0]!;
       const used = new Set<string>();
@@ -1044,7 +1212,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       // A larger outline that a line only one read drew would make: said and asked, never taken.
       const wider = fromAgreed ? everyRing.find((x) => ringKey(x.r.map((p) => p.id)) !== ringKey(best.r.map((p) => p.id)) && x.a > best.a + 0.01) : undefined;
       if (wider) {
-        const once = lines.filter((l) => !agreed(l) && l.points.some((p) => wider.r.some((q) => q.id === p.id)) && l.points.some((p) => !best.r.some((q) => q.id === p.id)));
+        const once = lines.filter((l) => !agreed(l) && !(setAside && aside.has(l.line.id)) && l.points.some((p) => wider.r.some((q) => q.id === p.id)) && l.points.some((p) => !best.r.some((q) => q.id === p.id)));
         ask(from, lot.file, `Only one read of the sketch drew ${once.length ? `the line through ${once.map((l) => list(ids(l.points))).join("; ")}` : "a line"}, which would make the lot ${list(ids(wider.r))}, ${wider.a.toFixed(2)} m², instead.`, [
           "The lot is drawn from the lines the reads agree on. Check the sketch, and correct the lot on the Lots step if it's the other outline.",
         ], { item: lotId, answeredBy: "confirm" });
@@ -1058,6 +1226,25 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       if (!label) ask(from, lot.file, "The lot's letter or number isn't written on the sketch.", ["Give it on the Lots step."], { item: lotId, answeredBy: "label" });
     }
   }
+  // The reads' other way of drawing a line, when the lot closed without it (stage 328): not drawn, and said on the line it's read as,
+  // which waits for the surveyor's look. Only a line that stands for itself alone, beside a line still drawn.
+  const setAsideRefs = new Set<LineRef>();
+  const asideNotes = new Set<string>();
+  if (setAside)
+    for (const [goneId, { kept, note }] of aside) {
+      const gone = lines.find((l) => l.line.id === goneId && l.proposal)!;
+      const keptRef = lines.find((l) => l.proposal && l.proposal.from.includes(kept))!;
+      const goneItem = gone.proposal!.id;
+      gone.proposal = null;
+      setAsideRefs.add(gone);
+      // Its questions, unless another line still drawn is the same item.
+      if (!lines.some((l) => l.proposal?.id === goneItem)) for (let q = questions.length - 1; q >= 0; q--) if (questions[q]!.item === goneItem) questions.splice(q, 1);
+      const p = keptRef.proposal!;
+      if (!p.evidence.includes(note)) p.evidence.push(note);
+      asideNotes.add(note);
+      p.level = "check";
+      p.settled = false;
+    }
   if (lot) proposals.push(lot);
 
   for (const l of lines) if (l.proposal) proposals.push(l.proposal);
@@ -1457,6 +1644,8 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
         `Its walls are the lines drawn through ${bounding.map((w) => list(ids(w.points))).join("; ")}${meets ? ", and the lot's boundary where they meet it" : ""}.`,
         `Its area from the coordinates is ${face.areaM2.toFixed(2)} m².`,
         ...codeSaid,
+        // A wall's other way of drawing, set aside (stage 328), is said on the building that takes it.
+        ...walls.flatMap((w) => w.proposal!.evidence.filter((e) => asideNotes.has(e))),
       ],
       level: "check",
       code,
@@ -1544,7 +1733,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   });
   let placeQuestions = 0;
   for (const m of misplaced) {
-    const uses = lot && m.pointId && lotIds.has(m.pointId) ? lot : ownerOf(lines.find((l) => m.pointId && l.points.some((p) => p.pointId === m.pointId)));
+    const uses = lot && m.pointId && lotIds.has(m.pointId) ? lot : ownerOf(lines.find((l) => l.proposal && m.pointId && l.points.some((p) => p.pointId === m.pointId)));
     if (!uses) continue;
     // Written again at its own point's place (stage 254): that one is the point's, so this one is most likely another number misread as
     // it. Said on what uses the number, not asked.
@@ -1777,7 +1966,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     const inward = Math.sign(signedArea(ring));
     const found: RoadCandidate[] = [];
     for (const l of lines) {
-      if (l.line.style === "dashed" || l.points.length < 2 || l.points.some((p) => onLot.has(p.id) || inside(p, ring))) continue;
+      if (setAsideRefs.has(l) || l.line.style === "dashed" || l.points.length < 2 || l.points.some((p) => onLot.has(p.id) || inside(p, ring))) continue;
       if (l.points.slice(1).reduce((s, q, i) => s + distance(l.points[i]!, q), 0) < 3) continue;
       if (l.points.slice(1).some((q, i) => crossesLot(ring, l.points[i]!, q, []))) continue;
       const fh = heading(l.points[0]!, l.points.at(-1)!);
@@ -1817,7 +2006,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     };
     const carried = (end: SurveyPoint, before: boolean): SurveyPoint[] => {
       for (const x of lines) {
-        if (x === far || x.line.style === "dashed") continue;
+        if (x === far || setAsideRefs.has(x) || x.line.style === "dashed") continue;
         const k = x.points.findIndex((p) => p.id === end.id);
         // From the end on along the line either way: a line ending there, or a boundary passing through it and running on (stage 321).
         for (const run of k < 0 ? [] : [x.points.slice(k + 1), x.points.slice(0, k).reverse()]) {
