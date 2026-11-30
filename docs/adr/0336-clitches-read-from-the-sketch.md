@@ -1,4 +1,4 @@
-# ADR 0336: Clitches read from the field sketch, offered for a press
+# ADR 0336: Clitches read from the field sketch, drawn as sketched when plain
 
 - **Status:** accepted (stage 333, 2026-11-30)
 - **Builds on:** ADR 0335 (clitches on the plan), ADR 0249 (the sketch's drawing), ADR 0309 (a join offered in one press), ADR 0324 (a number's place inside or outside the land).
@@ -28,7 +28,19 @@ A read of a photo is not the surveyor, and it can't always see which side of a l
 - **Kept as read** (`drawing.clitches`, optional, so earlier reads parse):
   - every read's clitches are kept apart when reads are merged, so the card can say how many reads saw what;
   - they're read with the surveyor's corrections of point numbers, like everything else drawn.
-- **Never drawn by themselves** (`sketchintel/clitch-reads.ts`). Each line the reads saw a clitch on gets one card, holding the approval: "The sketch draws a clitch on 2 to 4 (MW). Whose it is is yours to say: add it as the sketch draws it, or leave it off."
+- **Drawn as sketched when plain** (`withSketchClitches` in `sketchintel/clitch-reads.ts`).
+  - **Why:** the owner's direction of 2026-11-30, after a picture put two halves on the wrong side of his print: "make the plan same as the sketch that the surveyor uploads".
+  - **When it counts as plain:**
+    - every read that saw the clitch saw it alike;
+    - at least two reads saw it;
+    - none was unsure;
+    - it's on a line the plan draws;
+    - it isn't a half on a building's side.
+  - **How it's drawn:** as the sketch draws it, marked as read from the sketch (`sk-cl-n`, provenance `ai_photo`, not reviewed). It waits on the confirm list ("A half clitch on the MW line read from the sketch") like every sketch item, so the approval covers it only once the surveyor has looked.
+  - **A new read:** what an earlier read drew and nobody confirmed goes (`withoutWaitingSketchItems`), and the new read draws what it reads.
+  - **Taken off:** taking one off on the Selected tab leaves it off, so the next read doesn't draw it again.
+  - **The surveyor's own clitch,** or "leave it off", on that printed line is never touched.
+- **Anything less plain is asked:** one card a line, holding the approval: "The sketch draws a clitch on 2 to 4 (MW). Whose it is is yours to say: add it as the sketch draws it, or leave it off."
 - **What the card offers** is exactly what was read, in the plan's words ("half, on the side of lot 6A"), most reads first, with nothing chosen:
   - Inside the land is the side a lot of the plan lies on, when only one side does.
   - A half whose side wasn't clear, or a line with a lot on both sides or neither, offers both sides.
@@ -42,6 +54,22 @@ A read of a photo is not the surveyor, and it can't always see which side of a l
   - a clitch on a number that isn't surveyed;
   - one on a line the plan doesn't draw;
   - one on a curve.
+
+## After review
+
+A fresh review of the reading part found no way for a clitch to reach the plan without a press. Since then, the plain ones are drawn as sketched, waiting for confirmation. It found 2 medium and 6 small faults, each fixed:
+
+- **The card could offer a clitch on a corner worked out from surveyed points that the server then refused.** The server now reads with those corners too.
+- **"Leave it off" survived a fresh read of new sketches.** It's dropped with that read's other answers now.
+- **One cap of 60 covered all three reads together,** so the third read could be cut. Each read now keeps up to 60, 180 in all.
+- **"N reads saw it" counted entries, not reads.**
+  - Each read's clitches now carry which read gave them (never the model's word).
+  - A read that gave a mark twice counts once.
+  - Every photo is named.
+- **A number two points share was said to be "not a surveyed point".** It's said as shared now.
+- **The card ignored a clitch the surveyor put on the lot's side** when the sketch read it on the wall drawn as that side. One printed line is one line now (`printedLine`).
+- **A clitch was offered on two shots of one place.** It's said to have no line to cross now.
+- **A half was mapped to one side on a line with the land on both sides,** with only some lots set. The reader is told to say unsure there.
 
 ## Learning
 

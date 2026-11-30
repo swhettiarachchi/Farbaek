@@ -13,7 +13,9 @@ export const SKETCH_SYMBOLS = ["well", "tree", "post", "gate", "stone", "other"]
 export type SketchSymbolKind = (typeof SKETCH_SYMBOLS)[number];
 
 /** Limits on what one read may keep, so a runaway answer can't fill a document. */
-export const DRAWING_LIMITS = { lines: 200, symbols: 60, areas: 40, pointsPerLine: 60, clitches: 60 } as const;
+export const DRAWING_LIMITS = { lines: 200, symbols: 60, areas: 40, pointsPerLine: 60, clitches: 180 } as const;
+/** The most clitches one read may give (review of stage 333): three reads together keep up to DRAWING_LIMITS.clitches, none crowding out another. */
+export const CLITCHES_PER_READ = 60;
 
 /**
  * A clitch as a read sees it (stage 333, ADR 0336): the whole S across a line, half of it on one side, or not clear which; and a half's side
@@ -76,7 +78,7 @@ export const SketchDrawingOutput = {
         from: z.string().describe("The point number at one end of the stretch of line the clitch is drawn across: the numbered point next to it along that line, exactly as written"),
         to: z.string().describe("The point number at the stretch's other end, the next numbered point along the same line, exactly as written"),
         kind: z.enum(SKETCH_CLITCH_KINDS).describe("full: a whole S-shaped mark across the line, reaching both sides of it; half: half of the S, on one side of the line only, starting at the line; unsure when you can't tell which"),
-        side: z.enum(SKETCH_CLITCH_SIDES).describe("For a half: whether its half is drawn on the side of the line inside the land being surveyed (the lot or lots as drawn) or outside it (a road, a neighbour's land); unsure when you can't tell; none for a full one"),
+        side: z.enum(SKETCH_CLITCH_SIDES).describe("For a half: whether its half is drawn on the side of the line inside the land being surveyed (the lot or lots as drawn) or outside it (a road, a neighbour's land). On a wall drawn as two strokes, the side is the stroke the mark is drawn on. unsure when you can't tell, or when both sides of the line, or neither, are the land being surveyed; none for a full one"),
         along: z.enum(SKETCH_CLITCH_PLACES).describe("Where along the stretch it is drawn: near the first number, in the middle, or near the second"),
         certain: z.boolean().describe("True only when the mark is clearly drawn, and whether it's half or full, and a half's side, are clear"),
       }),
@@ -118,6 +120,8 @@ export const sketchClitchSchema = z.object({
   side: z.enum(SKETCH_CLITCH_SIDES),
   along: z.enum(SKETCH_CLITCH_PLACES),
   certain: z.boolean(),
+  /** Which read gave it, when the photos were read more than once (review of stage 333): never the model's. Absent: one read. */
+  read: z.number().int().min(1).max(9).optional(),
 });
 export type SketchClitch = z.infer<typeof sketchClitchSchema>;
 
@@ -136,7 +140,8 @@ export interface DrawingAnswer {
   lines: { image: number; points: string[]; label: string; style: string; closes: boolean; certain: boolean; reads?: number; runsOn?: string; places?: ({ x: number; y: number } | null)[] }[];
   symbols: { image: number; kind: string; label: string; at: string }[];
   areas: { image: number; label: string; around: string[] }[];
-  clitches?: { image: number; from: string; to: string; kind: string; side: string; along: string; certain: boolean }[];
+  /** `read`: which of the merged reads gave it (stage 333); never the model's. */
+  clitches?: { image: number; from: string; to: string; kind: string; side: string; along: string; certain: boolean; read?: number }[];
 }
 
 /**
@@ -186,7 +191,8 @@ export function acceptDrawing(answer: DrawingAnswer, files: readonly string[], c
     const along = (SKETCH_CLITCH_PLACES as readonly string[]).includes(c.along) ? (c.along as SketchClitch["along"]) : "middle";
     // A full one has no side; a half keeps the side read, or unsure.
     const side = c.kind === "full" ? "none" : c.side === "none" ? "unsure" : c.side;
-    clitches.push({ id: `k${clitches.length + 1}`, file: files[c.image]!, from, to, kind: c.kind as SketchClitch["kind"], side: side as SketchClitch["side"], along, certain: Boolean(c.certain) });
+    const read = typeof c.read === "number" && Number.isInteger(c.read) && c.read >= 1 && c.read <= 9 ? { read: c.read } : {};
+    clitches.push({ id: `k${clitches.length + 1}`, file: files[c.image]!, from, to, kind: c.kind as SketchClitch["kind"], side: side as SketchClitch["side"], along, certain: Boolean(c.certain), ...read });
   }
   return { lines, symbols, areas, ...(clitches.length > 0 ? { clitches } : {}) };
 }

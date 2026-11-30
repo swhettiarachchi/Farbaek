@@ -165,6 +165,12 @@ export function withoutWaitingSketchItems(doc: SurveyDocument): SurveyDocument {
     if (symbols.length > 0) next.symbols = symbols;
     else delete next.symbols;
   }
+  // The clitches an earlier read drew from the sketch and nobody confirmed (stage 333): the new read draws what it reads.
+  if (next.clitches) {
+    const clitches = keep(next.clitches, "clitch");
+    if (clitches.length > 0) next.clitches = clitches;
+    else delete next.clitches;
+  }
   const lots = new Set(next.lots.map((l) => l.id));
   if (next.sheet.extractOf && !lots.has(next.sheet.extractOf)) next.sheet.extractOf = "";
   for (const key of gone) {

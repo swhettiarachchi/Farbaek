@@ -14,7 +14,7 @@
  */
 import { numberKey } from "../sketchintel/corrected";
 import type { DrawingAnswer } from "../sketchintel/drawing";
-import { DRAWING_LIMITS } from "../sketchintel/drawing";
+import { CLITCHES_PER_READ, DRAWING_LIMITS } from "../sketchintel/drawing";
 import { sidesOf, withinsOf, type SketchOutputReading, type SketchReadOutput } from "./sketch";
 
 type Line = DrawingAnswer["lines"][number];
@@ -203,7 +203,9 @@ export function mergeSketchReads(first: SketchReadOutput, ...rest: (SketchReadOu
   const corners = new Map<string, number>();
   for (const r of [first, ...others]) for (const k of new Set((r.lines ?? []).flatMap(cornerEdges))) corners.set(k, (corners.get(k) ?? 0) + 1);
   const strip = (r: SketchReadOutput): SketchReadOutput => ({ ...r, lines: (r.lines ?? []).map(numbersOnly) });
-  const reads = [first, ...others].map(strip);
+  // Each read's clitches told apart by its number, at most CLITCHES_PER_READ from each (review of stage 333): how many reads saw a
+  // clitch is counted by read, and no read crowds out another's.
+  const reads = [first, ...others].map(strip).map((r, i) => (r.clitches ? { ...r, clitches: r.clitches.slice(0, CLITCHES_PER_READ).map((c) => ({ ...c, read: i + 1 })) } : r));
   const merged = reads.slice(1).reduce((acc, r) => mergeTwo(acc, r), reads[0]!);
   const votes = new Map<string, number>();
   for (const r of reads) for (const k of new Set((r.lines ?? []).flatMap(edgesOf))) votes.set(k, (votes.get(k) ?? 0) + 1);

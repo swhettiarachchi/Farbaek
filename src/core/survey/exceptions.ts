@@ -16,6 +16,7 @@ import { roadWidth } from "./roads";
 import { interpretDocument, settledSketchLine, sketchEvidence } from "./sketchintel/findings";
 import { habitChoices, habitEntry, isHabitStyle, lineThing, type HabitStyle } from "./sketchintel/classify";
 import type { ClitchOffer } from "./sketchintel/clitch-reads";
+import { clitchLeg } from "./clitch";
 
 /** A road whose surveyed edges are further apart in one place than another by more than this may have an edge point on the wrong side. */
 export const ROAD_WIDTH_DOUBT_M = 0.5;
@@ -53,6 +54,12 @@ export function itemOf(doc: SurveyDocument, key: string): { label: string; step:
     const s = (doc.symbols ?? []).find((x) => x.id === id);
     const meaning = s ? lookupCode(doc.codes, s.code)?.meaning : undefined;
     return { label: `${meaning ? `A ${meaning.toLowerCase()}` : "A symbol"} ${id.startsWith("sk-") ? "read from the sketch" : "on the plan"}`, step: "plan" };
+  }
+  if (kind === "clitch") {
+    const c = (doc.clitches ?? []).find((x) => x.id === id);
+    const leg = c && "from" in c ? clitchLeg(doc, c.from, c.to) : null;
+    const on = leg?.code ? ` on the ${leg.code} line` : leg?.kind === "building" ? " on a building's side" : leg?.kind === "lot" ? " on a lot's side" : "";
+    return { label: `A ${c?.kind === "half" ? "half" : "full"} clitch${on} ${id.startsWith("sk-") ? "read from the sketch" : "on the plan"}`, step: "plan" };
   }
   if (key === "notes") return { label: "The notes", step: "plan" };
   if (key === "codes") return { label: "The code list", step: "plan" };

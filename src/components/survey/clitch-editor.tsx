@@ -7,6 +7,7 @@ import type { SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { buttonClasses } from "@/components/ui/button";
 import { LABEL_CLASSES, inputClasses } from "@/components/ui/field";
+import { clitchKey } from "@/core/survey/sketchintel/clitch-reads";
 import { pointsFromNumbers } from "./selection-editor";
 
 type Update = (change: (d: SurveyDocument) => void, key?: string) => void;
@@ -296,6 +297,9 @@ export function ClitchEditor(props: { id: string; doc: SurveyDocument; points: r
             const rest = (d.clitches ?? []).filter((x) => x.id !== c.id);
             if (rest.length > 0) d.clitches = rest;
             else delete d.clitches;
+            // One drawn from the sketch, taken off: left off, so the next read doesn't draw it again (stage 333). Its card says so.
+            if (c.id.startsWith("sk-") && !onWell(c)) d.kept = [...new Set([...d.kept, clitchKey(c.from, c.to)])];
+            delete d.provenance[`clitch:${c.id}`];
           });
           props.onRemoved();
         }}

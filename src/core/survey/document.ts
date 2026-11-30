@@ -479,6 +479,7 @@ export function provenanceLive(doc: SurveyDocument, key: string): boolean {
   if (key.startsWith("adjoining:")) return has("adjoining:", doc.adjoining);
   if (key.startsWith("feature:")) return has("feature:", doc.features);
   if (key.startsWith("symbol:")) return has("symbol:", doc.symbols ?? []);
+  if (key.startsWith("clitch:")) return has("clitch:", doc.clitches ?? []);
   return true;
 }
 
