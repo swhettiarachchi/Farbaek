@@ -44,6 +44,7 @@ import { SheetSvg } from "./sheet-svg";
 import { alignTo, type Guides } from "./align-guides";
 import { setPlanUnsaved } from "./unsaved-plan";
 import { DrawLineBar, SelectionEditor, cannotFinish, nextDrawing, type Drawing } from "./selection-editor";
+import { AddClitch } from "./clitch-editor";
 import { AddDimension } from "./dimension-editor";
 import { FindPoint } from "./point-editor";
 import { remapRuns } from "@/core/survey/lotcurves";
@@ -854,6 +855,7 @@ export function PlanEditor(props: PlanEditorProps) {
               <p className="text-sm text-ink-2">Tap a line, point, lot or label on the sheet to see where its figures come from and change what can be changed. On a touch screen, tap a label before dragging it.</p>
               <FindPoint points={props.points} onFound={(id) => (setPicked([]), setSelected(`pt:${id}`))} />
               <AddDimension doc={doc} points={props.points} update={update} readOnly={Boolean(props.readOnly)} onAdded={(id) => (setPicked([]), setSelected(`dim:${id}`))} />
+              <AddClitch doc={doc} points={props.points} update={update} readOnly={Boolean(props.readOnly)} onAdded={(id) => (setPicked([]), setSelected(`clitch:${id}`))} />
               {props.readOnly || drawing ? null : (
                 <button type="button" onClick={() => startDrawing(true)} className={buttonClasses("secondary", "sm", "w-fit")}>
                   <LineSegmentsIcon size={16} weight="bold" aria-hidden /> Draw a line

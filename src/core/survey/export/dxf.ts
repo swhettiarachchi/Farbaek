@@ -14,13 +14,14 @@
 import { formatDms, toDms } from "../angles";
 import { bulges, densify } from "../arcs";
 import { curveOfLeg, densifyRing, ringBulges } from "../lotcurves";
+import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, onWell } from "../clitch";
 import { codeOf, entryFor, lookupCode } from "../codes";
 import type { CrsRecord } from "../crs";
 import { legIndex, type LayerId, type SurveyDocument } from "../document";
 import type { PlanLots } from "../lots";
 import type { SurveyPoint } from "../parcel";
 import { roadCentreline } from "../roads";
-import { RUN_ON_MM, continuedAt, cornerCode, dotAlone, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
+import { RUN_ON_MM, SYMBOL_R_MM, continuedAt, cornerCode, dotAlone, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
 import { sketchNumbers } from "../sketchintel/number-sides";
 import { TOUCH_TOLERANCE_M } from "../geometry";
 import { clearOfLines, landAt } from "../sheet/number-place";
@@ -45,6 +46,9 @@ const LAYER_STYLE: Record<LayerId, { color: number; ltype: "CONTINUOUS" | "DASHE
   TEXT: { color: 7, ltype: "CONTINUOUS" },
   TITLE: { color: 7, ltype: "CONTINUOUS" },
 };
+
+/** The sheet's small lettering, mm of paper, as the DXF writes small text: a clitch is sized from it, as on the sheet (stage 332). */
+const DXF_SMALL_MM = 1.9;
 
 export interface DxfInput {
   document: SurveyDocument;
@@ -338,6 +342,46 @@ export function writeDxf(input: DxfInput): string {
     const facesOut = (-Math.sin(rad) * lx + Math.cos(rad) * ly) * away >= 0;
     const out = (facesOut ? h(1.2) : h(1.2) + h(1.9)) * away;
     text("DIMENSIONS", (a2.e + b2.e) / 2 + lx * out, (a2.n + b2.n) / 2 + ly * out, fmt(len, doc.settings.distanceDecimals), h(1.9), turn);
+  }
+
+  // The surveyor's clitches (stage 332, ADR 0335): the same S, or its half on the side said, across its line or its well's rim, at the
+  // sheet's size turned into ground units at the plan's scale, on its line's layer. Left is worked out on the ground, as on the sheet.
+  const rims = new Set<string>();
+  for (const c of doc.clitches ?? []) {
+    const size = clitchHalfHeight(h(DXF_SMALL_MM), c);
+    if (onWell(c)) {
+      const p = byId.get(c.point);
+      if (!p) continue;
+      const rad = (c.bearing * Math.PI) / 180;
+      const n: [number, number] = [Math.sin(rad), Math.cos(rad)];
+      const centre: [number, number] = [p.e + n[0] * h(SYMBOL_R_MM), p.n + n[1] * h(SYMBOL_R_MM)];
+      polyline("BOUNDARY_MARKS", clitchStroke("full", centre, [n[1], -n[0]], n, size, c.mirror === true).map(([e, n]) => ({ e, n })), false);
+      // The well's rim the clitch crosses, as the sheet draws it: once a well, however many clitches it has.
+      if (!rims.has(p.id)) {
+        rims.add(p.id);
+        entities.push((w) => {
+          w.pair(0, "CIRCLE");
+          w.pair(8, "BOUNDARY_MARKS");
+          w.pair(10, num(p.e));
+          w.pair(20, num(p.n));
+          w.pair(30, "0.0");
+          w.pair(40, num(h(SYMBOL_R_MM)));
+        });
+      }
+      continue;
+    }
+    const leg = clitchLeg(doc, c.from, c.to);
+    const a = byId.get(c.from);
+    const b = byId.get(c.to);
+    // Not on a curve (the checks say so), as on the sheet.
+    if (!leg || leg.curved || !a || !b) continue;
+    const len = Math.hypot(b.e - a.e, b.n - a.n);
+    if (len < CLITCH_SHORTEST_M) continue;
+    const u: [number, number] = [(b.e - a.e) / len, (b.n - a.n) / len];
+    const left: [number, number] = [-u[1], u[0]];
+    const n: [number, number] = c.kind === "half" && c.side === "right" ? [-left[0], -left[1]] : left;
+    const centre: [number, number] = [a.e + (b.e - a.e) * c.at, a.n + (b.n - a.n) * c.at];
+    polyline(leg.layer, clitchStroke(c.kind, centre, u, n, size, c.mirror === true).map(([e, n]) => ({ e, n })), false);
   }
 
   // Roads: both edges, the name on the middle line.

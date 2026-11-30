@@ -10,6 +10,7 @@ import type { SurveyPoint } from "@/core/survey/parcel";
 import { buttonClasses } from "@/components/ui/button";
 import { LABEL_CLASSES, inputClasses } from "@/components/ui/field";
 import { ConstructPoint } from "./construct-point";
+import { ClitchEditor } from "./clitch-editor";
 import { DimensionEditor } from "./dimension-editor";
 import { PointEditor, TextEditor } from "./point-editor";
 
@@ -430,6 +431,8 @@ export function SelectionEditor(props: {
   if (entity.startsWith("text:")) return <TextEditor key={id} id={id} doc={doc} update={update} readOnly={props.readOnly} onRemoved={props.onRemoved} />;
   // A dimension line (stage 265, ADR 0273).
   if (entity.startsWith("dim:")) return <DimensionEditor key={id} id={id} doc={doc} points={points} update={update} readOnly={props.readOnly} onRemoved={props.onRemoved} />;
+  // A clitch (stage 332, ADR 0335).
+  if (entity.startsWith("clitch:")) return <ClitchEditor key={id} id={id} doc={doc} points={points} update={update} readOnly={props.readOnly} onRemoved={props.onRemoved} />;
 
   return null;
 }

@@ -13,6 +13,7 @@
  *
  * Nothing here moves a point or changes anything the surveyor confirmed: those are said, for the surveyor to redraw if they want.
  */
+import { withSketchClitches } from "../sketchintel/clitch-reads";
 import { inwardCorners, isBoundaryMark, outlineFrom, roadEdges } from "../autodraft";
 import { entryFor, lookupCode } from "../codes";
 import { legIndex, type DrawingFeature, type Lot, type SurveyDocument } from "../document";
@@ -153,7 +154,10 @@ export function updateForNewPoints(doc: SurveyDocument, before: readonly SurveyP
   // What the sketch draws, with the new points: only what that changes.
   if (next.sketch) {
     const r = redrawFromCorrection(next, interpretDocument(next, before), interpretDocument(next, after));
-    next = r.document;
+    // The sketch's clitches with the new points (stage 333): a clear one drawn as sketched, waiting for the surveyor.
+    const c = withSketchClitches(r.document, after);
+    next = c.document;
+    added.push(...c.added);
     if (r.added.length + r.removed.length > 0) said.push(`From the sketch, with the new points: ${r.added.length} ${r.added.length === 1 ? "item" : "items"} drawn, ${r.removed.length} taken off to be redrawn, each waiting for you.`);
     added.push(...r.added);
     removed.push(...r.removed);

@@ -12,6 +12,7 @@ import {
 import { useId, useState } from "react";
 import { formatDms, formatQuadrant, toDms } from "@/core/survey/angles";
 import { curveOfLeg } from "@/core/survey/lotcurves";
+import { onWell } from "@/core/survey/clitch";
 import { CODE_MAX, adoptCode, codeHints, type UnknownCode } from "@/core/survey/codehints";
 import { CODE_KINDS, LINE_STYLES, commonCodes, dsrCodes, type CodeKind, type LineStyle } from "@/core/survey/codes";
 import { GRAMMAR, GRAMMARS, type GrammarId } from "@/core/survey/grammar";
@@ -131,6 +132,12 @@ export function describeSelection(entity: string | null, plan: ReturnType<typeof
     if (!t) return null;
     const num = (id: string) => points.find((x) => x.id === id)?.pointId ?? "?";
     return { title: "Words on the plan", rows: [["Words", t.text], ["Where", t.along ? `Along ${num(t.at)} to ${num(t.along)}` : `Beside ${num(t.at)}`]], note: "Drag them on the sheet to move them. Nothing is measured from them." };
+  }
+  if (entity.startsWith("clitch:")) {
+    const c = (doc.clitches ?? []).find((x) => `clitch:${x.id}` === entity);
+    if (!c) return null;
+    const num = (id: string) => points.find((x) => x.id === id)?.pointId ?? "?";
+    return { title: c.kind === "half" ? "Half clitch" : "Full clitch", rows: [["On", onWell(c) ? `The well at ${num(c.point)}` : `${num(c.from)} to ${num(c.to)}`]], note: "An ownership mark: only you say whose a boundary is. Nothing is measured from it." };
   }
   if (entity.startsWith("dim:")) {
     const d = (doc.dimensions ?? []).find((x) => `dim:${x.id}` === entity);
@@ -278,7 +285,7 @@ export function SheetFields({ doc, update, readOnly, surveyors, suggested, paper
           else d.settings.noLotLetters = true;
         })}
         {/* ADR 0269: as some practising surveyors draft: off unless chosen, stored only when on. */}
-        {check("Walls' codes lettered small, with a tick across the wall", st.wallTicks === true, (d, v) => {
+        {check("Walls' codes lettered small", st.wallTicks === true, (d, v) => {
           if (v) d.settings.wallTicks = true;
           else delete d.settings.wallTicks;
         })}

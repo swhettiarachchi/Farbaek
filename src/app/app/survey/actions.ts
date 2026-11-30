@@ -20,6 +20,9 @@ import { interpretDocument } from "@/core/survey/sketchintel/findings";
 import { withLinePutBack } from "@/core/survey/sketchintel/second-reading";
 import { joinWords } from "@/core/survey/sketchintel/interpret";
 import { withJoin, withoutJoin } from "@/core/survey/sketchintel/joins";
+import { readClitches, withSketchClitches } from "@/core/survey/sketchintel/clitch-reads";
+import { withConstructed } from "@/core/survey/construct";
+import { CLITCHES_MAX, clitchName } from "@/core/survey/clitch";
 import { HABIT_STYLES, HABIT_TAKES, STYLE_WORDS, habitEntry, habitSaid } from "@/core/survey/sketchintel/classify";
 import { withHabitPosts, withoutHabitPosts } from "@/core/survey/sketchintel/apply";
 import { FIRST_VERSION, finishable, generateStages, type JobStage } from "@/core/survey/autosurvey/job";
@@ -641,7 +644,8 @@ export async function setKeptAsSurveyedAction(input: { projectId: string; baseVe
   doc.kept = input.keep ? [...new Set([...doc.kept, input.key])] : doc.kept.filter((k) => k !== input.key);
   const left = input.key.startsWith("left:");
   const notJoined = input.key.startsWith("join:");
-  const note = `${input.keep ? (left ? "Left out" : notJoined ? "Not joined" : "Kept as surveyed") : "To check again"}: ${finding.message}`.slice(0, 200);
+  const leftOff = input.key.startsWith("clitch:");
+  const note = `${input.keep ? (left ? "Left out" : notJoined ? "Not joined" : leftOff ? "Left off" : "Kept as surveyed") : "To check again"}: ${finding.message}`.slice(0, 200);
   const next = tidy(pruneProvenance(doc), data);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
   const r = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId: input.projectId, baseVersion: input.baseVersion, document: next, note });
@@ -712,6 +716,51 @@ export async function joinSketchPointsAction(input: z.input<typeof joinInput>): 
   revalidatePath(`/app/survey/${i.projectId}`);
   const redrawn = r.removed.length + r.added.length > 0 ? ` ${r.added.length} ${r.added.length === 1 ? "item" : "items"} drawn, ${r.removed.length} taken off, each waiting for you.` : "";
   return { status: "done", message: `${said}.${redrawn} Saved as version ${saved.value}.`, version: saved.value };
+}
+
+const sketchClitchInput = z.object({
+  projectId: z.string().uuid(),
+  baseVersion: z.number().int().min(1),
+  from: z.string().uuid(),
+  to: z.string().uuid(),
+  kind: z.enum(["half", "full"]),
+  side: z.enum(["left", "right"]).optional(),
+});
+
+/**
+ * "Add it" on a clitch the sketch draws (stage 333, ADR 0336): the clitch exactly as the reads saw it, on the surveyor's press. Only an
+ * offer the plan's card makes now can be added, worked out again here from what was read, never taken from the browser: a half's side
+ * and a full's kind are the reads' and the surveyor's choice between them, never Farbaek's. Saved as a new version.
+ */
+export async function addSketchClitchAction(input: z.input<typeof sketchClitchInput>): Promise<SurveyFormState> {
+  const parsed = sketchClitchInput.safeParse(input);
+  if (!parsed.success || (parsed.data.kind === "half") !== (parsed.data.side !== undefined)) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const i = parsed.data;
+  const g = await writer();
+  if (!g.ok) return { status: "error", message: g.message };
+  const data = await loadSurveyProject(g.w.user, g.w.actor.orgId, i.projectId);
+  if (!data) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
+  if (data.drawing.version !== i.baseVersion) return { status: "error", message: SURVEY_MESSAGES.VERSION_CONFLICT };
+  if (!data.drawing.readable) return { status: "error", message: "This version couldn't be read, so nothing can be changed on it. Reload, or ask support." };
+  const doc = structuredClone(data.drawing.document);
+  // With the corners worked out from surveyed points, as the plan's card was made (review of stage 333).
+  const all = withConstructed(data.points, doc);
+  const offer = readClitches(doc, all)
+    .flatMap((r) => r.offers)
+    .find((o) => o.from === i.from && o.to === i.to && o.kind === i.kind && o.side === i.side);
+  if (!offer) return { status: "error", message: "That clitch isn't offered on this plan any more. Reload to see the plan as it is now." };
+  if ((doc.clitches ?? []).length >= CLITCHES_MAX) return { status: "error", message: `The plan holds ${CLITCHES_MAX} clitches, its most.` };
+  const id = `cl-${crypto.randomUUID().slice(0, 8)}`;
+  const made = offer.kind === "half" ? { id, kind: "half" as const, from: offer.from, to: offer.to, at: offer.at, side: offer.side! } : { id, kind: "full" as const, from: offer.from, to: offer.to, at: offer.at };
+  doc.clitches = [...(doc.clitches ?? []), made];
+  const next = tidy(pruneProvenance(doc), data);
+  if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const num = (id: string) => all.find((p) => p.id === id)?.pointId;
+  const said = `Added the ${clitchName(made, num).replace(/^(Half|Full) on/, (_, k: string) => `${k.toLowerCase()} clitch on`)} the sketch draws, ${offer.words}`;
+  const saved = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId: i.projectId, baseVersion: i.baseVersion, document: next, note: said.slice(0, 200) });
+  if (!saved.ok) return { status: "error", message: saved.message };
+  revalidatePath(`/app/survey/${i.projectId}`);
+  return { status: "done", message: `${said}. Saved as version ${saved.value}.`, version: saved.value };
 }
 
 /**
@@ -975,7 +1024,8 @@ export async function correctSketchNumberAction(input: z.input<typeof correction
   const corrected: SurveyDocument = { ...doc, sketch: { ...sketch, corrections } };
   const after = interpretDocument(corrected, data.points);
   const redrawn = redrawFromCorrection(corrected, before, after);
-  const next = tidy(pruneProvenance(redrawn.document), data);
+  // The sketch's clitches read again with the corrected number (stage 333): a clear one drawn as sketched, waiting for the surveyor.
+  const next = tidy(pruneProvenance(withSketchClitches(redrawn.document, data.points).document), data);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
   const changed = redrawn.removed.length + redrawn.added.length;
   const said = back ? `the number read as ${asRead} is ${asRead} again` : `the number read as ${asRead} is ${i.to}`;

@@ -10,6 +10,7 @@
  * fit is reported as a finding instead.
  */
 import { BEARING_CONVENTION, formatDms, toDms } from "../angles";
+import { drawClitches, reserveClitches } from "./clitches";
 import { drawDimensions } from "./dimensions";
 import { codeOf, codesAreCommonList, entryFor, lookupCode } from "../codes";
 import type { CrsRecord } from "../crs";
@@ -457,10 +458,14 @@ function composePanel(input: ComposeInput): ComposedSheet {
     reserve(ctx);
     const first = input.lots.lots.find((r) => r.parcel && r.parcel.vertices.length >= 3)?.parcel ?? null;
     drawRoads(ctx, doc.roads);
+    // The clitches' room first (stage 332), so the lines' codes are written beside them, never over them.
+    reserveClitches(ctx);
     drawFeatures(ctx, first ? atPage(ctx, first.labelAt) : null);
     drawLots(ctx, input.lots, { legLabels: doc.settings.faceDimensions, highlight: doc.sheet.extractOf || null, secondDecimals: doc.settings.secondDecimals, distanceDecimals: doc.settings.distanceDecimals, scheduled: input.scheduledLegs?.keys });
     drawCorners(ctx, input.lots, { numbers: true, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);
+    // The surveyor's clitches (stage 332, ADR 0335), across their lines and wells, before the numbers and words, which keep clear of them.
+    drawClitches(ctx);
     drawSketchNumbers(ctx, input.lots, { corners: false });
     if (doc.settings.noLotLetters !== true) drawLotLabels(ctx, input.lots, { extentUnder: input.lots.lots.length === 1 ? (a) => formatArp(toArp(a, doc.settings.perchDecimals)) : null, highlight: doc.sheet.extractOf || null });
     drawAdjoining(ctx, doc.adjoining, input.lots);

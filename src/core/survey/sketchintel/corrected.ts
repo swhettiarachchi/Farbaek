@@ -39,6 +39,7 @@ export function correctedDrawing(drawing: SketchDrawing, corrections: readonly S
     lines: drawing.lines.map((l) => ({ ...l, points: l.points.map((p) => fix(l.file, p)) })),
     symbols: drawing.symbols.map((s) => ({ ...s, at: s.at ? fix(s.file, s.at) : s.at })),
     areas: drawing.areas.map((a) => ({ ...a, around: a.around.map((p) => fix(a.file, p)) })),
+    ...(drawing.clitches ? { clitches: drawing.clitches.map((c) => ({ ...c, from: fix(c.file, c.from), to: fix(c.file, c.to) })) } : {}),
   };
 }
 

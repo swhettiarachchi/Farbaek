@@ -13,6 +13,7 @@
  * nothing smaller fits.
  */
 import { BEARING_CONVENTION } from "../angles";
+import { drawClitches, reserveClitches } from "./clitches";
 import { drawDimensions } from "./dimensions";
 import { codesAreCommonList } from "../codes";
 import { lotName, PAPER_SIZES, type PaperSize } from "../document";
@@ -339,9 +340,13 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     drawRoads(ctx, doc.roads);
     drawLots(ctx, input.lots, { legLabels: doc.settings.faceDimensions, highlight: extract?.id ?? null, secondDecimals: doc.settings.secondDecimals, distanceDecimals: doc.settings.distanceDecimals, scheduled: input.scheduledLegs?.keys });
     const first = input.lots.lots.find((r) => r.parcel && r.parcel.vertices.length >= 3)?.parcel;
+    // The clitches' room first (stage 332), so the lines' codes are written beside them, never over them.
+    reserveClitches(ctx);
     drawFeatures(ctx, first ? atPage(ctx, first.labelAt) : null);
     drawCorners(ctx, input.lots, { numbers: doc.settings.faceDimensions, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);
+    // The surveyor's clitches (stage 332, ADR 0335), across their lines and wells, before the numbers and words, which keep clear of them.
+    drawClitches(ctx);
     // The numbers the sketch writes, once its sides are read (stage 323, ADR 0326): a corner's too, apart from its mark, when bearings and
     // distances aren't on the face, so a mark keeps the place it had. The Point numbers layer hides them.
     drawSketchNumbers(ctx, input.lots, { corners: !doc.settings.faceDimensions });

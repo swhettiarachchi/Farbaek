@@ -5,6 +5,7 @@
  * drawing compare, but as a list a surveyor can read before approving.
  * Points are named by their numbers; nothing is computed here.
  */
+import { clitchName, onWell, type Clitch } from "./clitch";
 import { lotName, type DrawingSettings, type SheetFields, type SurveyDocument } from "./document";
 import type { SurveyPoint } from "./parcel";
 import { minimumText } from "./rules";
@@ -67,7 +68,7 @@ const SETTING_LABELS: Record<keyof DrawingSettings, string> = {
   crowdedLegsToSchedule: "Crowded legs left to the schedule",
   noCornerCircles: "Corners drawn without circles",
   noLotLetters: "Lot letters left off the drawing",
-  wallTicks: "Walls lettered small with a tick",
+  wallTicks: "Walls lettered small",
   thinBoundary: "Lot boundaries drawn thin",
   lineMm: "Line thickness",
   boundaryMm: "Lot boundary thickness",
@@ -201,6 +202,20 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   if (dimsGone > 0) add("Lines and outlines", dimsGone === 1 ? "A dimension line was taken out." : `${dimsGone} dimension lines were taken out.`);
   if (dimsMoved > 0) add("Lines and outlines", dimsMoved === 1 ? "A dimension line is drawn differently now." : `${dimsMoved} dimension lines are drawn differently now.`);
   if (rerun > 0) add("Lines and outlines", `${rerun} ${rerun === 1 ? "line is" : "lines are"} drawn on past ${rerun === 1 ? "its" : "their"} ends differently.`);
+  // Clitches (stage 332, ADR 0335): each one by name, since each says whose a boundary is; a change of owner apart from a change of look.
+  const clitchesOf = (d: SurveyDocument) => new Map((d.clitches ?? []).map((c) => [c.id, c]));
+  const [clBefore, clAfter] = [clitchesOf(before), clitchesOf(after)];
+  const named = (c: Clitch) => clitchName(c, (id) => numbers.get(id) ?? (corners.has(id) ? "corner" : undefined)).replace(/^(Half|Full) on/, (_, k: string) => `${k.toLowerCase()} clitch on`);
+  const owner = (c: Clitch) => (onWell(c) ? `well|${c.point}` : `${c.from}|${c.to}|${c.kind}|${c.kind === "half" ? c.side : ""}`);
+  const look = (c: Clitch) => JSON.stringify([onWell(c) ? c.bearing : c.at, c.mirror ?? false, c.size ?? 1]);
+  for (const [id, c] of clAfter) if (!clBefore.has(id)) add("Lines and outlines", `A ${named(c)} was added.`);
+  for (const [id, c] of clBefore) if (!clAfter.has(id)) add("Lines and outlines", `A ${named(c)} was taken out.`);
+  for (const [id, c] of clAfter) {
+    const was = clBefore.get(id);
+    if (!was) continue;
+    if (owner(was) !== owner(c)) add("Lines and outlines", `A ${named(was)} now says a different owner: it's a ${named(c)}${c.kind === "half" ? `, on its ${c.side} looking from ${numbers.get(c.from) ?? "?"} to ${numbers.get(c.to) ?? "?"}` : ""}.`);
+    else if (look(was) !== look(c)) add("Lines and outlines", `A ${named(c)} is drawn differently now.`);
+  }
 
   // Words on the plan and symbols given to points (stage 255).
   const placeOf = (x: NonNullable<SurveyDocument["texts"]>[number]) => (x.along ? `along ${ring([x.at])} to ${ring([x.along])}` : `beside ${ring([x.at])}`);

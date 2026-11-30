@@ -12,7 +12,7 @@ import { computeLots } from "../lots";
 import type { SurveyPoint } from "../parcel";
 import { acceptDrawing } from "../sketchintel/drawing";
 import { approvalHash, buildPlan } from "../view";
-import { adjoiningLines, RUN_ON_MM, textQuad, wallTick } from "./draw";
+import { adjoiningLines, RUN_ON_MM, textQuad } from "./draw";
 import { Placer } from "./labels";
 
 const at = (pointId: string, e: number, n: number): SurveyPoint => ({ id: `00000000-0000-4000-8000-${pointId.padStart(12, "0")}`, pointId, e, n, z: null, code: null });
@@ -186,14 +186,10 @@ describe("a wall's code", () => {
     expect(textQuad(t0).every(([x]) => x > side.points[0]![0])).toBe(true);
   });
 
-  it("puts the tick on the boundary's line where the wall is drawn as it, and moves it with a dragged code", () => {
+  it("no longer draws an S beside a wall's code by itself: the S is a clitch, which only the surveyor says (stage 332)", () => {
     const d = doc([feature("east", ["5", "6"])], { wallTicks: true });
-    const tick = paths(d, "feature:east").find((p) => p.points.length === 9)!;
-    const side = plan(doc([])).sheet.pages[0]!.items.find((i) => i.kind === "path" && i.entity === "lot:lotX" && i.points.length === 2 && Math.abs(i.points[0]![0] - i.points[1]![0]) < 1e-6 && i.points[0]![0] > 0) as Extract<ReturnType<typeof items>[number], { kind: "path" }>;
-    expect(tick.points[4]![0]).toBeCloseTo(side.points[0]![0], 6);
-    const draggedDoc = doc([feature("east", ["5", "6"])], { wallTicks: true }, { labelOffsets: { "feature:east": { dx: 0, dy: -3, slot: 0 } } });
-    const moved = paths(draggedDoc, "feature:east").find((p) => p.points.length === 9)!;
-    expect(Math.abs(moved.points[4]![1] - tick.points[4]![1] - -3)).toBeLessThan(0.5);
+    expect(paths(d, "feature:east").some((p) => p.points.length === 9)).toBe(false);
+    expect(texts(d, "feature:east")).toHaveLength(1);
   });
 
   it("carries on from the boundary when the line's end leg is drawn as it", () => {
@@ -211,23 +207,7 @@ describe("a wall's code", () => {
     expect(paths(broken, "feature:east")).toHaveLength(1);
   });
 
-  it("carries a small tick across the wall, clear of the leg's ends, when the sheet asks for it", () => {
-    const d = doc([feature("east", ["2", "3"])], { wallTicks: true });
-    const tick = paths(d, "feature:east").find((p) => p.points.length === 9);
-    expect(tick).toBeDefined();
-    const ends = plan(d).sheet.pages[0]!.items.find((i) => i.kind === "path" && i.entity === "lot:lotX" && i.points.length === 2 && Math.abs(i.points[0]![0] - i.points[1]![0]) < 1e-6 && i.points[0]![0] > 0) as Extract<ReturnType<typeof items>[number], { kind: "path" }>;
-    const ys = [ends.points[0]![1], ends.points[1]![1]];
-    const mid = tick!.points[4]!;
-    expect(Math.min(...ys.map((y) => Math.abs(mid[1] - y)))).toBeGreaterThan(1.2);
-  });
 
-  it("draws the tick as an S about a fifth taller than the code's capitals", () => {
-    const pts = wallTick(0, 0, 1, 0, 2);
-    expect(pts).toHaveLength(9);
-    const ys = pts.map(([, y]) => y);
-    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(2, 6);
-    expect(pts[4]).toEqual([0, 0]);
-  });
 });
 
 describe("the label solver's preference", () => {

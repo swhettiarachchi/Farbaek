@@ -10,6 +10,8 @@ import { accountFinding } from "./sketchintel/account";
 import { fitArc } from "./arcs";
 import { sketchCheckFindings } from "./sketchintel/verify";
 import { cornerFits, neighbours } from "./construct";
+import { clitchFindings } from "./clitch-checks";
+import { sketchClitchFindings, type ClitchOffer } from "./sketchintel/clitch-reads";
 import { sketchFindings } from "./autosurvey/sketch";
 import { interpretDocument, sketchQuestionFindings } from "./sketchintel/findings";
 import { codesAreCommonList, codesAreDsrList, lookupCode } from "./codes";
@@ -49,6 +51,8 @@ export interface Finding {
   join?: { file: string; pairs: { from: string; to: string }[] };
   /** A sketch question whose card offers the surveyor's habit (stage 330): a plain box at a point is one post on their sketches. */
   habit?: { style: HabitStyle };
+  /** A clitch the sketch draws (stage 333): exactly what the reads saw, each offer one press; nothing chosen for the surveyor. */
+  clitch?: { offers: ClitchOffer[] };
 }
 
 export interface QcInput {
@@ -458,6 +462,10 @@ export function checkSurvey(input: QcInput): Finding[] {
   for (const d of doc.dimensions ?? [])
     if (!known.has(d.from) || !known.has(d.to))
       add({ code: "DIMENSION_MISSING_POINTS", severity: "error", message: "A dimension line uses points that no longer exist.", target: { kind: "project" }, action: "Remove it, or add it again between surveyed points.", blocks: ["export", "approval"] });
+  // Clitches (stage 332, ADR 0335): one that can't be drawn, a half on a building, two that disagree; said, never settled.
+  for (const f of clitchFindings(doc, points)) add(f);
+  // The clitches the sketch draws (stage 333, ADR 0336): offered for a press, never drawn by themselves.
+  for (const f of sketchClitchFindings(doc, points)) add(f);
   for (const r of doc.roads) {
     if ([...r.edgeA, ...r.edgeB].some((id) => !known.has(id))) {
       add({ code: "ROAD_MISSING_POINTS", severity: "error", message: `The road ${r.name || "without a name"} uses points that no longer exist.`, target: { kind: "road", id: r.id }, action: "Choose its edge points again.", blocks: ["export", "approval"] });

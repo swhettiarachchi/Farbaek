@@ -11,7 +11,7 @@ import { buttonClasses } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { StatusBadge, type Status } from "@/components/ui/status-badge";
 import { ConfirmItem, ConfirmTogether, ForgetHabit, HabitChoice, LotLabel } from "./confirm-item";
-import { JoinPoints, KeepAsSurveyed, PutBackLine } from "./keep-as-surveyed";
+import { AddReadClitch, JoinPoints, KeepAsSurveyed, PutBackLine } from "./keep-as-surveyed";
 import { SketchFix, SketchFixResult } from "./sketch-fix";
 
 const STEP_NAMES: Record<ExceptionStep, string> = { import: "Import", points: "Points", draft: "Draft", boundary: "Lots", plan: "Plan", settings: "Settings" };
@@ -116,7 +116,8 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
         {/* Keyed by the version, so a newer version clears a card's old answer (stage 303). */}
         {e.confirm ? <ConfirmItem key={`${e.confirm}@${baseVersion}`} projectId={projectId} baseVersion={baseVersion} keyId={e.confirm} confirmed={false} readOnly={readOnly} /> : null}
         {e.habit ? <HabitChoice projectId={projectId} baseVersion={baseVersion} style={e.habit.style} choices={e.habit.choices} readOnly={readOnly} /> : null}
-        {e.keep ? <KeepAsSurveyed key={`${e.keep.key}@${baseVersion}`} projectId={projectId} baseVersion={baseVersion} keyId={e.keep.key} kept={e.keep.kept} readOnly={readOnly} {...(e.leftOut ? { label: "Leave it out" } : e.join ? { label: "It isn't drawn" } : e.code === "SKETCH_OTHER_JOB" ? { label: "It's this job's sketch" } : {})} /> : null}
+        {e.keep ? <KeepAsSurveyed key={`${e.keep.key}@${baseVersion}`} projectId={projectId} baseVersion={baseVersion} keyId={e.keep.key} kept={e.keep.kept} readOnly={readOnly} {...(e.leftOut ? { label: "Leave it out" } : e.join ? { label: "It isn't drawn" } : e.code === "SKETCH_OTHER_JOB" ? { label: "It's this job's sketch" } : e.code === "SKETCH_CLITCH" ? { label: "Leave it off" } : {})} /> : null}
+        {e.clitch ? <AddReadClitch projectId={projectId} baseVersion={baseVersion} offers={e.clitch.offers} readOnly={readOnly} /> : null}
         {e.join ? <JoinPoints projectId={projectId} baseVersion={baseVersion} pairs={e.join.pairs} join={!e.join.made} readOnly={readOnly} /> : null}
         {e.leftOut ? <PutBackLine projectId={projectId} baseVersion={baseVersion} line={e.leftOut.line} readOnly={readOnly} /> : null}
         {e.step && e.step !== "plan" ? (

@@ -16,6 +16,7 @@ import { CONSTRUCTED_MAX, constructedPointSchema, recipeInputs } from "./constru
 import { ARCS_PER_LINE } from "./arcs";
 import { sketchRecordSchema } from "./autosurvey/sketch";
 import { codeEntrySchema, commonCodes, type CodeEntry } from "./codes";
+import { CLITCHES_MAX, clitchSchema, onWell, type Clitch } from "./clitch";
 import { GRAMMARS } from "./grammar";
 
 export const LAYER_IDS = [
@@ -335,6 +336,17 @@ export const surveyDocumentSchema = z.object({
    */
   dimensions: z.array(z.object({ id: entityId, from: pointRef, to: pointRef, offset: z.number().min(-40).max(40) })).max(100).optional(),
   /**
+   * Clitches, the ownership marks drawn across a boundary (stage 332, ADR 0335, clitch.ts): a half on the side whose land the boundary
+   * is, a full across it for both lands together, and a full on a building's side or a well. Only the surveyor sets one, and only the
+   * surveyor changes its kind or side. Absent until the first, so earlier approvals stand.
+   */
+  clitches: z
+    .array(clitchSchema)
+    .max(CLITCHES_MAX)
+    .refine((list) => new Set(list.map((c) => c.id)).size === list.length, "Each clitch has its own id.")
+    .refine((list) => list.every((c) => onWell(c) || c.from !== c.to), "A clitch stands on a line between two different points.")
+    .optional(),
+  /**
    * Corners a sketch draws square that nobody surveyed (stage 262, ADR 0270), as recipes from surveyed points (construct.ts), never
    * coordinates. Only lines and outlines use them; a lot's corner is always surveyed. Absent until the first, so earlier approvals stand.
    */
@@ -428,7 +440,8 @@ export function usedPointIds(doc: SurveyDocument): Set<string> {
   // The first recipe for an id, as the plan's build takes it (a document never holds two: the schema refuses them).
   const made = new Map<string, NonNullable<SurveyDocument["constructed"]>[number]>();
   for (const c of doc.constructed ?? []) if (!made.has(c.id)) made.set(c.id, c);
-  const lines = doc.features.flatMap((f) => f.points).flatMap((id) => {
+  // A clitch on a building's side may stand on a constructed corner too, which counts as the points it's worked out from.
+  const lines = [...doc.features.flatMap((f) => f.points), ...(doc.clitches ?? []).flatMap(clitchPoints)].flatMap((id) => {
     const c = made.get(id);
     return c ? recipeInputs(c) : [id];
   });
@@ -437,13 +450,17 @@ export function usedPointIds(doc: SurveyDocument): Set<string> {
 
 /** Every point the drawing draws, constructed corners too, but not the points a corner is only squared to: for its extent. */
 export function drawnPointIds(doc: SurveyDocument): Set<string> {
-  return new Set([...doc.lots.flatMap((l) => l.points), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...doc.adjoining.flatMap((a) => [a.from, a.to]), ...doc.features.flatMap((f) => f.points), ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to])]);
+  return new Set([...doc.lots.flatMap((l) => l.points), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...doc.adjoining.flatMap((a) => [a.from, a.to]), ...doc.features.flatMap((f) => f.points), ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...(doc.clitches ?? []).flatMap(clitchPoints)]);
 }
+
+/** The surveyed points a clitch stands on: its line's two, or its well's. */
+export const clitchPoints = (c: Clitch): string[] => (onWell(c) ? [c.point] : [c.from, c.to]);
 
 /** The document without constructed corners no line uses any more, and without the field once none is left (so approvals stand). */
 export function pruneConstructed(doc: SurveyDocument): SurveyDocument {
   if (doc.constructed === undefined) return doc;
-  const used = new Set(doc.features.flatMap((f) => f.points));
+  // A clitch on a building's side may stand on one: kept while it does, so the clitch is said to have lost its line, not refused on save.
+  const used = new Set([...doc.features.flatMap((f) => f.points), ...(doc.clitches ?? []).flatMap(clitchPoints)]);
   const kept = doc.constructed.filter((c) => used.has(c.id));
   if (kept.length === doc.constructed.length && kept.length > 0) return doc;
   const { constructed: _, ...rest } = doc;
@@ -462,6 +479,7 @@ export function provenanceLive(doc: SurveyDocument, key: string): boolean {
   if (key.startsWith("adjoining:")) return has("adjoining:", doc.adjoining);
   if (key.startsWith("feature:")) return has("feature:", doc.features);
   if (key.startsWith("symbol:")) return has("symbol:", doc.symbols ?? []);
+  if (key.startsWith("clitch:")) return has("clitch:", doc.clitches ?? []);
   return true;
 }
 

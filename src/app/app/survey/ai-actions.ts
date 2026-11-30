@@ -19,6 +19,7 @@ import { sketchFileNames, sketchTooSmall } from "@/core/survey/autosurvey/sketch
 import { pruneProvenance, surveyDocumentSchema, type SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { applySketch, withoutWaitingSketchItems } from "@/core/survey/sketchintel/apply";
+import { withSketchClitches } from "@/core/survey/sketchintel/clitch-reads";
 import { withAutoCorrections } from "@/core/survey/sketchintel/correct";
 import { interpretDocument, looksLikeAnotherJob, sketchQuestionFindings, strangeNumbers } from "@/core/survey/sketchintel/findings";
 import { createAnthropicSketchReader, type SketchImage } from "@/server/ai/sketch-reader";
@@ -285,7 +286,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     const corrections = again(earlierRecord?.corrections) as NonNullable<typeof record.corrections>;
     const joins = again(earlierRecord?.joins) as NonNullable<typeof record.joins>;
     const carried = { ...record, ...(corrections.length > 0 ? { corrections } : {}), ...(joins.length > 0 ? { joins } : {}) };
-    const read = pruneProvenance({ ...withoutWaitingSketchItems(document), sketch: carried, kept: document.kept.filter((k) => !k.startsWith("sketch:") && !k.startsWith("check:") && !k.startsWith("left:") && !(k.startsWith("join:") && !earlierRecord)) });
+    const read = pruneProvenance({ ...withoutWaitingSketchItems(document), sketch: carried, kept: document.kept.filter((k) => !k.startsWith("sketch:") && !k.startsWith("check:") && !k.startsWith("left:") && !(k.startsWith("join:") && !earlierRecord) && !(k.startsWith("clitch:") && !earlierRecord)) });
     // The plain misreads the engine would offer to correct in one press are corrected now, as Farbaek's, before anything is drawn, when
     // that helps (ADR 0260): what they draw waits for the surveyor as everything from a sketch does, and each is put back in one press.
     const auto = withAutoCorrections(read, points, new Date());
@@ -293,8 +294,11 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     const base: SurveyDocument = auto.document;
     const interpretation = interpretDocument(base, points);
     if (!interpretation) return withSketchSurveyDate(base);
-    const applied = applySketch(base, interpretation);
-    drawn = applied.added.length;
+    const sketched = applySketch(base, interpretation);
+    // The clitches the sketch draws plainly, drawn as it draws them, each waiting for the surveyor (stage 333): the rest are asked.
+    const withClitches = withSketchClitches(sketched.document, points);
+    const applied = { ...sketched, document: withClitches.document };
+    drawn = sketched.added.length + withClitches.added.length;
     // Only the questions the plan's checks show: those already answered, or beyond the checks' limit, aren't counted.
     asked = sketchQuestionFindings(interpretDocument(applied.document, points), applied.document).length;
     // The date written on the sketch, when the plan has none (stage 304).
