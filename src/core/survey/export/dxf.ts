@@ -20,7 +20,8 @@ import { legIndex, type LayerId, type SurveyDocument } from "../document";
 import type { PlanLots } from "../lots";
 import type { SurveyPoint } from "../parcel";
 import { roadCentreline } from "../roads";
-import { RUN_ON_MM } from "../sheet/draw";
+import { RUN_ON_MM, pointsOnLines } from "../sheet/draw";
+import { sketchNumbers } from "../sketchintel/number-sides";
 import { fmt, formatArp, roundTo, toArp } from "../units";
 import { SURVEY_ENGINE_VERSION } from "../version";
 
@@ -81,6 +82,21 @@ export function writeDxf(input: DxfInput): string {
   const { document: doc } = input;
   const byId = new Map(input.points.map((p) => [p.id, p]));
   const h = (paperMm: number) => (paperMm * input.scale) / 1000;
+  // A point's number on the side of it the sketch writes it (stage 323, ADR 0326), with its mark's code under it as one block, the block's
+  // middle 4 mm away at the plan's scale; else up and right of it, the code below, as before. Returns whether it wrote the code too.
+  const written = sketchNumbers(input.document.sketch, input.points);
+  const numberAt = (p: SurveyPoint, code: string | null): boolean => {
+    const s = written.sides.get(p.id);
+    if (!s) {
+      text("POINT_NUMBERS", p.e + h(2), p.n + h(2), p.pointId, h(2.2), 0, false);
+      return false;
+    }
+    const [ce, cn] = [p.e + s.e * h(4), p.n + s.n * h(4)];
+    // Two lines, each centred: the number above (baseline 0.4 mm over the middle), the code under it (its top 0.4 mm under the middle).
+    text("POINT_NUMBERS", ce, code ? cn + h(0.4) : cn - h(2.2) * 0.35, p.pointId, h(2.2));
+    if (code) text("BOUNDARY_MARKS", ce, cn - h(0.4) - h(1.9) * 0.7, code, h(1.9));
+    return Boolean(code);
+  };
   const entities: ((w: Writer) => void)[] = [];
   const all: { e: number; n: number }[] = [];
 
@@ -175,8 +191,8 @@ export function writeDxf(input: DxfInput): string {
         w.pair(20, num(p.n));
         w.pair(30, num(p.z ?? 0));
       });
-      text("POINT_NUMBERS", p.e + h(2), p.n + h(2), p.pointId, h(2.2), 0, false);
-      if (p.code && p.code.trim()) text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), p.code.trim(), h(1.9), 0, false);
+      const coded = numberAt(p, p.code && p.code.trim() ? p.code.trim() : null);
+      if (!coded && p.code && p.code.trim()) text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), p.code.trim(), h(1.9), 0, false);
     }
     parcel.legs.forEach((leg0, i) => {
       // A curve (ADR 0276) is labelled once, along its chord: the chord's bearing and distance, its radius and its length along the arc.
@@ -206,6 +222,21 @@ export function writeDxf(input: DxfInput): string {
       text("LOT_TEXT", parcel.labelAt.e, parcel.labelAt.n + h(2), `Lot ${label}`, h(3.2));
       if (sup) text("LOT_TEXT", parcel.labelAt.e + h(3.2) * 0.62 * (`Lot ${label}`.length / 2 + 0.6), parcel.labelAt.n + h(2) + h(3.2) * 0.42, sup, h(2), 0, false);
       text("LOT_TEXT", parcel.labelAt.e, parcel.labelAt.n - h(2), formatArp(toArp(parcel.areaM2, doc.settings.perchDecimals)), h(2.4));
+    }
+  }
+
+  // The numbers the sketch writes at points that aren't lot corners, as the sheet draws them (drawSketchNumbers, stage 323): only for a
+  // sketch whose sides were read, at the points the plan draws.
+  if (written.sides.size > 0) {
+    const drawn = pointsOnLines(doc, false);
+    for (const id of [...written.written].sort()) {
+      const p = byId.get(id);
+      if (!p || cornerSeen.has(id)) continue;
+      const given = (doc.symbols ?? []).find((x) => x.point === p.id)?.code;
+      const entry = lookupCode(doc.codes, given ?? codeOf(p.code));
+      if (!drawn.has(id) && !(entry && (entry.kind === "mark" || entry.kind === "symbol"))) continue;
+      numberAt(p, null);
+      all.push(p);
     }
   }
 

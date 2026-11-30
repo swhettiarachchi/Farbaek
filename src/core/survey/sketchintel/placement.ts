@@ -267,6 +267,23 @@ export function photoPlaces(placed: readonly PlacedNumber[], points: readonly Su
   };
 }
 
+/**
+ * One photo's fit both ways (stage 323, ADR 0326): where the fit puts a surveyed point on the photo, and which way on the ground a way
+ * across the photo is. A number written below and right of its mark on the photo is written that way from its point on the ground, as
+ * the sketch was drawn: turned, slanted or squashed as the fit finds it. Null when too few numbers agree. Only ever a direction beside a
+ * point, never a position: nothing is measured from a photo.
+ */
+export function photoFrame(placed: readonly PlacedNumber[], points: readonly SurveyPoint[], file: string, limits = PLACEMENT): { place: (p: SurveyPoint) => { x: number; y: number }; ground: (dx: number, dy: number) => { e: number; n: number } } | null {
+  const got = fitOf(placed, points, file, limits);
+  if (!got) return null;
+  const { f, a } = got.fit;
+  const [p, q, r, s] = [a.ax[0], a.ax[1], a.ay[0], a.ay[1]];
+  // A fit is never flat (drawnShape), so it turns back. The fit's frame is the ground's, shifted and scaled the same both ways, so a way
+  // in it is the same way on the ground.
+  const det = p * s - q * r;
+  return { place: (pt) => placeOf(f, a, pt), ground: (dx, dy) => ({ e: (s * dx - q * dy) / det, n: (-r * dx + p * dy) / det }) };
+}
+
 /** The numbers on each photo written where a different surveyed point would be, by the fit of all the others. */
 export function misplacedNumbers(placed: readonly PlacedNumber[], points: readonly SurveyPoint[], limits = PLACEMENT): Misplaced[] {
   const out: Misplaced[] = [];

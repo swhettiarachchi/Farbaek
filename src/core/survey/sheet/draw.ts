@@ -19,7 +19,9 @@ import type { SurveyPoint } from "../parcel";
 import { roadCentreline, roadWidth } from "../roads";
 import { STANDARD_SCALES, legIndex } from "../document";
 import { fmt, roundTo } from "../units";
+import type { NumberSide } from "../sketchintel/number-sides";
 import { Placer, quadsOverlap, type Quad } from "./labels";
+import { numberPlaces, type NumberPlaces } from "./number-place";
 import { advanceWidth, textWidth, toPage, wrap, type SceneColor, type SceneItem, type SceneLayer, type SceneText, type Viewport } from "./scene";
 
 export { Placer, quadsOverlap };
@@ -55,6 +57,12 @@ export interface DrawCtx {
   outside: string[];
   /** Lines drawn as the lot boundary they run along (stage 261), for the checks: what, and how far its points lie from the boundary. */
   joined?: { what: string; offM: number }[];
+  /** Which way from each point the sketch writes its number (stage 323, ADR 0326), by the point's id: the plan writes it that side. */
+  sides?: ReadonlyMap<string, NumberSide>;
+  /** The points the sketch writes a number at (stage 323): the plan numbers each it draws, lot corner or not, once the sketch's sides are read. */
+  written?: ReadonlySet<string>;
+  /** Each number written with the sketch's side to go by, and whether it's on that side, for the checks. Dragged ones aren't counted. */
+  sideNotes?: { pointId: string; on: boolean }[];
 }
 
 export const visible = (doc: SurveyDocument, l: LayerId) => doc.layers[l]?.visible !== false;
@@ -765,8 +773,13 @@ export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boole
     const blockW = Math.max(...lines.map((l) => textWidth(l.value, l.size)));
     const r = 1.6 + Math.max(blockW, blockH) / 2;
     const base = Math.atan2(dy, dx);
-    // Eight places round the corner, away from its lots first.
-    const tries: [number, number][] = [0, 1, -1, 2, -2, 3, -3, 4].map((k) => base + (k * Math.PI) / 4).map((a) => [x + Math.cos(a) * r, y + Math.sin(a) * r]);
+    // Eight places round the corner, away from its lots first. They keep their numbers, which a dragged label's saved place counts in.
+    const own = [0, 1, -1, 2, -2, 3, -3, 4].map((k) => base + (k * Math.PI) / 4);
+    // Where the sketch writes the number (stage 323, ADR 0326): on that side of the corner's lines first, then the places above.
+    const side = lines.some((l) => l.layer === "POINT_NUMBERS") ? ctx.sides?.get(p.id) : undefined;
+    const plan = side ? numberPlaces(Math.atan2(-side.n, side.e), linesFrom(ctx, lots, p.id), own) : null;
+    const angles = plan ? plan.angles : own;
+    const tries: [number, number][] = angles.map((a) => [x + Math.cos(a) * r, y + Math.sin(a) * r]);
     // Each line of the block where it's written, as its own shape, since each (number, mark) can be moved by hand on its own.
     const placed = ([cx, cy]: [number, number]) => {
       let ty = cy - blockH / 2;
@@ -777,9 +790,123 @@ export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boole
     };
     const shapeOf = (t: { l: (typeof lines)[number]; x: number; y: number }) => textQuad({ kind: "text", x: t.x, y: t.y, text: t.l.value, size: t.l.size, rotate: 0, weight: t.l.weight, anchor: "middle", font: "sans", color: t.l.color, layer: t.l.layer });
     const m = moved(ctx, lines.map((l) => l.entity));
-    const k = ctx.placer.choose(`corner:${p.id}`, tries.map((c) => placed(c).map(shapeOf)), { pinned: m.pinned, slot: m.slot, ...(m.shift ? { shift: m.shift } : {}) });
+    const k = ctx.placer.choose(`corner:${p.id}`, tries.map((c) => placed(c).map(shapeOf)), { pinned: m.pinned, slot: m.slot, ...(m.shift ? { shift: m.shift } : {}), ...(plan ? sketchChoice(plan, m.slot) : {}) });
+    // A number the surveyor dragged is where they put it; one Farbaek couldn't write on the sketch's side is said, where this sheet shows it.
+    if (plan && !m.pinned && onSheet(ctx, x, y)) (ctx.sideNotes ??= []).push({ pointId: p.pointId, on: plan.inPart(angles[k]!) });
     for (const t of placed(tries[k]!)) text(ctx, t.l.layer, t.l.entity, t.x, t.y, t.l.value, t.l.size, { weight: t.l.weight, color: t.l.color, slot: k });
   }
+}
+
+/** Whether a place on the page is on this sheet's drawing, or near enough its edge to be written there. */
+const onSheet = (ctx: DrawCtx, x: number, y: number) => x >= ctx.v.x - 5 && x <= ctx.v.x + ctx.v.w + 5 && y >= ctx.v.y - 5 && y <= ctx.v.y + ctx.v.h + 5;
+
+/** The sketch's places for the placer: its order, and which places may be taken, with a dragged label's own place always among them. */
+function sketchChoice(plan: NumberPlaces, slot: number | null): { order: number[]; admissible: boolean[] } {
+  return { order: plan.order, admissible: plan.admissible.map((a, i) => a || i === slot) };
+}
+
+/**
+ * The numbers the sketch writes at points the corner labels don't number (stage 323, ADR 0326): a road's or wall's end, a post, a peg, and,
+ * with `corners`, a lot's corners whose label carries only its mark (the classic layout without bearings and distances on the face). Drawn
+ * only for a sketch whose sides were read, so a plan read before reads as it did; each on the sketch's side of its point's lines where the
+ * reads agree on one, else in the first clear place round it, up and right first.
+ */
+export function drawSketchNumbers(ctx: DrawCtx, lots: PlanLots, opts: { corners: boolean }): void {
+  const { doc } = ctx;
+  if (!visible(doc, "POINT_NUMBERS") || !ctx.sides || ctx.sides.size === 0 || !ctx.written) return;
+  // Each lot corner, with the middles of the lots it belongs to: with `corners`, every corner is numbered, the sketch's numbered or not, away
+  // from its lots first as a corner's label is.
+  const corners = new Map<string, [number, number][]>();
+  for (const r of lots.lots) {
+    if (!r.parcel) continue;
+    const c = atPage(ctx, r.parcel.labelAt);
+    for (const v of r.parcel.vertices) corners.set(v.id, [...(corners.get(v.id) ?? []), c]);
+  }
+  const drawn = pointsOnLines(doc, true);
+  for (const id of [...new Set([...ctx.written, ...(opts.corners ? corners.keys() : [])])].sort()) {
+    const p = ctx.byId.get(id);
+    // A point the plan draws: on a line, a road's edge or a symbol, or a mark drawn by its code (drawLoosePoints).
+    if (!p || (corners.has(id) ? !opts.corners : !(drawn.has(id) || (visible(doc, "BOUNDARY_MARKS") && drawnAsMark(doc, p))))) continue;
+    const [x, y] = atPage(ctx, p);
+    if (!onSheet(ctx, x, y)) continue;
+    const size = ctx.sizes.label;
+    const w = textWidth(p.pointId, size);
+    const r = 1.6 + Math.max(w, size * 1.15) / 2;
+    const centres = corners.get(id) ?? [];
+    const away = Math.atan2(
+      centres.reduce((s, c) => s + (y - c[1]), 0),
+      centres.reduce((s, c) => s + (x - c[0]), 0),
+    );
+    const start = centres.length > 0 && Number.isFinite(away) && (centres.some((c) => c[0] !== x) || centres.some((c) => c[1] !== y)) ? away : -Math.PI / 4;
+    const own = [0, 1, -1, 2, -2, 3, -3, 4].map((k) => start + (k * Math.PI) / 4);
+    const side = ctx.sides.get(id);
+    const plan = side ? numberPlaces(Math.atan2(-side.n, side.e), linesFrom(ctx, lots, id), own) : null;
+    const angles = plan ? plan.angles : own;
+    const entity = `pt:${id}`;
+    const tries = angles.map((a) => ({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r + size * 0.35 }));
+    const quad = (t: { x: number; y: number }) => textQuad({ kind: "text", x: t.x, y: t.y, text: p.pointId, size, rotate: 0, weight: "bold", anchor: "middle", font: "sans", color: "ink", layer: "POINT_NUMBERS", entity });
+    const m = moved(ctx, [entity]);
+    const k = ctx.placer.choose(`number:${id}`, tries.map((t) => [quad(t)]), { pinned: m.pinned, slot: m.slot, ...(m.shift ? { shift: m.shift } : {}), ...(plan ? sketchChoice(plan, m.slot) : {}) });
+    if (plan && !m.pinned) (ctx.sideNotes ??= []).push({ pointId: p.pointId, on: plan.inPart(angles[k]!) });
+    text(ctx, "POINT_NUMBERS", entity, tries[k]!.x, tries[k]!.y, p.pointId, size, { weight: "bold", slot: k });
+  }
+}
+
+/**
+ * The ways on the page the drawn lines leave a point: the lots' sides, the features' lines and the roads' edges through it (stage 323).
+ * A curve's chord stands for the curve here: only which side of its lines a number is on is asked.
+ */
+export function linesFrom(ctx: DrawCtx, lots: PlanLots, id: string): number[] {
+  const at = ctx.byId.get(id);
+  if (!at) return [];
+  const [x, y] = atPage(ctx, at);
+  const out: number[] = [];
+  const toward = (q: SurveyPoint | undefined) => {
+    if (!q || q.id === id) return;
+    const [qx, qy] = atPage(ctx, q);
+    if (Math.hypot(qx - x, qy - y) > 1e-6) out.push(Math.atan2(qy - y, qx - x));
+  };
+  const along = (ids: readonly string[], closed: boolean, get: (k: number) => SurveyPoint | undefined) => {
+    ids.forEach((pid, k) => {
+      if (pid !== id) return;
+      if (k > 0 || closed) toward(get((k - 1 + ids.length) % ids.length));
+      if (k + 1 < ids.length || closed) toward(get((k + 1) % ids.length));
+    });
+  };
+  // Only lines the sheet shows: a hidden one splits nothing a reader sees.
+  if (visible(ctx.doc, "BOUNDARY")) {
+    for (const r of lots.lots) {
+      const vs = r.parcel?.vertices ?? [];
+      along(
+        vs.map((v) => v.id),
+        vs.length > 2,
+        (k) => vs[k],
+      );
+    }
+  }
+  for (const f of ctx.doc.features) if (visible(ctx.doc, f.layer)) along(f.points, f.closed, (k) => ctx.byId.get(f.points[k]!));
+  if (visible(ctx.doc, "ROADS")) for (const road of ctx.doc.roads) for (const edge of [road.edgeA, road.edgeB]) along(edge, false, (k) => ctx.byId.get(edge[k]!));
+  return out;
+}
+
+/**
+ * The points the plan draws as part of a line (stage 323): a feature's, a road edge's, a symbol's; with `shown`, only on layers shown. Not a
+ * point that only anchors a text, a dimension or a neighbour's name, which isn't drawn as a point.
+ */
+export function pointsOnLines(doc: SurveyDocument, shown: boolean): Set<string> {
+  const on = (l: LayerId) => !shown || visible(doc, l);
+  return new Set([
+    ...doc.features.filter((f) => on(f.layer)).flatMap((f) => f.points),
+    ...(on("ROADS") ? doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]) : []),
+    ...(on("BOUNDARY_MARKS") ? (doc.symbols ?? []).map((s) => s.point) : []),
+  ]);
+}
+
+/** Whether a point is drawn as a mark or symbol by its code, or by the symbol the plan gives it: what `drawLoosePoints` draws. */
+function drawnAsMark(doc: SurveyDocument, p: SurveyPoint): boolean {
+  const given = (doc.symbols ?? []).find((x) => x.point === p.id)?.code;
+  const entry = lookupCode(doc.codes, given ?? codeOf(p.code));
+  return Boolean(entry && (entry.kind === "mark" || entry.kind === "symbol"));
 }
 
 /**
@@ -794,9 +921,9 @@ export function drawLoosePoints(ctx: DrawCtx, points: readonly SurveyPoint[], lo
   for (const p of points) {
     if (corners.has(p.id)) continue;
     // A symbol the plan gives a point (a well the sketch shows there, ADR 0249) draws it as that symbol; the point itself is unchanged.
+    if (!drawnAsMark(doc, p)) continue;
     const given = (doc.symbols ?? []).find((x) => x.point === p.id)?.code;
-    const entry = lookupCode(doc.codes, given ?? codeOf(p.code));
-    if (!entry || (entry.kind !== "mark" && entry.kind !== "symbol")) continue;
+    const entry = lookupCode(doc.codes, given ?? codeOf(p.code))!;
     const [x, y] = atPage(ctx, p);
     if (x < ctx.v.x - 5 || x > ctx.v.x + ctx.v.w + 5 || y < ctx.v.y - 5 || y > ctx.v.y + ctx.v.h + 5) continue;
     const symbol = entry.kind === "symbol";

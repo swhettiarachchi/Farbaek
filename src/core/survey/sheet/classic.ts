@@ -25,7 +25,7 @@ import { fmt, toArp } from "../units";
 import { SURVEY_ENGINE_VERSION } from "../version";
 import { BLANK, commonFindings, drawCtx, drawnExtent, entireAreaM2, overleafPages, plotStamp, usedCodes, type ComposeInput, type ComposedSheet } from "./compose";
 import { drawTexts } from "./texts";
-import { atPage, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawNeedleNorth, drawRoads, quadsOverlap, textQuad, type DrawCtx } from "./draw";
+import { atPage, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawNeedleNorth, drawRoads, drawSketchNumbers, quadsOverlap, textQuad, type DrawCtx } from "./draw";
 import { advanceWidth, textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
 import { drawingLines, SRI_LANKA_CLASSIC_V1 as T } from "./template";
 import { MAX_GRID_PLACES, MAX_SHEETS, clipItems, gridEdges, keyToSheets, matchLines, matchSpot, numberSheets, showsDrawing, tileGrid, type Sheet } from "./tiles";
@@ -342,6 +342,9 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     drawFeatures(ctx, first ? atPage(ctx, first.labelAt) : null);
     drawCorners(ctx, input.lots, { numbers: doc.settings.faceDimensions, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);
+    // The numbers the sketch writes, once its sides are read (stage 323, ADR 0326): a corner's too, apart from its mark, when bearings and
+    // distances aren't on the face, so a mark keeps the place it had. The Point numbers layer hides them.
+    drawSketchNumbers(ctx, input.lots, { corners: !doc.settings.faceDimensions });
     if (doc.settings.noLotLetters !== true) drawLotLabels(ctx, input.lots, { extentUnder: null, highlight: extract?.id ?? null });
     drawAdjoining(ctx, doc.adjoining, input.lots);
     // The surveyor's dimension lines (stage 265, ADR 0273), before the words, which keep clear of them.
