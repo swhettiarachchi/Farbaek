@@ -70,6 +70,27 @@ No published source names the convention (a search on 2026-11-30 found none). It
 - **Lettering walls small still letters them small, with no S.** An approved plan that had the S prints without it. Its checks say why and ask the surveyor to add each wall's clitch.
 - **Reading clitches from field sketches is stage 333.** The reads will offer them for a press, never draw them by themselves.
 
+## After review
+
+A fresh review of the commit found seven real faults, each fixed and tested:
+
+- **A clitch on a curved leg was worked out on its chord,** so a half could print across the wrong side of the curve. It isn't drawn on a curve now, and `CLITCH_ON_CURVE` stops export and approval.
+  - The editor doesn't offer a curved leg.
+  - A read on one says why it can't go on.
+- **A clitch moved onto the lot's side by a rule of its own.**
+  - A dashed fence drawn as itself, 0.2 m inside, had its half drawn on the boundary, on the wrong side of the fence.
+  - A building's side drawn as the boundary had its S beside the line, not across it.
+  - Now one rule, `drawnAsSides` in `sheet/draw.ts`, decides for the line and its clitch.
+- **Both side buttons could read "Lot X"** for a wall well inside a lot. When both sides are one land, each is now said as its side of the line (`landsBeside`).
+- **A corner worked out from surveyed points that a clitch stood on was pruned with its building.** The save was then refused. It's kept while a clitch uses it, and the clitch is said to have lost its line. The comparison names it "corner".
+- **The DXF drew no well rim under a well's clitch.** It draws one now.
+  - The DXF's clitch is as tall as the DXF's own small lettering (1.9 mm at the plan's scale), like its other small text, not the sheet's.
+- **A half on a wall drawn as the lot's side and one on that side itself weren't compared.** They're compared now as the one printed line.
+- **Smaller faults:**
+  - a clitch on two shots of one place was dropped quietly; it's now said;
+  - Half stayed pressable with the line gone;
+  - the well's bearing box kept a value it didn't save.
+
 ## Verified
 
 `sheet/stage332.test.ts`, synthetic, 17 cases:

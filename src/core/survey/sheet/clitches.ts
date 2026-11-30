@@ -3,10 +3,10 @@
  * the paper size of the plan's small lettering whatever the scale. Worked out from the ground every time the sheet is drawn, so a new
  * scale, paper, orientation or sheet of several keeps it on its line and its side. The PDF draws the same strokes.
  */
-import { clitchHalfHeight, clitchLeg, clitchStroke, onWell, type Clitch } from "../clitch";
+import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, onWell, type Clitch } from "../clitch";
 import type { LayerId } from "../document";
 import type { SurveyPoint } from "../parcel";
-import { SYMBOL_R_MM, alongBoundary, atPage, visible, type DrawCtx } from "./draw";
+import { SYMBOL_R_MM, atPage, drawnAsSides, visible, type DrawCtx } from "./draw";
 
 type Page = [number, number];
 
@@ -38,11 +38,15 @@ export function clitchOnPage(ctx: DrawCtx, c: Clitch): { points: Page[]; layer: 
   const leg = clitchLeg(ctx.doc, c.from, c.to);
   const a = ctx.byId.get(c.from);
   const b = ctx.byId.get(c.to);
-  if (!leg || !a || !b || Math.hypot(b.e - a.e, b.n - a.n) < 0.005) return null;
+  // A curved leg isn't drawn on (the checks say so): a clitch worked out on its chord could print across the wrong side of the curve.
+  if (!leg || leg.curved || !a || !b || Math.hypot(b.e - a.e, b.n - a.n) < CLITCH_SHORTEST_M) return null;
   let pa = atPage(ctx, a);
   let pb = atPage(ctx, b);
-  // A line drawn as the lot's side it runs along (a wall a few centimetres inside it, stage 261) is drawn on that side: so is its clitch.
-  const side = leg.kind === "line" ? alongBoundary(ctx, [a, b], false)?.sides[0] : null;
+  // A line or building drawn as the lot's side it runs along (a wall a few centimetres inside it, stage 261) is drawn on that side: so
+  // is its clitch, by the very rule the line is drawn by.
+  const f = leg.featureId ? ctx.doc.features.find((x) => x.id === leg.featureId) : undefined;
+  const pts = f?.points.map((id) => ctx.byId.get(id)).filter((p): p is SurveyPoint => Boolean(p));
+  const side = f && pts ? drawnAsSides(ctx, f, pts)?.sides[leg.leg] : null;
   if (side) {
     const [s0, s1] = [atPage(ctx, side[0]), atPage(ctx, side[1])];
     const foot = (p: Page): Page => {

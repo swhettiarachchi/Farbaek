@@ -2,7 +2,7 @@
 
 import { ArrowsLeftRightIcon, PenNibIcon, TrashIcon, WarningCircleIcon } from "@/components/icons";
 import { useState } from "react";
-import { CLITCHES_MAX, clitchLeg, clitchName, clitchSays, isWell, landOnSide, landWords, onWell, type Clitch, type ClitchSide } from "@/core/survey/clitch";
+import { CLITCHES_MAX, clitchLeg, clitchName, clitchSays, isWell, landsBeside, onWell, type Clitch, type ClitchSide } from "@/core/survey/clitch";
 import type { SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { buttonClasses } from "@/components/ui/button";
@@ -24,8 +24,7 @@ function onePoint(text: string, points: readonly SurveyPoint[]): string | { prob
 function sideNames(doc: SurveyDocument, points: readonly SurveyPoint[], from: string, to: string, at: number): Record<ClitchSide, string> {
   const byId = new Map(points.map((p) => [p.id, p]));
   const num = (id: string) => byId.get(id)?.pointId ?? "?";
-  const name = (side: ClitchSide) => landWords(doc, landOnSide(doc, byId, { from, to, at }, side), side, num(from), num(to));
-  return { left: name("left"), right: name("right") };
+  return landsBeside(doc, byId, { from, to, at }, num(from), num(to));
 }
 
 const pill = (on: boolean) => buttonClasses(on ? "primary" : "secondary", "sm");
@@ -84,6 +83,7 @@ export function AddClitch(props: { doc: SurveyDocument; points: readonly SurveyP
       if (typeof b !== "string") return setProblem(b?.problem ?? "Give the line's second point.");
       if (a === b) return setProblem("A clitch stands on a line between two different points.");
       if (!leg) return setProblem(`${num(a)} and ${num(b)} aren't next to each other on any line, lot or road the plan draws.`);
+      if (leg.curved) return setProblem(`${num(a)} to ${num(b)} is drawn as a curve: a clitch isn't drawn on a curve yet.`);
       if (layerLocked) return setProblem("That line's layer is locked: unlock it on the Layers tab to add one.");
       if (!kind) return setProblem("Choose half or full.");
       if (kind === "half" && building) return setProblem("A building in a lot takes a full clitch.");
@@ -95,7 +95,7 @@ export function AddClitch(props: { doc: SurveyDocument; points: readonly SurveyP
     reset();
     props.onAdded(id);
   };
-  const ready = on === "well" ? Boolean(well.trim()) : Boolean(leg && kind && (kind === "full" || side) && !(kind === "half" && building));
+  const ready = on === "well" ? Boolean(well.trim()) : Boolean(leg && !leg.curved && kind && (kind === "full" || side) && !(kind === "half" && building));
   return (
     <form
       className="grid gap-2"
@@ -120,7 +120,8 @@ export function AddClitch(props: { doc: SurveyDocument; points: readonly SurveyP
             <input value={to} disabled={readOnly} onChange={(e) => (setTo(e.target.value), setSide(null))} placeholder="To" aria-label="Clitch's line to point" className={inputClasses("w-24 font-mono")} />
           </div>
           {both && !leg ? <span className="text-sm text-ink-3">{`${num(both[0])} and ${num(both[1])} aren't next to each other on a line the plan draws.`}</span> : null}
-          {leg ? (
+          {leg?.curved ? <span className="text-sm text-ink-3">{`${num(both![0])} to ${num(both![1])} is drawn as a curve: a clitch isn't drawn on a curve yet.`}</span> : null}
+          {leg && !leg.curved ? (
             <>
               <div role="radiogroup" aria-label="Half or full clitch" className="flex flex-wrap gap-2">
                 <button type="button" role="radio" aria-checked={kind === "half"} disabled={readOnly || building} onClick={() => setKind("half")} className={pill(kind === "half")}>
@@ -204,7 +205,7 @@ export function ClitchEditor(props: { id: string; doc: SurveyDocument; points: r
         <div className="grid gap-2">
           <span className={LABEL_CLASSES}>Whose it is</span>
           <div role="radiogroup" aria-label="Half or full clitch" className="flex flex-wrap gap-2">
-            <button type="button" role="radio" aria-checked={c.kind === "half" || askingSide} disabled={readOnly || leg?.kind === "building" || c.kind === "half"} onClick={() => setAskingSide(true)} className={pill(c.kind === "half" || askingSide)}>
+            <button type="button" role="radio" aria-checked={c.kind === "half" || askingSide} disabled={readOnly || !leg || leg.kind === "building" || c.kind === "half"} onClick={() => setAskingSide(true)} className={pill(c.kind === "half" || askingSide)}>
               Half: one land&apos;s
             </button>
             <button
@@ -265,7 +266,10 @@ export function ClitchEditor(props: { id: string; doc: SurveyDocument; points: r
             onChange={(e) => {
               setBearingText(e.target.value);
               const v = e.target.value.trim() === "" ? NaN : Number(e.target.value);
-              if (Number.isFinite(v)) set((x) => (onWell(x) ? { ...x, bearing: Math.max(0, Math.min(360, v)) } : x), `clitch-bearing:${c.id}`);
+              if (!Number.isFinite(v)) return;
+              const held = Math.max(0, Math.min(360, v));
+              if (held !== v) setBearingText(String(held));
+              set((x) => (onWell(x) ? { ...x, bearing: held } : x), `clitch-bearing:${c.id}`);
             }}
             className={inputClasses("w-32")}
           />

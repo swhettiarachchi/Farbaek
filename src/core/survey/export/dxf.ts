@@ -14,7 +14,7 @@
 import { formatDms, toDms } from "../angles";
 import { bulges, densify } from "../arcs";
 import { curveOfLeg, densifyRing, ringBulges } from "../lotcurves";
-import { clitchHalfHeight, clitchLeg, clitchStroke, onWell } from "../clitch";
+import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, onWell } from "../clitch";
 import { codeOf, entryFor, lookupCode } from "../codes";
 import type { CrsRecord } from "../crs";
 import { legIndex, type LayerId, type SurveyDocument } from "../document";
@@ -346,6 +346,7 @@ export function writeDxf(input: DxfInput): string {
 
   // The surveyor's clitches (stage 332, ADR 0335): the same S, or its half on the side said, across its line or its well's rim, at the
   // sheet's size turned into ground units at the plan's scale, on its line's layer. Left is worked out on the ground, as on the sheet.
+  const rims = new Set<string>();
   for (const c of doc.clitches ?? []) {
     const size = clitchHalfHeight(h(DXF_SMALL_MM), c);
     if (onWell(c)) {
@@ -355,14 +356,27 @@ export function writeDxf(input: DxfInput): string {
       const n: [number, number] = [Math.sin(rad), Math.cos(rad)];
       const centre: [number, number] = [p.e + n[0] * h(SYMBOL_R_MM), p.n + n[1] * h(SYMBOL_R_MM)];
       polyline("BOUNDARY_MARKS", clitchStroke("full", centre, [n[1], -n[0]], n, size, c.mirror === true).map(([e, n]) => ({ e, n })), false);
+      // The well's rim the clitch crosses, as the sheet draws it: once a well, however many clitches it has.
+      if (!rims.has(p.id)) {
+        rims.add(p.id);
+        entities.push((w) => {
+          w.pair(0, "CIRCLE");
+          w.pair(8, "BOUNDARY_MARKS");
+          w.pair(10, num(p.e));
+          w.pair(20, num(p.n));
+          w.pair(30, "0.0");
+          w.pair(40, num(h(SYMBOL_R_MM)));
+        });
+      }
       continue;
     }
     const leg = clitchLeg(doc, c.from, c.to);
     const a = byId.get(c.from);
     const b = byId.get(c.to);
-    if (!leg || !a || !b) continue;
+    // Not on a curve (the checks say so), as on the sheet.
+    if (!leg || leg.curved || !a || !b) continue;
     const len = Math.hypot(b.e - a.e, b.n - a.n);
-    if (len < 0.005) continue;
+    if (len < CLITCH_SHORTEST_M) continue;
     const u: [number, number] = [(b.e - a.e) / len, (b.n - a.n) / len];
     const left: [number, number] = [-u[1], u[0]];
     const n: [number, number] = c.kind === "half" && c.side === "right" ? [-left[0], -left[1]] : left;

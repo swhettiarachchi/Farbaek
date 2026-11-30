@@ -42,6 +42,18 @@ The owner sent a photo of the father's print of plan 2936, with two half clitche
 - `learning.test.ts`: the setting's new words.
 - Survey, server survey and design tests pass (1,677). `tsc` and `eslint` are clean.
 
+## What a fresh review found
+
+Seven faults, each fixed and tested (7 more cases in `stage332.test.ts`, 24 in all). ADR 0335 lists them:
+
+- **Curved legs:** a clitch isn't drawn on one now, and the checks say so.
+- **The lot's side:** one rule decides for a line and its clitch.
+- **Side names:** same-land sides named apart.
+- **A corner worked out from surveyed points:** kept while a clitch uses it.
+- **The DXF's well rim.**
+- **The same printed line:** a wall's clitch and its side's compared.
+- **Smaller dead ends.**
+
 ## Not yet verified
 
 - The editor in a browser.

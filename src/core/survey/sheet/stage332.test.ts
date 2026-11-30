@@ -4,7 +4,7 @@
  * labelled as a neighbour's lot.
  */
 import { describe, expect, it } from "vitest";
-import { clitchLeg, clitchSays, clitchStroke, landOnSide, type Clitch } from "../clitch";
+import { clitchLeg, clitchSays, clitchStroke, landOnSide, landsBeside, type Clitch } from "../clitch";
 import { commonCodes } from "../codes";
 import { compareDocuments } from "../compare";
 import { emptyDocument, surveyDocumentSchema, usedPointIds, type SurveyDocument } from "../document";
@@ -27,6 +27,18 @@ const POINTS = [
   at("9", E0 + 12, N0 + 11),
   at("10", E0 + 5, N0 + 11),
   at("11", E0 + 15, N0 + 15, "Well"),
+  // For the review's cases: a wall 0.2 m inside the west side, a curved wall, a building along the south side, two shots of one post.
+  at("21", E0 + 0.2, N0 + 3),
+  at("22", E0 + 0.2, N0 + 17),
+  at("31", E0 + 3, N0 + 10),
+  at("32", E0 + 10, N0 + 17),
+  at("33", E0 + 17, N0 + 10),
+  at("41", E0 + 5, N0 + 0.2),
+  at("42", E0 + 12, N0 + 0.2),
+  at("43", E0 + 12, N0 + 4),
+  at("44", E0 + 5, N0 + 4),
+  at("51", E0 + 19, N0 + 10),
+  at("52", E0 + 19.003, N0 + 10),
 ];
 const id = (n: string) => POINTS.find((p) => p.pointId === n)!.id;
 const byId = new Map(POINTS.map((p) => [p.id, p]));
@@ -230,5 +242,70 @@ describe("a clitch in the DXF and the comparison", () => {
     expect(said(doc({ clitches: [half()] }), doc({ clitches: [full()] }))).toContain("A half clitch on 1 to 2 now says a different owner: it's a full clitch on 1 to 2.");
     expect(said(doc({ clitches: [half()] }), doc({ clitches: [half({ side: "right" })] }))).toContain("A half clitch on 1 to 2 now says a different owner: it's a half clitch on 1 to 2, on its right looking from 1 to 2.");
     expect(said(doc({ clitches: [half()] }), doc({ clitches: [half({ at: 0.3 })] }))).toContain("A half clitch on 1 to 2 is drawn differently now.");
+  });
+});
+
+describe("the review's cases (stage 332)", () => {
+  const WEST = { id: "west", layer: "WALLS" as const, code: "MW", closed: false, points: [id("21"), id("22")] };
+  const westX = (d: SurveyDocument) => {
+    const side = items(d).find((i): i is Path => i.kind === "path" && i.entity === "lot:lotX")!;
+    return Math.min(...side.points.map((p) => p[0]));
+  };
+  const codes = (d: SurveyDocument) => plan(d).findings.map((f) => f.code);
+
+  it("doesn't draw a clitch on a curve, and says so, rather than draw it on the chord", () => {
+    const curve = { id: "curve", layer: "WALLS" as const, code: "MW", closed: false, points: ["31", "32", "33"].map(id), arcs: [{ from: 0, to: 2 }] };
+    const d = doc({ features: [WALL, HOUSE, curve], clitches: [half({ from: id("31"), to: id("32") })] });
+    expect(clitchLeg(d, id("31"), id("32"))).toMatchObject({ curved: true });
+    expect(stroke(d, "c1")).toBeUndefined();
+    expect(plan(d).findings.find((f) => f.code === "CLITCH_ON_CURVE")).toMatchObject({ severity: "error", blocks: ["export", "approval"] });
+  });
+
+  it("puts a wall's clitch on the lot's side only when the wall is drawn as that side", () => {
+    // Drawn as the west side: its half starts on the side's line.
+    const solid = doc({ features: [WALL, HOUSE, WEST], clitches: [half({ from: id("21"), to: id("22"), side: "right" })] });
+    expect(stroke(solid, "c1")!.points[0]![0]).toBeCloseTo(westX(solid), 6);
+    // Dashed, it's drawn as itself, 0.2 m inside: its half starts on it, east of the side, and stays east, into the lot.
+    const dashed = doc({ features: [WALL, HOUSE, { ...WEST, dashed: true }], clitches: [half({ from: id("21"), to: id("22"), side: "right" })] });
+    const s = stroke(dashed, "c1")!;
+    expect(s.points[0]![0]).toBeGreaterThan(westX(dashed) + 0.1);
+    expect(s.points.every((p) => p[0] >= s.points[0]![0] - 1e-9)).toBe(true);
+  });
+
+  it("crosses the boundary's line with a building's clitch where its side is drawn as the lot's", () => {
+    const shed = { id: "shed", layer: "BUILDINGS" as const, code: "P", closed: true, points: ["41", "42", "43", "44"].map(id) };
+    const d = doc({ features: [WALL, shed], clitches: [full({ from: id("41"), to: id("42") })] });
+    const ys = stroke(d, "c1")!.points.map((p) => p[1]);
+    expect(Math.min(...ys)).toBeLessThan(southY(d));
+    expect(Math.max(...ys)).toBeGreaterThan(southY(d));
+  });
+
+  it("names each side by its side of the line when both are the same land", () => {
+    // The house's side 7 to 8 stands 5 m inside lot X: both sides of it are the lot.
+    const d = doc();
+    expect(landOnSide(d, byId, { from: id("7"), to: id("8"), at: 0.5 }, "left")).toEqual({ lot: "lotX" });
+    expect(landOnSide(d, byId, { from: id("7"), to: id("8"), at: 0.5 }, "right")).toEqual({ lot: "lotX" });
+    expect(landsBeside(d, byId, { from: id("7"), to: id("8"), at: 0.5 }, "7", "8")).toEqual({ left: "the land on the left looking from 7 to 8", right: "the land on the right looking from 7 to 8" });
+  });
+
+  it("holds the approval when a wall drawn as the lot's side and the side itself carry clitches that disagree", () => {
+    const side = { id: "c2", kind: "half" as const, from: id("4"), to: id("1"), at: 0.5, side: "left" as const };
+    // 21 to 22 runs north along the west side; 4 to 1 runs south. The wall's half on its right (east, the lot) and the side's on its
+    // left (east, the lot) agree; on its left (west) they don't.
+    expect(codes(doc({ features: [WALL, HOUSE, WEST], clitches: [half({ from: id("21"), to: id("22"), side: "right" }), side] }))).not.toContain("CLITCHES_DISAGREE");
+    expect(codes(doc({ features: [WALL, HOUSE, WEST], clitches: [half({ from: id("21"), to: id("22"), side: "left" }), side] }))).toContain("CLITCHES_DISAGREE");
+  });
+
+  it("says a clitch on two shots of one place has no line to cross", () => {
+    const post = { id: "post", layer: "FENCES" as const, code: "WF", closed: false, points: [id("51"), id("52")] };
+    const d = doc({ features: [WALL, HOUSE, post], clitches: [full({ from: id("51"), to: id("52") })] });
+    expect(stroke(d, "c1")).toBeUndefined();
+    expect(plan(d).findings.find((f) => f.code === "CLITCH_NO_LINE")?.message).toContain("in one place");
+  });
+
+  it("draws a well's rim in the DXF under its clitch", () => {
+    const d = doc({ clitches: [{ id: "c1", kind: "full", point: id("11"), bearing: 0 }] });
+    const dxf = writeDxf({ document: d, points: POINTS, lots: computeLots(POINTS, d.lots), crs: null, scale: 500, projectName: "Synthetic", status: "DRAFT" });
+    expect(dxf.split(/\r?\n/).filter((l) => l.trim() === "CIRCLE")).toHaveLength(1);
   });
 });

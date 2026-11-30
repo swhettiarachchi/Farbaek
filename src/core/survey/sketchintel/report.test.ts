@@ -32,6 +32,7 @@ const ANSWER: SketchReadOutput = {
   unreadable: ["a figure along the side from 62 to 61"],
   ...SYNTH_DRAWING,
   lines: SYNTH_DRAWING.lines.map((l) => ({ image: 0, points: l.points, label: l.label, style: l.style, closes: l.closes, certain: l.certain })),
+  clitches: [],
   symbols: SYNTH_DRAWING.symbols.map((s) => ({ image: 0, kind: s.kind, label: s.label, at: s.at })),
   areas: SYNTH_DRAWING.areas.map((a) => ({ image: 0, label: a.label, around: a.around })),
 };

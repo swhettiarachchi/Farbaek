@@ -205,7 +205,7 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   // Clitches (stage 332, ADR 0335): each one by name, since each says whose a boundary is; a change of owner apart from a change of look.
   const clitchesOf = (d: SurveyDocument) => new Map((d.clitches ?? []).map((c) => [c.id, c]));
   const [clBefore, clAfter] = [clitchesOf(before), clitchesOf(after)];
-  const named = (c: Clitch) => clitchName(c, (id) => numbers.get(id)).replace(/^(Half|Full) on/, (_, k: string) => `${k.toLowerCase()} clitch on`);
+  const named = (c: Clitch) => clitchName(c, (id) => numbers.get(id) ?? (corners.has(id) ? "corner" : undefined)).replace(/^(Half|Full) on/, (_, k: string) => `${k.toLowerCase()} clitch on`);
   const owner = (c: Clitch) => (onWell(c) ? `well|${c.point}` : `${c.from}|${c.to}|${c.kind}|${c.kind === "half" ? c.side : ""}`);
   const look = (c: Clitch) => JSON.stringify([onWell(c) ? c.bearing : c.at, c.mirror ?? false, c.size ?? 1]);
   for (const [id, c] of clAfter) if (!clBefore.has(id)) add("Lines and outlines", `A ${named(c)} was added.`);

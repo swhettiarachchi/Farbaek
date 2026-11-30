@@ -281,5 +281,7 @@ function mergeTwo(first: SketchReadOutput, second: SketchReadOutput): SketchRead
     lines: mergeLines(first.lines ?? [], second.lines ?? []),
     symbols: symbols.slice(0, DRAWING_LIMITS.symbols),
     areas: areas.slice(0, DRAWING_LIMITS.areas),
+    // Every read's clitches kept apart (stage 333): how many reads saw each kind and side is what the card says.
+    ...(first.clitches || second.clitches ? { clitches: [...(first.clitches ?? []), ...(second.clitches ?? [])].slice(0, DRAWING_LIMITS.clitches) } : {}),
   };
 }

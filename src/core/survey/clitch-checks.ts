@@ -2,7 +2,8 @@
  * The checks on a plan's clitches (stage 332, ADR 0335). Each is said, and none changes a clitch: whose a boundary is is the surveyor's to
  * say, so a clitch that can't be drawn, a half on a building, or two that disagree are put to the surveyor, never settled by Farbaek.
  */
-import { clitchLeg, isWell, onWell, type Clitch, type ClitchSide } from "./clitch";
+import { CLITCH_SHORTEST_M, clitchLeg, isWell, onWell, type Clitch, type ClitchLeg, type ClitchSide, type LineClitch } from "./clitch";
+import { drawnAsSides, type DrawCtx } from "./sheet/draw";
 import type { SurveyDocument } from "./document";
 import type { SurveyPoint } from "./parcel";
 import type { Finding } from "./qc";
@@ -22,7 +23,20 @@ export function clitchFindings(doc: SurveyDocument, points: readonly SurveyPoint
   const num = (id: string) => byId.get(id)?.pointId;
   const where = { kind: "project" as const };
   const action = "Open it from the list under Add a clitch on the Selected tab.";
-  const lines: { pair: string; says: string; from: string; to: string }[] = [];
+  const lines: { pair: string; says: string; own: string; from: string; to: string }[] = [];
+  // A wall or building drawn as the lot's side it runs along (stage 261) is printed as that side, so its clitch says who owns that side:
+  // compared with a clitch on the side itself, by the rule the sheet draws it by. Only the plan and its points are read from the context.
+  const ground = { doc, byId } as unknown as DrawCtx;
+  const asPrinted = (c: LineClitch, leg: ClitchLeg): LineClitch => {
+    const f = leg.featureId ? doc.features.find((x) => x.id === leg.featureId) : undefined;
+    const pts = f?.points.map((id) => byId.get(id)).filter((p): p is SurveyPoint => Boolean(p));
+    const s = f && pts ? drawnAsSides(ground, f, pts)?.sides[leg.leg] : null;
+    if (!s) return c;
+    const [pa, pb] = [byId.get(c.from)!, byId.get(c.to)!];
+    const same = (pb.e - pa.e) * (s[1].e - s[0].e) + (pb.n - pa.n) * (s[1].n - s[0].n) >= 0;
+    if (c.kind === "full") return { ...c, from: s[0].id, to: s[1].id };
+    return { ...c, from: s[0].id, to: s[1].id, side: same ? c.side : c.side === "left" ? "right" : "left" };
+  };
   for (const c of doc.clitches ?? []) {
     if (onWell(c)) {
       const p = byId.get(c.point);
@@ -40,9 +54,19 @@ export function clitchFindings(doc: SurveyDocument, points: readonly SurveyPoint
       out.push({ code: "CLITCH_NO_LINE", severity: "error", message: `A clitch is on ${a} to ${b}, which no line, lot or road on the plan runs along any more, so it isn't drawn.`, detail: "A clitch says whose a boundary is, so it isn't dropped quietly.", target: where, action: `${action} Draw the line again, or remove the clitch, or add it again on the line it belongs on.`, blocks: ["export", "approval"] });
       continue;
     }
+    if (leg.curved) {
+      out.push({ code: "CLITCH_ON_CURVE", severity: "error", message: `A clitch is on ${a} to ${b}, which is drawn as a curve. A clitch isn't drawn on a curve yet, so it isn't drawn.`, detail: "Worked out on the curve's chord, a half could print across the wrong side of the line, so it's left off rather than drawn wrong.", target: where, action: `${action} Remove it, or put it on a straight line.`, blocks: ["export", "approval"] });
+      continue;
+    }
+    const [pa, pb] = [byId.get(c.from)!, byId.get(c.to)!];
+    if (Math.hypot(pb.e - pa.e, pb.n - pa.n) < CLITCH_SHORTEST_M) {
+      out.push({ code: "CLITCH_NO_LINE", severity: "error", message: `A clitch is on ${a} to ${b}, which are in one place, so it has no line to cross and isn't drawn.`, target: where, action: `${action} Remove it, or add it again on the line it belongs on.`, blocks: ["export", "approval"] });
+      continue;
+    }
     if (leg.kind === "building" && c.kind === "half")
       out.push({ code: "CLITCH_HALF_ON_BUILDING", severity: "warning", message: `A half clitch is on the building's side from ${a} to ${b}. A building in a lot takes a full clitch, as you draw them.`, target: where, action: `${action} Make it full if that's what you meant. It stays half until you say.`, blocks: [] });
-    lines.push({ ...said(c), from: a, to: b });
+    const printed = asPrinted(c, leg);
+    lines.push({ ...said(printed), own: said(c).pair, from: num(printed.from) ?? a, to: num(printed.to) ?? b });
   }
   // Two clitches on one line that say different owners: a legal plan can't say both, and only the surveyor knows which is right.
   const byPair = new Map<string, typeof lines>();
@@ -56,7 +80,7 @@ export function clitchFindings(doc: SurveyDocument, points: readonly SurveyPoint
   }
   // Stage 261 drew an S beside every wall's code while walls were lettered small. That S is a clitch, so it's no longer drawn by itself.
   if (doc.settings.wallTicks === true) {
-    const on = new Set(lines.map((l) => l.pair));
+    const on = new Set(lines.map((l) => l.own));
     const bare = doc.features.filter((f) => !f.closed && f.layer === "WALLS" && f.points.every((id, i) => i === 0 || !on.has([f.points[i - 1]!, id].sort().join("|"))));
     if (bare.length > 0)
       out.push({

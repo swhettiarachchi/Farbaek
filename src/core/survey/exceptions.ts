@@ -15,6 +15,7 @@ import type { Finding } from "./qc";
 import { roadWidth } from "./roads";
 import { interpretDocument, settledSketchLine, sketchEvidence } from "./sketchintel/findings";
 import { habitChoices, habitEntry, isHabitStyle, lineThing, type HabitStyle } from "./sketchintel/classify";
+import type { ClitchOffer } from "./sketchintel/clitch-reads";
 
 /** A road whose surveyed edges are further apart in one place than another by more than this may have an edge point on the wrong side. */
 export const ROAD_WIDTH_DOUBT_M = 0.5;
@@ -231,6 +232,8 @@ export interface SurveyException {
    */
   /** Each choice's code and what a line with it is, said: "a live fence", "a wall of a permanent building". */
   habit?: { style: HabitStyle; choices: { code: string; thing: string }[] };
+  /** A clitch the sketch draws (stage 333): each reading of it one press, nothing chosen for the surveyor. */
+  clitch?: { offers: ClitchOffer[] };
 }
 
 const BLOCK_WORDS: Record<Finding["blocks"][number], string> = { plan: "the plan", export: "export", approval: "approval" };
@@ -365,6 +368,8 @@ export function exceptionsFor(doc: SurveyDocument, points: readonly SurveyPoint[
       ...(f.code === "LOT_LABEL_MISSING" && unlabelled.length === 1 ? { lotLabel: { lotId: unlabelled[0]!.id } } : {}),
       // A plain box the sketch draws at a point: said once as the surveyor's habit (stage 330).
       ...questionHabitOffer(doc, f),
+      // A clitch the sketch draws (stage 333): added as read, in one press.
+      ...(f.clitch && f.code === "SKETCH_CLITCH" ? { clitch: f.clitch } : {}),
     });
   }
   return out;

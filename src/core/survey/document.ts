@@ -459,7 +459,8 @@ export const clitchPoints = (c: Clitch): string[] => (onWell(c) ? [c.point] : [c
 /** The document without constructed corners no line uses any more, and without the field once none is left (so approvals stand). */
 export function pruneConstructed(doc: SurveyDocument): SurveyDocument {
   if (doc.constructed === undefined) return doc;
-  const used = new Set(doc.features.flatMap((f) => f.points));
+  // A clitch on a building's side may stand on one: kept while it does, so the clitch is said to have lost its line, not refused on save.
+  const used = new Set([...doc.features.flatMap((f) => f.points), ...(doc.clitches ?? []).flatMap(clitchPoints)]);
   const kept = doc.constructed.filter((c) => used.has(c.id));
   if (kept.length === doc.constructed.length && kept.length > 0) return doc;
   const { constructed: _, ...rest } = doc;

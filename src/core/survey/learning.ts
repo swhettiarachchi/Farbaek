@@ -1,7 +1,7 @@
 /**
  * Learning from corrections (stage 270, ADR 0277). What a surveyor corrects on plan after plan started from an office profile becomes a
- * suggestion for that profile, never a change: the drafting choices their recent plans from it all end with (walls lettered small with
- * a tick, corners without circles, and the like), and the codes all their checked lists from it share that the profile's list lacks or
+ * suggestion for that profile, never a change: the drafting choices their recent plans from it all end with (walls lettered small,
+ * corners without circles, and the like), and the codes all their checked lists from it share that the profile's list lacks or
  * means differently, one code at a time. A suggestion is applied only when the surveyor presses Add, as a new version of the profile,
  * and one they turn down isn't offered again. Nothing about a piece of land is learned, and nothing is learned from a model, a sketch or
  * a page: only from the surveyor's own plans, and only those started from the profile (a plan records which, since this stage).

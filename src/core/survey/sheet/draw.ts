@@ -135,6 +135,18 @@ export function supLabel(ctx: DrawCtx, layer: SceneLayer, entity: string, x: num
 
 const dashFor = (style: string | undefined): number[] | undefined => (style === "dashed" ? [1.6, 0.8] : style === "ticked" ? [0.4, 0.6] : undefined);
 
+/**
+ * Where a line's legs are drawn as the lot's side they run along (stage 261), or null when the line is drawn as itself: only walls,
+ * fences and buildings drawn solid, without curves, with every point, while the boundary is shown. One rule for the line and for what is
+ * placed against it, such as its clitch (review of stage 332: a clitch moved on its own rule could land across the wrong line).
+ */
+export function drawnAsSides(ctx: DrawCtx, f: SurveyDocument["features"][number], pts: readonly SurveyPoint[]): ReturnType<typeof alongBoundary> {
+  const entry = lookupCode(ctx.doc.codes, f.code);
+  const dash = dashFor(f.dashed ? "dashed" : entry?.line);
+  const boundaryLike = (f.layer === "WALLS" || f.layer === "FENCES" || f.layer === "BUILDINGS") && !dash;
+  return boundaryLike && !f.arcs && pts.length === f.points.length && visible(ctx.doc, "BOUNDARY") ? alongBoundary(ctx, pts, f.closed) : null;
+}
+
 /** Lines and outlines through points: walls, fences, drains, buildings. Codes are written beside them. */
 export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): void {
   const { doc } = ctx;
@@ -152,8 +164,7 @@ export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): voi
     // boundary, and the line only where it leaves it, carried on to the boundary, so two strokes a few centimetres apart never print as
     // one blurred line. Its code is still written, the drawing keeps every point, and the checks list what was drawn this way.
     // Only walls, fences and buildings drawn solid: a dashed roof's edge, a drain or a ticked line keeps its own look beside the boundary.
-    const boundaryLike = (f.layer === "WALLS" || f.layer === "FENCES" || f.layer === "BUILDINGS") && !dash;
-    const onLot = boundaryLike && !f.arcs && pts.length === f.points.length && visible(doc, "BOUNDARY") ? alongBoundary(ctx, pts, f.closed) : null;
+    const onLot = drawnAsSides(ctx, f, pts);
     // A leg along the boundary, as the page draws its side: what its code, tick and stub are placed against.
     const sideOnPage = (i: number): [[number, number], [number, number]] | null => {
       const s = onLot?.sides[i];

@@ -25,6 +25,9 @@ export type ClitchSide = (typeof CLITCH_SIDES)[number];
 /** The most clitches a plan holds. */
 export const CLITCHES_MAX = 200;
 
+/** A line shorter than this, metres, has no direction to draw a clitch across (two shots of one post): the checks say so. */
+export const CLITCH_SHORTEST_M = 0.005;
+
 /** What the surveyor sets about how any clitch is drawn: its hooks turned the other way along the line, and its size, times the usual. */
 const look = { mirror: z.literal(true).optional(), size: z.number().min(0.5).max(3).optional() };
 /** On a line: the two surveyed points next to each other on it, and where along from the first to the second, 0 to 1. */
@@ -55,17 +58,26 @@ export interface ClitchLeg {
   featureId?: string;
   /** The line's code, such as MW, or empty. */
   code: string;
+  /** Whether this leg is drawn as a curve (ADR 0247, ADR 0276): a clitch isn't drawn on one yet, and the checks say so (review of stage 332). */
+  curved: boolean;
+  /** Which leg of its line or lot it is, by index (leg i runs from point i to point i + 1). */
+  leg: number;
 }
 
-/** Whether two ids are next to each other in a list of points, either way round, round its closing leg when it's closed. */
-function adjacent(ids: readonly string[], closed: boolean, a: string, b: string): boolean {
+/** Which leg of a list of points runs between two ids, either way round, round its closing leg when it's closed; -1 when none does. */
+function legOf(ids: readonly string[], closed: boolean, a: string, b: string): number {
   const n = ids.length;
   for (let k = 0; k < n; k++) {
     const next = closed ? ids[(k + 1) % n] : ids[k + 1];
     if (next === undefined || (closed && n < 3 && k === n - 1)) continue;
-    if ((ids[k] === a && next === b) || (ids[k] === b && next === a)) return true;
+    if ((ids[k] === a && next === b) || (ids[k] === b && next === a)) return k;
   }
-  return false;
+  return -1;
+}
+
+/** Whether leg k is in one of a line's or lot's curved runs (by index; a lot's run may count on past its last corner). */
+function inRun(runs: readonly { from: number; to: number }[] | undefined, k: number, n: number): boolean {
+  return (runs ?? []).some((r) => (r.from <= k && k < r.to) || (r.from <= k + n && k + n < r.to));
 }
 
 /**
@@ -76,10 +88,20 @@ export function clitchLeg(doc: Pick<SurveyDocument, "features" | "lots" | "roads
   if (from === to) return null;
   const buildings = doc.features.filter((f) => f.layer === "BUILDINGS");
   const others = doc.features.filter((f) => f.layer !== "BUILDINGS");
-  for (const f of buildings) if (adjacent(f.points, f.closed, from, to)) return { kind: "building", layer: f.layer, featureId: f.id, code: f.code.trim() };
-  for (const f of others) if (adjacent(f.points, f.closed, from, to)) return { kind: "line", layer: f.layer, featureId: f.id, code: f.code.trim() };
-  for (const l of doc.lots) if (adjacent(l.points, true, from, to)) return { kind: "lot", layer: "BOUNDARY", code: "" };
-  for (const r of doc.roads) if (adjacent(r.edgeA, false, from, to) || adjacent(r.edgeB, false, from, to)) return { kind: "road", layer: "ROADS", code: "" };
+  for (const [kind, list] of [["building", buildings], ["line", others]] as const)
+    for (const f of list) {
+      const k = legOf(f.points, f.closed, from, to);
+      if (k >= 0) return { kind, layer: f.layer, featureId: f.id, code: f.code.trim(), leg: k, curved: inRun(f.arcs, k, f.points.length) };
+    }
+  for (const l of doc.lots) {
+    const k = legOf(l.points, true, from, to);
+    if (k >= 0) return { kind: "lot", layer: "BOUNDARY", code: "", leg: k, curved: inRun(l.arcs, k, l.points.length) };
+  }
+  for (const r of doc.roads)
+    for (const edge of [r.edgeA, r.edgeB]) {
+      const k = legOf(edge, false, from, to);
+      if (k >= 0) return { kind: "road", layer: "ROADS", code: "", leg: k, curved: false };
+    }
   return null;
 }
 
@@ -149,6 +171,16 @@ export function landWords(doc: Pick<SurveyDocument, "lots">, land: Land, side: C
   return `the land on the ${side} looking from ${fromNumber} to ${toNumber}`;
 }
 
+/**
+ * The lands either side of a line clitch, in words. When both sides name the same land (a wall a little way inside a lot), each is said
+ * as its side of the line instead, so the two never read alike (review of stage 332).
+ */
+export function landsBeside(doc: Pick<SurveyDocument, "lots" | "adjoining">, byId: ReadonlyMap<string, Pick<SurveyPoint, "e" | "n">>, c: Pick<LineClitch, "from" | "to" | "at">, fromNumber: string, toNumber: string): Record<ClitchSide, string> {
+  const [left, right] = [landWords(doc, landOnSide(doc, byId, c, "left"), "left", fromNumber, toNumber), landWords(doc, landOnSide(doc, byId, c, "right"), "right", fromNumber, toNumber)];
+  if (left !== right) return { left, right };
+  return { left: landWords(doc, null, "left", fromNumber, toNumber), right: landWords(doc, null, "right", fromNumber, toNumber) };
+}
+
 /** What a clitch says, in a sentence: whose the boundary (or the building, or the well) is. */
 export function clitchSays(doc: Pick<SurveyDocument, "lots" | "adjoining" | "features" | "roads">, points: readonly Pick<SurveyPoint, "id" | "pointId" | "e" | "n">[], c: Clitch): string {
   const byId = new Map(points.map((p) => [p.id, p]));
@@ -156,7 +188,8 @@ export function clitchSays(doc: Pick<SurveyDocument, "lots" | "adjoining" | "fea
   if (onWell(c)) return `A full clitch on the well at ${num(c.point)}, as a well is drawn.`;
   const leg = clitchLeg(doc, c.from, c.to);
   const what = leg?.kind === "building" ? `the building's side from ${num(c.from)} to ${num(c.to)}` : `the line from ${num(c.from)} to ${num(c.to)}${leg?.code ? ` (${leg.code})` : ""}`;
-  const words = (side: ClitchSide) => landWords(doc, landOnSide(doc, byId, c, side), side, num(c.from), num(c.to));
+  const lands = landsBeside(doc, byId, c, num(c.from), num(c.to));
+  const words = (side: ClitchSide) => lands[side];
   if (c.kind === "half") return `A half clitch on ${what}, on the side of ${words(c.side)}: it belongs to ${words(c.side)}.`;
   if (leg?.kind === "building") return `A full clitch on ${what}, as a building in a lot is drawn.`;
   return `A full clitch on ${what}: it belongs to ${words("left")} and ${words("right")} together.`;

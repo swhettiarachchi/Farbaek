@@ -315,7 +315,7 @@ export function acceptSketch(output: SketchReadOutput, given: readonly string[],
     files,
     readings,
     unreadable: output.unreadable.map((u) => clean(u, 200)).filter((u) => u && !hasInvisible(u)).slice(0, 20),
-    ...(output.lines || output.symbols || output.areas ? { drawing: acceptDrawing({ lines: output.lines ?? [], symbols: output.symbols ?? [], areas: output.areas ?? [] }, files, clean, hasInvisible) } : {}),
+    ...(output.lines || output.symbols || output.areas || output.clitches ? { drawing: acceptDrawing({ lines: output.lines ?? [], symbols: output.symbols ?? [], areas: output.areas ?? [], clitches: output.clitches ?? [] }, files, clean, hasInvisible) } : {}),
   };
 }
 
