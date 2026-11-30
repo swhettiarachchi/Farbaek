@@ -48,7 +48,13 @@ export function interpretDocument(doc: SurveyDocument, points: readonly SurveyPo
   const doubtfulWidths = unsure.filter((r) => writtenWidth(r.text) !== null).map((r) => r.text);
   const doubtfulRoadNames = unsure.filter((r) => writtenWidth(r.text) === null).map((r) => r.text);
   // Where other writing is on each photo (to say which drawn area a label is in), and where a gate is written or drawn (stage 254).
-  const labels = readings.filter((r) => r.kind !== "point" && r.photo).map((r) => ({ text: r.text, file: r.file, x: r.photo!.x, y: r.photo!.y }));
+  // With the other way a read gave one, so a writing in doubt between two readings never names a mark (stage 325).
+  const labels = readings
+    .filter((r) => r.kind !== "point" && r.photo)
+    .map((r) => {
+      const m = /^read once as (.+) and once as (.+)$/.exec(r.doubt ?? "");
+      return { text: r.text, file: r.file, x: r.photo!.x, y: r.photo!.y, ...(m && m[1]!.trim() === r.text.trim() ? { rival: m[2]!.trim() } : {}) };
+    });
   // The words written along lines, and the other way a read gave each (stage 314): "read once as MW and once as WF".
   const words = readings.filter((r) => r.kind === "feature" && r.photo).map((r) => {
     const m = /^read once as (.+) and once as (.+)$/.exec(r.doubt ?? "");

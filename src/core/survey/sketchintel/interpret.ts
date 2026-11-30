@@ -68,7 +68,7 @@ export interface InterpretOptions {
    * Other writing the reader placed on each photo, as written (stage 254, ADR 0262): only to say which area the sketch's lines close
    * round a label is written in, never a position on the ground.
    */
-  labels?: readonly { text: string; file: string; x: number; y: number }[];
+  labels?: readonly { text: string; file: string; x: number; y: number; rival?: string }[];
   /**
    * Where each gate is written or drawn (stage 254), as the point numbers it's at: one for a word or a symbol at a point, the line's for a
    * gate drawn as a line. A gate in the lot's side opens onto a road or a path.
@@ -230,6 +230,11 @@ const WORD_ALONG = 60;
 const WORD_RUN_ON = 200;
 /** Two words along a line farther apart than this are two writings, not one read two ways (the merge's own measure, photo pixels). */
 const WORD_SAME_WRITING = 60;
+/**
+ * How near a number a mark's code is written to be that number's mark (stage 325, photo pixels): the owner's second real job writes EP 21
+ * from 3, and 2, the next number, is 58 away.
+ */
+export const MARK_BESIDE = 60;
 
 /** What a number settled by its place (stage 312) rests on, for the card of a line through it. */
 function placeWords(s: { read: string; to: string; how: "unread" | "misread" | "rival" | "corner"; reads?: number }): string {
@@ -662,6 +667,42 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     const along = list(shown.points.filter((p) => !isCornerWord(p) && !/^\?+$/.test(p.trim())));
     return { label: word, read: label, why: `The word along it was read as both ${a} and ${b}. This sketch draws its walls double (${along}, with ${shown.label.trim()} written clearly along it), and this line is drawn ${line.style}, so it's read as ${word}.` };
   };
+  /**
+   * A wall's word and a fence's word both written along one side, at two places (stage 325, ADR 0328): two writings, neither one read two
+   * ways. The side is drawn as the wall, the boundary where both are written, and the line waits for the surveyor's look. On the owner's
+   * second real job, WF is written along the south side's middle and MW near its end, beside a short double stroke: the reads gave the
+   * side WF on some reads and MW on others, and the printed plan has MW. Only a line of its own words: a neighbour's at a shared corner
+   * isn't counted. In a fixed order, so the reads' order never decides.
+   */
+  const wallAndFence = (line: SketchLine): { label: string; read: string; why: string; kept?: string } | null => {
+    const label = line.label.trim();
+    // Only a line at least two reads drew: one read's stroke across the land (a misread line) picks up the words of the sides it passes.
+    if (!label || (line.style !== "single" && line.style !== "double") || !paths.has(line) || (line.reads ?? 1) < 2) return null;
+    const kindOf = (w: string) => classifyLine(w, "single", codes).kind;
+    const order = (a: { text: string; x: number; y: number }, b: typeof a) => a.text.localeCompare(b.text) || a.x - b.x || a.y - b.y;
+    // One writing read as a wall by one read and as a fence by another is contested, whether or not the merge marked it: it says neither.
+    const all = own(line);
+    const contested = (w: (typeof all)[number]) => Boolean(w.rival) || all.some((o) => o !== w && kindOf(o.text) !== kindOf(w.text) && Math.hypot(o.x - w.x, o.y - w.y) <= WORD_SAME_WRITING);
+    const mine = all.filter((w) => !contested(w));
+    const walls = mine.filter((w) => kindOf(w.text) === "wall").sort(order);
+    const fences = mine.filter((w) => kindOf(w.text) === "fence").sort(order);
+    // Along one side: both nearest the same leg between two numbers (a stroke carried on past an end is its end leg's), so a line through a
+    // corner with a fence's word on one leg and a wall's on the next isn't one side carrying two.
+    const path = paths.get(line)!;
+    const first = line.runsOn === "start" || line.runsOn === "both" ? 1 : 0;
+    const last = Math.max(first, path.length - 2 - (line.runsOn === "end" || line.runsOn === "both" ? 1 : 0));
+    const legOf = (w: { x: number; y: number }) => {
+      let best = 0;
+      for (let k = 1; k + 1 < path.length; k++) if (off(w, [path[k]!, path[k + 1]!]) < off(w, [path[best]!, path[best + 1]!])) best = k;
+      return Math.min(Math.max(best, first), last);
+    };
+    const pair = walls.flatMap((a) => fences.map((b) => ({ a, b }))).find(({ a, b }) => Math.hypot(a.x - b.x, a.y - b.y) > WORD_SAME_WRITING && legOf(a) === legOf(b));
+    if (!pair) return null;
+    const [wall, fence] = [pair.a.text.trim(), pair.b.text.trim()];
+    if (kindOf(label) === "wall") return { label, read: label, kept: fence, why: `${fence} is written along it too, at another place than ${wall}: two words along one side. It's drawn as the wall, ${label}, as the reads gave it. Check which it is on the sketch.` };
+    if (kindOf(label) !== "fence") return null;
+    return { label: wall, read: label, why: `${wall} is written along it as well as ${fence}, at another place: two words along one side. It's drawn as the wall, ${wall}. Check which it is on the sketch.` };
+  };
   // A line whose corner Farbaek settled at a surveyed point by where it's drawn (stage 318, ADR 0322), and whose every leg other lines
   // draw: a double wall's second stroke, turning off a fence's end beside the wall's corner. Drawn once, by those lines, and said on them.
   // Only lines that will be drawn count: every number matched, not dashed, not a road.
@@ -727,7 +768,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       retraced.push(twice);
       continue;
     }
-    const settledWord = wordByStyle(given);
+    const settledWord = wordByStyle(given) ?? wallAndFence(given);
     const line = settledWord && !settledWord.kept ? { ...given, label: settledWord.label } : given;
     const mt = matchLine(line, index);
     if (mt.unmatched.length === 0) for (const [a, b] of mt.corners) if (a.id !== b.id) squares.push({ a, b, line });
@@ -1128,9 +1169,60 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     else if (!takenWidth) ask(p.from, p.file, `The road's width is written on the sketch as ${allWidths[0]!.w}, so it wasn't taken.`, ["Check it on the sketch, and give the width, or survey the road's far edge."], { item: p.id, answeredBy: "road" });
   }
 
+  // ---- A mark's code written beside a number (stage 325, ADR 0328): "EP" beside 3, or "EP3", says point 3 is an electric post, as surveyors
+  // mark one. Only a code of the list's marks and symbols, alone or with that very number, written within `MARK_BESIDE` of the number on
+  // the photo and nearer it than any other number. Decided by the surveyed point, over every photo: one code only is taken.
+  // Never:
+  // - a drawn symbol's own label read again as writing;
+  // - a word along a line of that word (MW, a wall, is a mark on the Survey Department's list);
+  // - a writing in doubt between two readings (read two ways, or another writing of other text at its place);
+  // - beside a number read two ways at its place.
+  const symbolLabels = new Set(drawing.symbols.filter((s) => s.label.trim()).map((s) => `${s.file}|${s.label.trim().toLowerCase()}`));
+  const besides = new Map<string, { point: SurveyPoint; codes: Set<string>; files: Set<string>; as: string }>();
+  const writings = [...(options.labels ?? [])].sort((a, b) => a.file.localeCompare(b.file) || a.text.localeCompare(b.text) || a.x - b.x || a.y - b.y);
+  for (const w of writings) {
+    const m = /^([A-Za-z]{1,4})\s*(\d+[A-Za-z]?)?$/.exec(w.text.trim());
+    const entry = m ? lookupCode(codes, m[1]!) : null;
+    if (!m || !entry || (entry.kind !== "mark" && entry.kind !== "symbol")) continue;
+    if (symbolLabels.has(`${w.file}|${w.text.trim().toLowerCase()}`)) continue;
+    if (drawing.lines.some((l) => l.file === w.file && sameWord(l.label, m[1]!) && paths.has(l) && off(w, paths.get(l)!) <= WORD_ALONG)) continue;
+    // Another reading at its place naming something else contests it; "EP" and "EP3" there name the same mark.
+    const named = (t: string) => (/^([A-Za-z]{1,4})\s*\d*[A-Za-z]?$/.exec(t.trim())?.[1] ?? t.trim()).toLowerCase();
+    if (w.rival || writings.some((o) => o !== w && o.file === w.file && named(o.text) !== named(w.text) && Math.hypot(o.x - w.x, o.y - w.y) <= WORD_SAME_WRITING / 2)) continue;
+    const numbers = (options.placed ?? []).filter((p) => p.file === w.file).map((p) => ({ p, d: Math.hypot(p.x - w.x, p.y - w.y) })).sort((a, b) => a.d - b.d || a.p.label.localeCompare(b.p.label));
+    const nearest = numbers[0];
+    if (!nearest || nearest.d > MARK_BESIDE || (numbers[1] && numbers[1].d <= nearest.d)) continue;
+    if (numbers.some((o) => numberKey(o.p.label) !== numberKey(nearest.p.label) && Math.hypot(o.p.x - nearest.p.x, o.p.y - nearest.p.y) <= WORD_SAME_WRITING / 2)) continue;
+    if (m[2] && numberKey(m[2]) !== numberKey(nearest.p.label)) continue;
+    // The number as written, so a survey's 05 is 05.
+    const r = matchPoint(nearest.p.label, index);
+    if (!r.point) continue;
+    const got = besides.get(r.point.id) ?? { point: r.point, codes: new Set<string>(), files: new Set<string>(), as: nearest.p.label };
+    got.codes.add(entry.code);
+    got.files.add(w.file);
+    besides.set(r.point.id, got);
+  }
+  const writtenBeside = (id: string): CodeEntry | null => {
+    const got = besides.get(id);
+    return got && got.codes.size === 1 ? lookupCode(codes, [...got.codes][0]!) : null;
+  };
+  const marked = new Set<string>();
+  const drawnAt = new Set(drawing.symbols.flatMap((s) => (s.at ? [matchPoint(s.at, index).point?.id ?? ""] : [])).filter(Boolean));
+  // Points where a drawn symbol's own label names its code (EP at 3): another symbol drawn at the same point with no code of its own (a post
+  // a read named BS) adds nothing there, and isn't asked about.
+  const labelledAt = new Set(drawing.symbols.flatMap((s) => (s.at && symbolEntry(s.kind, s.label, codes).fromLabel ? [matchPoint(s.at, index).point?.id ?? ""] : [])).filter(Boolean));
+
   // ---- Symbols: a well drawn at a numbered point.
   for (const s of drawing.symbols) {
-    const { entry, fromLabel, candidates } = symbolEntry(s.kind, s.label, codes);
+    const named = symbolEntry(s.kind, s.label, codes);
+    // A symbol whose own label names no code, at a number with a mark's code written beside it (the post read as BS, the backsight beside
+    // it, with EP written at its number): the code written there names it. Only a code it could be: one of its kind's codes, or any mark
+    // for a post or another symbol the list has no single code for. A well stays a well, and a gate is still asked about.
+    const at = s.at ? matchPoint(s.at, index).point : null;
+    if (!named.fromLabel && at && labelledAt.has(at.id)) continue;
+    const written = !named.fromLabel && at ? writtenBeside(at.id) : null;
+    const beside = written && (named.candidates.some((c) => c.code === written.code) || ((s.kind === "post" || s.kind === "other") && !named.entry && written.kind === "mark")) ? written : null;
+    const { entry, fromLabel, candidates } = beside ? { entry: beside, fromLabel: false, candidates: [beside] } : named;
     if (!s.at) {
       ask([s.id], s.file, `A ${s.kind}${s.label ? ` ("${s.label}")` : ""} is drawn on the sketch with no point number at it.`, ["Its place can't come from the sketch. Survey it, or give the point it's at."]);
       continue;
@@ -1159,6 +1251,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
         ]);
       continue;
     }
+    marked.add(r.point.id);
     proposals.push({
       kind: "symbol",
       id: itemId("symbol", [r.point.id], entry.code),
@@ -1167,13 +1260,46 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       evidence: [
         `A ${s.kind} is drawn on ${s.file} at point ${s.at}${s.label ? `, with "${s.label}" written at it` : ""}.`,
         ...(matchNote(r) ? [matchNote(r)!] : []),
-        ...(fromLabel ? [] : [s.label ? `"${s.label}" names a ${s.kind}, not a code: drawn as the code list's only ${s.kind}, ${entry.code}.` : `Nothing is written at it: drawn as the code list's only ${s.kind}, ${entry.code}.`]),
+        ...(beside
+          ? [`${beside.code} is written beside ${s.at} on the sketch: drawn as ${beside.meaning.toLowerCase()} (${beside.code}).`]
+          : fromLabel
+            ? []
+            : [s.label ? `"${s.label}" names a ${s.kind}, not a code: drawn as the code list's only ${s.kind}, ${entry.code}.` : `Nothing is written at it: drawn as the code list's only ${s.kind}, ${entry.code}.`]),
       ],
-      // Strong only when what's written settles it: its code, or a word for the symbol (well, ළිඳ) with one such code in the list.
-      level: r.how === "exact" && (fromLabel || (s.label !== "" && namesKind(s.kind, s.label))) ? "strong" : "check",
+      // Strong only when what's written settles it: its code, or a word for the symbol (well, ළිඳ) with one such code in the list. A code
+      // written beside its number, where the symbol's own label said something else, waits for a look.
+      level: r.how === "exact" && !beside && (fromLabel || (s.label !== "" && namesKind(s.kind, s.label))) ? "strong" : "check",
       code: entry.code,
       meaning: entry.meaning,
       point: r.point,
+    });
+  }
+
+  // A mark's code written beside a number with no symbol read there (stage 325): the mark is drawn at that point, waiting for a look. A mark
+  // only: a well or another symbol is drawn where the sketch draws it. Different codes beside one number, on its photos, are asked about.
+  for (const [id, got] of [...besides.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (marked.has(id) || drawnAt.has(id)) continue;
+    const file = [...got.files].sort()[0]!;
+    if (got.codes.size !== 1) {
+      ask([], file, `Different marks are written beside ${got.point.pointId} on the sketch: ${list([...got.codes].sort())}.`, ["Nothing is drawn at the point. Correct the sketch, or give its mark on the Lots step."]);
+      continue;
+    }
+    const entry = lookupCode(codes, [...got.codes][0]!)!;
+    if (entry.kind !== "mark") continue;
+    const own = lookupCode(codes, codeOf(got.point.code));
+    if (own && (own.kind === "mark" || own.kind === "symbol")) continue;
+    const r = matchPoint(got.as, index);
+    marked.add(id);
+    proposals.push({
+      kind: "symbol",
+      id: itemId("symbol", [id], entry.code),
+      from: [],
+      file,
+      evidence: [`${entry.code} is written beside ${got.point.pointId} on ${file}: drawn as ${entry.meaning.toLowerCase()} (${entry.code}) at the point.`, ...(matchNote(r) ? [matchNote(r)!] : [])],
+      level: "check",
+      code: entry.code,
+      meaning: entry.meaning,
+      point: got.point,
     });
   }
 

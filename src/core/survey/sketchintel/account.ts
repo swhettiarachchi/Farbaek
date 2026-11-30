@@ -11,7 +11,8 @@ import { pointSegmentDistance } from "../geometry";
 import type { SurveyPoint } from "../parcel";
 import type { Finding } from "../qc";
 import { auditLots, coordinatesOnSketch } from "./audit";
-import { correctedReadings } from "./corrected";
+import { correctedReadings, numberKey } from "./corrected";
+import { MARK_BESIDE } from "./interpret";
 import { placedNumbers } from "./findings";
 import { photoPlaces } from "./placement";
 
@@ -97,6 +98,16 @@ export function accountForSketch(doc: SurveyDocument, points: readonly SurveyPoi
     }
     // A code written at a point the plan marks with it (EP at 3).
     if (r.near && (doc.symbols ?? []).some((s) => words(s.code) === words(text) && byId.get(s.point)?.pointId === r.near)) return { ...base, as: `the ${text} at point ${r.near}` };
+    // A mark's code written beside a number the plan marks with it (stage 325): "EP", or "EP3", beside 3.
+    const mark = /^([A-Za-z]{1,4})\s*(\d+[A-Za-z]?)?$/.exec(text);
+    if (mark && r.photo) {
+      const nearest = readings
+        .filter((p) => p.kind === "point" && p.photo && p.file === r.file)
+        .map((p) => ({ label: p.text.trim(), d: Math.hypot(p.photo!.x - r.photo!.x, p.photo!.y - r.photo!.y) }))
+        .sort((a, b) => a.d - b.d || a.label.localeCompare(b.label))[0];
+      const at = nearest && nearest.d <= MARK_BESIDE && (!mark[2] || numberKey(mark[2]) === numberKey(nearest.label)) ? nearest.label : null;
+      if (at && (doc.symbols ?? []).some((s) => words(s.code) === words(mark[1]!) && numberKey(byId.get(s.point)?.pointId ?? "") === numberKey(at))) return { ...base, as: `the ${mark[1]} at point ${at}` };
+    }
     return { ...base, as: null };
   });
   // One writing read two ways: the reading the plan doesn't take is accounted for by the one it does, written at the same place.
