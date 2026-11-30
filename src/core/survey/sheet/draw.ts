@@ -185,6 +185,11 @@ export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): voi
     // Measured on a practising surveyor's plan (ADR 0269): wall codes about 0.6 of the small lettering, beside a tick.
     // A building's code (P) stays at the small lettering; only a line's code shrinks beside its tick.
     const size = ticked ? (f.closed ? ctx.sizes.small : ctx.sizes.small * 0.6) : ctx.sizes.label;
+    // A line shorter on paper than its word isn't lettered (stage 326, ADR 0329): a post shot twice 12 cm apart, with a stroke and WF
+    // drawn between the shots, put the word on the lot's corner at 1:500. The line is still drawn, and its code is still the line's, in
+    // the legend and the DXF.
+    const paperLength = page.slice(1).reduce((s, q, i) => s + Math.hypot(q[0] - page[i]![0], q[1] - page[i]![1]), 0);
+    if (!f.closed && paperLength < textWidth(f.code, size)) continue;
     if (f.closed && page.length >= 3) {
       const mx = page.reduce((s, p) => s + p[0], 0) / page.length;
       const my = page.reduce((s, p) => s + p[1], 0) / page.length;
