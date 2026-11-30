@@ -79,9 +79,15 @@ describe("words on the plan", () => {
 });
 
 describe("a symbol given to a point", () => {
-  it("isn't listed in the Reference at a lot's corner, where it isn't drawn", () => {
+  it("is lettered at a lot's corner when it's a mark, and listed in the Reference (stage 329); a symbol there isn't", () => {
+    // A mark the sketch gives a corner (a boundary stone, BS, beside it) is lettered as the corner's own code would be.
     const d = doc((x) => void (x.symbols = [{ id: "s1", code: "EP", point: id("1") }]));
-    expect(plan(d).sheet.pages[0]!.items.some((i) => i.kind === "text" && i.text === "Electric Post")).toBe(false);
+    const items = plan(d).sheet.pages[0]!.items;
+    expect(items.some((i) => i.kind === "text" && i.entity === `mark:${id("1")}` && i.text === "EP")).toBe(true);
+    expect(items.some((i) => i.kind === "text" && i.text === "Electric Post")).toBe(true);
+    // A well given at a corner: the corner is drawn as a corner (stage 255), and the well isn't listed.
+    const well = doc((x) => void (x.symbols = [{ id: "s1", code: "Well", point: id("1") }]));
+    expect(plan(well).sheet.pages[0]!.items.some((i) => i.kind === "text" && i.entity === `mark:${id("1")}`)).toBe(false);
   });
 
   it("draws the point as that mark and lists it in the Reference, the point unchanged", () => {

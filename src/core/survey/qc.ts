@@ -11,11 +11,12 @@ import { sketchCheckFindings } from "./sketchintel/verify";
 import { cornerFits, neighbours } from "./construct";
 import { sketchFindings } from "./autosurvey/sketch";
 import { interpretDocument, sketchQuestionFindings } from "./sketchintel/findings";
-import { codeOf, codesAreCommonList, codesAreDsrList, lookupCode } from "./codes";
+import { codesAreCommonList, codesAreDsrList, lookupCode } from "./codes";
 import type { CrsRecord } from "./crs";
 import { implausiblePoints, looksSwapped } from "./crs";
 import { legIndex, lotName, unreviewed, type SurveyDocument } from "./document";
 import { sidedRoadEdge } from "./codehints";
+import { cornerCode } from "./sheet/draw";
 import { autoDoubt, doubtContext } from "./exceptions";
 import { codeReport } from "./fieldToFinish";
 import { GRAMMAR } from "./grammar";
@@ -509,7 +510,8 @@ export function checkSurvey(input: QcInput): Finding[] {
     });
   }
   const usedCodes = new Set<string>();
-  for (const r of input.lots.lots) for (const v of r.parcel?.vertices ?? []) if (codeOf(v.code)) usedCodes.add(codeOf(v.code));
+  // What each corner is lettered with (cornerCode): its own code, or a mark the sketch gives it (stage 329).
+  for (const r of input.lots.lots) for (const v of r.parcel?.vertices ?? []) if (cornerCode(doc, v)) usedCodes.add(cornerCode(doc, v));
   const unknown = [...usedCodes].filter((c) => !lookupCode(doc.codes, c));
   if (unknown.length > 0) {
     add({ code: "MARK_CODE_NOT_IN_LEGEND", severity: "information", message: `Corner codes not in the code library: ${unknown.slice(0, 6).join(", ")}${unknown.length > 6 ? "…" : ""}.`, target: { kind: "field", id: "codes" }, action: "Add them to the code library so the Reference explains them.", blocks: [] });

@@ -3,14 +3,18 @@ import { describe, expect, it } from "vitest";
 import { codesAreCommonList, commonCodes, COMMON_CODES, DSR_CODES, lookupCode } from "./codes";
 import { classifyArea, classifyLine } from "./sketchintel/classify";
 
+/** The common list as it was before stage 329: dashed fences and drains, a ticked bank, and no boundary stone. */
+const OLD_STYLES: Record<string, "dashed" | "ticked"> = { B: "ticked", EDn: "dashed", MDn: "dashed", LF: "dashed", WF: "dashed", WLF: "dashed" };
+const before329 = () => COMMON_CODES.filter((c) => c.code !== "BS").map((c) => ({ ...c, ...(OLD_STYLES[c.code] ? { line: OLD_STYLES[c.code]! } : {}) }));
+
 describe("the common list's wire fence", () => {
-  it("draws WF, as a surveyor's Reference writes it, as a dashed fence line", () => {
-    expect(lookupCode(commonCodes(), "WF")).toEqual({ code: "WF", meaning: "Wire Fence", kind: "line", line: "dashed", legend: true });
+  it("draws WF, as a surveyor's Reference writes it, as a fence line, solid as his print draws it (stage 329)", () => {
+    expect(lookupCode(commonCodes(), "WF")).toEqual({ code: "WF", meaning: "Wire Fence", kind: "line", line: "solid", legend: true });
     expect(classifyLine("WF", "single", commonCodes()).kind).toBe("fence");
   });
 
   it("keeps a plan given the list before it on the common list, and one the surveyor changed off it", () => {
-    const before = COMMON_CODES.filter((c) => c.code !== "WF" && !["WLF", "IP", "IR", "Br"].includes(c.code)).map((c) => ({ ...c }));
+    const before = before329().filter((c) => c.code !== "WF" && !["WLF", "IP", "IR", "Br"].includes(c.code));
     expect(codesAreCommonList(commonCodes())).toBe(true);
     expect(codesAreCommonList(before)).toBe(true);
     expect(codesAreCommonList(before.slice(1))).toBe(false);
@@ -57,8 +61,10 @@ describe("the codes a practising surveyor's own Reference legends add (stage 327
   });
 
   it("keeps a plan given the list just before them on the common list", () => {
-    const justBefore = COMMON_CODES.filter((c) => !["WLF", "IP", "IR", "Br"].includes(c.code)).map((c) => ({ ...c }));
+    const justBefore = before329().filter((c) => !["WLF", "IP", "IR", "Br"].includes(c.code));
     expect(codesAreCommonList(justBefore)).toBe(true);
+    // And the list as stage 327 gave it, just before stage 329.
+    expect(codesAreCommonList(before329())).toBe(true);
     // A list the surveyor changed, though it carries the new codes, isn't the common list.
     expect(codesAreCommonList(commonCodes().map((c) => (c.code === "IR" ? { ...c, meaning: "Iron Rod" } : c)))).toBe(false);
   });

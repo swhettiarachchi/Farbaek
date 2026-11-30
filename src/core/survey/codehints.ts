@@ -74,8 +74,11 @@ export function oneApart(a: string, b: string): boolean {
 }
 
 const words = (meaning: string) => meaning.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-/** What a press would add, apart from the code: two suggestions that add the same are one. */
-const adds = (e: CodeEntry) => [e.meaning.trim().toLowerCase(), e.kind, e.line, e.legend].join("\u0000");
+/**
+ * What a press would add, apart from the code and how its line is drawn: two suggestions of one meaning and kind are one, the first
+ * offered (the plan's own list's before another), so an earth drain drawn solid on one list and dashed on another is offered once.
+ */
+const adds = (e: CodeEntry) => [e.meaning.trim().toLowerCase(), e.kind, e.legend].join("\u0000");
 
 /** Up to three suggestions for an unknown code, strongest first, never two of the same entry. */
 export function codeHints(code: string, library: readonly CodeEntry[]): CodeHint[] {

@@ -20,8 +20,9 @@ import type { DrawingFeature } from "../document";
 import { area, distance, orient, pointSegmentDistance, segmentsIntersect, signedArea, type Point } from "../geometry";
 import type { SurveyPoint } from "../parcel";
 import { roadWidth } from "../roads";
+import { sinhalaEntry } from "../sinhala-codes";
 import { printable } from "./apply";
-import { buildingEntry, classifyArea, classifyLine, isRoadName, LAYER_OF, namesKind, symbolEntry, type LineKind, type SketchHabit } from "./classify";
+import { asThing, buildingEntry, classifyArea, classifyLine, isRoadName, LAYER_OF, namesKind, symbolEntry, type LineKind, type SketchHabit } from "./classify";
 import type { SketchArea, SketchDrawing, SketchLine } from "./drawing";
 import { numbersBeside } from "./beside";
 import { numberKey } from "./corrected";
@@ -235,6 +236,12 @@ const WORD_SAME_WRITING = 60;
  * from 3, and 2, the next number, is 58 away.
  */
 export const MARK_BESIDE = 60;
+
+/**
+ * How many times nearer its number than any other number a mark's code must be written to be that number's mark (stage 329): EP on the
+ * second real job is 18 from 3 and 58 from 2. BS there is written over a box between 11, 3 and 2, 23 from 11 and 37 from 3: no number's.
+ */
+export const MARK_NEARER = 2;
 
 /** What a number settled by its place (stage 312) rests on, for the card of a line through it. */
 function placeWords(s: { read: string; to: string; how: "unread" | "misread" | "rival" | "corner"; reads?: number }): string {
@@ -670,7 +677,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     });
   const isWall = (word: string) => classifyLine(word, "single", codes).kind === "wall";
   const clear = (w: { rival?: string; certain?: boolean }) => !w.rival && w.certain !== false;
-  const sameWord = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const sameWord = (a: string, b: string) => a.trim().normalize("NFC").toLowerCase() === b.trim().normalize("NFC").toLowerCase();
   // A wall's word written clearly (read the same by every read, with no doubt) along a double line of that word: this sketch draws walls
   // double. Unless a single line of a wall's word has one written clearly along it too, away from every double one (its other stroke).
   const wallsDouble = new Map<string, SketchLine>();
@@ -1364,14 +1371,19 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   // - a word along a line of that word (MW, a wall, is a mark on the Survey Department's list);
   // - a writing in doubt between two readings (read two ways, or another writing of other text at its place);
   // - beside a number read two ways at its place.
-  const symbolLabels = new Set(drawing.symbols.filter((s) => s.label.trim()).map((s) => `${s.file}|${s.label.trim().toLowerCase()}`));
+  const symbolLabels = new Set(drawing.symbols.filter((s) => s.label.trim()).map((s) => `${s.file}|${s.label.trim().normalize("NFC").toLowerCase()}`));
   const besides = new Map<string, { point: SurveyPoint; codes: Set<string>; files: Set<string>; as: string }>();
+  // A mark's code written near numbers but beside none of them clearly (stage 329), once a code a photo: asked about, never drawn.
+  const unplaced: { file: string; code: string; text: string; near: string[] }[] = [];
   const writings = [...(options.labels ?? [])].sort((a, b) => a.file.localeCompare(b.file) || a.text.localeCompare(b.text) || a.x - b.x || a.y - b.y);
   for (const w of writings) {
-    const m = /^([A-Za-z]{1,4})\s*(\d+[A-Za-z]?)?$/.exec(w.text.trim());
-    const entry = m ? lookupCode(codes, m[1]!) : null;
+    const latin = /^([A-Za-z]{1,4})\s*(\d+[A-Za-z]?)?$/.exec(w.text.trim());
+    // A Survey Department's Sinhala code written whole (වික, an electric post) is the list's code of its meaning (stage 329).
+    const si = latin ? null : sinhalaEntry(w.text, codes);
+    const m: readonly [string, string, string | undefined] | null = latin ? [latin[0], latin[1]!, latin[2]] : si ? [w.text.trim(), w.text.trim(), undefined] : null;
+    const entry = latin ? lookupCode(codes, latin[1]!) : (si?.entry ?? null);
     if (!m || !entry || (entry.kind !== "mark" && entry.kind !== "symbol")) continue;
-    if (symbolLabels.has(`${w.file}|${w.text.trim().toLowerCase()}`)) continue;
+    if (symbolLabels.has(`${w.file}|${w.text.trim().normalize("NFC").toLowerCase()}`)) continue;
     if (drawing.lines.some((l) => l.file === w.file && sameWord(l.label, m[1]!) && paths.has(l) && off(w, paths.get(l)!) <= WORD_ALONG)) continue;
     // Another reading at its place naming something else contests it; "EP" and "EP3" there name the same mark.
     const named = (t: string) => (/^([A-Za-z]{1,4})\s*\d*[A-Za-z]?$/.exec(t.trim())?.[1] ?? t.trim()).toLowerCase();
@@ -1381,6 +1393,14 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     if (!nearest || nearest.d > MARK_BESIDE || (numbers[1] && numbers[1].d <= nearest.d)) continue;
     if (numbers.some((o) => numberKey(o.p.label) !== numberKey(nearest.p.label) && Math.hypot(o.p.x - nearest.p.x, o.p.y - nearest.p.y) <= WORD_SAME_WRITING / 2)) continue;
     if (m[2] && numberKey(m[2]) !== numberKey(nearest.p.label)) continue;
+    // Not clearly beside one number within reach (MARK_NEARER): asked about, never drawn at the nearest (stage 329). Only a mark: a
+    // symbol is drawn where the sketch draws it, never from writing alone.
+    if (!m[2] && numbers[1] && numbers[1].d <= MARK_BESIDE && numbers[1].d < MARK_NEARER * nearest.d) {
+      if (entry.kind !== "mark") continue;
+      const near = [...new Set(numbers.filter((n) => n.d <= MARK_BESIDE).map((n) => n.p.label))];
+      if (!unplaced.some((u) => u.file === w.file && u.code === entry.code)) unplaced.push({ file: w.file, code: entry.code, text: w.text.trim(), near });
+      continue;
+    }
     // The number as written, so a survey's 05 is 05.
     const r = matchPoint(nearest.p.label, index);
     if (!r.point) continue;
@@ -1388,6 +1408,10 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     got.codes.add(entry.code);
     got.files.add(w.file);
     besides.set(r.point.id, got);
+  }
+  for (const u of unplaced) {
+    const e = lookupCode(codes, u.code)!;
+    ask([], u.file, `${u.text} is written on the sketch near ${list(u.near)}, but not clearly beside any one of them, so ${e.meaning.toLowerCase()} (${e.code}) isn't drawn.`, ["Check the sketch. Survey it, or give the point it's at."]);
   }
   const writtenBeside = (id: string): CodeEntry | null => {
     const got = besides.get(id);
@@ -1407,8 +1431,13 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     // for a post or another symbol the list has no single code for. A well stays a well, and a gate is still asked about.
     const at = s.at ? matchPoint(s.at, index).point : null;
     if (!named.fromLabel && at && labelledAt.has(at.id)) continue;
-    const written = !named.fromLabel && at ? writtenBeside(at.id) : null;
-    const beside = written && (named.candidates.some((c) => c.code === written.code) || ((s.kind === "post" || s.kind === "other") && !named.entry && written.kind === "mark")) ? written : null;
+    // A symbol whose own label names one mark, at a number with another mark's code written beside it (stage 329): on the second real
+    // job, a read put the box labelled BS, a boundary stone beside corner 2, at 3, where EP is written. What's written at the number
+    // names it, and where the label's mark is, is asked.
+    const other = named.fromLabel && named.entry?.kind === "mark" && at ? writtenBeside(at.id) : null;
+    const contested = other && other.kind === "mark" && other.code !== named.entry!.code ? other : null;
+    const written =contested ?? (!named.fromLabel && at ? writtenBeside(at.id) : null);
+    const beside = contested ?? (written && (named.candidates.some((c) => c.code === written.code) || ((s.kind === "post" || s.kind === "other") && !named.entry && written.kind === "mark")) ? written : null);
     const { entry, fromLabel, candidates } = beside ? { entry: beside, fromLabel: false, candidates: [beside] } : named;
     if (!s.at) {
       ask([s.id], s.file, `A ${s.kind}${s.label ? ` ("${s.label}")` : ""} is drawn on the sketch with no point number at it.`, ["Its place can't come from the sketch. Survey it, or give the point it's at."]);
@@ -1438,6 +1467,11 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
         ]);
       continue;
     }
+    // Drawn as what's written beside the number: where the label's own mark is, is asked (stage 329).
+    if (contested)
+      ask([s.id], s.file, `A ${s.kind} with "${s.label}" written at it is drawn at point ${s.at} on the sketch, but ${contested.code} is written beside ${s.at}: it's drawn as ${asThing(contested.meaning)} (${contested.code}). Where the ${named.entry!.meaning.toLowerCase()} (${named.entry!.code}) is isn't settled, so it isn't drawn.`, [
+        "Check the sketch. Survey it, or give the point it's at.",
+      ]);
     marked.add(r.point.id);
     proposals.push({
       kind: "symbol",
@@ -1502,8 +1536,11 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   for (const a of drawing.areas) {
     const c = classifyArea(a.label, codes);
     if (c.kind !== "building") continue;
-    // Its code: the one written, else the code list's only building (P, Permanent Building), said as such.
-    const listed = c.code ? null : buildingEntry(codes);
+    // Its code: the one written, else the code list's only building (P, Permanent Building), said as such. Never for a Survey Department's
+    // Sinhala code the list has no code for (තා, a temporary building, where the list's T is a toilet): drawn without a code, and asked.
+    const unlisted = !c.code && sinhalaEntry(a.label, codes) !== null;
+    const listed = c.code || unlisted ? null : buildingEntry(codes);
+    if (unlisted) ask([a.id], a.file, `${c.why[0]!.toUpperCase()}${c.why.slice(1)}: the building is drawn without a code.`, ["Add it to the code list, then read the sketch again."]);
     const code = c.code?.code ?? listed?.code ?? "";
     const codeSaid = listed ? [`Drawn as the code list's only building, ${listed.meaning} (${listed.code}).`] : [];
     const around = roundOff(a.around);

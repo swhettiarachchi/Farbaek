@@ -8,6 +8,7 @@ import { checkSketch } from "../autosurvey/sketch";
 import type { CrsRecord } from "../crs";
 import { drawnPointIds, type SurveyDocument } from "../document";
 import { pointSegmentDistance } from "../geometry";
+import { sinhalaEntry } from "../sinhala-codes";
 import type { SurveyPoint } from "../parcel";
 import type { Finding } from "../qc";
 import { auditLots, coordinatesOnSketch } from "./audit";
@@ -45,7 +46,9 @@ export function accountForSketch(doc: SurveyDocument, points: readonly SurveyPoi
   const dates = new Map(sketchDatesOf(doc).flatMap((d) => d.written.split(" or ").map((x) => [x.trim(), d.iso === doc.sheet.surveyDate] as const)));
   const coordinates = coordinatesOnSketch(doc, points);
   const areas = new Map(auditLots(doc, points).flatMap((a) => (a.written ? [[a.written.text, a] as const] : [])));
-  const words = (s: string) => s.trim().toLowerCase();
+  const words = (s: string) => s.trim().normalize("NFC").toLowerCase();
+  /** A code as the plan writes it: a Survey Department's Sinhala code (කවැ) is the plan's code of its meaning (WF), stage 329. */
+  const asCode = (s: string) => sinhalaEntry(s, doc.codes)?.entry?.code ?? s;
   const named = new Set([...doc.roads.map((r) => words(r.name)), ...doc.adjoining.map((a) => words(a.text)), ...Object.values(doc.sheet.boundaries).map(words)].filter(Boolean));
   // Each plan line's path on each photo, by the fit.
   const placed = placedNumbers(readings);
@@ -59,7 +62,7 @@ export function accountForSketch(doc: SurveyDocument, points: readonly SurveyPoi
     if (!place) return null;
     let best: { d: number; name: string } | null = null;
     for (const f of doc.features) {
-      if (words(f.code) !== words(word)) continue;
+      if (words(f.code) !== words(asCode(word))) continue;
       const fp = f.points.map((id) => byId.get(id)).filter((p): p is SurveyPoint => Boolean(p));
       if (fp.length < 2) continue;
       const path = fp.map(place);
@@ -97,9 +100,11 @@ export function accountForSketch(doc: SurveyDocument, points: readonly SurveyPoi
       if (line) return { ...base, as: `the word along ${line}` };
     }
     // A code written at a point the plan marks with it (EP at 3).
-    if (r.near && (doc.symbols ?? []).some((s) => words(s.code) === words(text) && byId.get(s.point)?.pointId === r.near)) return { ...base, as: `the ${text} at point ${r.near}` };
+    if (r.near && (doc.symbols ?? []).some((s) => words(s.code) === words(asCode(text)) && byId.get(s.point)?.pointId === r.near)) return { ...base, as: `the ${asCode(text)} at point ${r.near}` };
     // A mark's code written beside a number the plan marks with it (stage 325): "EP", or "EP3", beside 3.
-    const mark = /^([A-Za-z]{1,4})\s*(\d+[A-Za-z]?)?$/.exec(text);
+    // A Sinhala mark (වික) counts as the plan's code of its meaning, with no number of its own (stage 329).
+    const sinhala = asCode(text) !== text ? asCode(text) : null;
+    const mark = sinhala ? ([text, sinhala, undefined] as const) : /^([A-Za-z]{1,4})\s*(\d+[A-Za-z]?)?$/.exec(text);
     if (mark && r.photo) {
       const nearest = readings
         .filter((p) => p.kind === "point" && p.photo && p.file === r.file)
