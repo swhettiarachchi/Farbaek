@@ -47,7 +47,7 @@ const LAYER_STYLE: Record<LayerId, { color: number; ltype: "CONTINUOUS" | "DASHE
   TITLE: { color: 7, ltype: "CONTINUOUS" },
 };
 
-/** The sheet's small lettering, mm of paper, as the DXF writes small text: a clitch stands as tall as it (stage 332). */
+/** The sheet's small lettering, mm of paper, as the DXF writes small text: a clitch is sized from it, as on the sheet (stage 332). */
 const DXF_SMALL_MM = 1.9;
 
 export interface DxfInput {

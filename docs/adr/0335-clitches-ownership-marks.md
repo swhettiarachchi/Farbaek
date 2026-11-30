@@ -45,7 +45,7 @@ No published source names the convention (a search on 2026-11-30 found none). It
 
   The editor and the comparison say it in those words.
 - **Drawn from the ground every time** (`sheet/clitches.ts`, both layouts):
-  - It uses the S stage 261 measured, as tall as the plan's small lettering on paper at any scale, times its size.
+  - It uses the shape of the S stage 261 measured. A half reaches 0.85 of the plan's small lettering from its line, and the whole S twice that, on paper at any scale, times its size. That's measured on his print of plan 2936: a half about as far from its line as the wall's code is tall.
   - Left is worked out on the ground and carried to the page, so a new scale, paper, orientation or several sheets keeps it on its land.
   - A line drawn as the lot's side it runs along has its clitch on that side.
   - It's drawn on its line's layer, so it hides and locks with the line. A well's is on Boundary marks.

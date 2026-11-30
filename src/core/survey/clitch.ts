@@ -211,8 +211,12 @@ export function clitchStroke(kind: "half" | "full", c: readonly [number, number]
   });
 }
 
-/** A clitch's half height, mm of paper, at the usual size: half the plan's small lettering, so the whole S stands as tall as it. */
-export const clitchHalfHeight = (smallMm: number, c: Pick<Clitch, "size">) => (smallMm / 2) * (c.size ?? 1);
+/**
+ * A clitch's half height, mm of paper, at the usual size: measured on the surveyor's print of plan 2936 (photo of 2026-11-30), a half
+ * reaches about as far from its line as the wall's code is tall, and the whole S stands about twice that.
+ */
+export const CLITCH_HALF_OF_SMALL = 0.85;
+export const clitchHalfHeight = (smallMm: number, c: Pick<Clitch, "size">) => smallMm * CLITCH_HALF_OF_SMALL * (c.size ?? 1);
 
 /** A clitch named in a list: "Half on 2 to 4", "Full on the well at 7". */
 export function clitchName(c: Clitch, num: (id: string) => string | undefined): string {

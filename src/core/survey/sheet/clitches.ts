@@ -65,12 +65,23 @@ export function clitchOnPage(ctx: DrawCtx, c: Clitch): { points: Page[]; layer: 
   return { points: clitchStroke(c.kind, centre, u, n, h, c.mirror === true), layer: leg.layer };
 }
 
-/** The plan's clitches, each with its line's layer: hidden with it. Labels placed after keep clear of them. */
-export function drawClitches(ctx: DrawCtx): void {
-  for (const c of ctx.doc.clitches ?? []) {
+/** The clitches as they'll be drawn, each with its line's layer: hidden with it. */
+function shown(ctx: DrawCtx): { c: Clitch; points: Page[]; layer: LayerId }[] {
+  return (ctx.doc.clitches ?? []).flatMap((c) => {
     const drawn = clitchOnPage(ctx, c);
-    if (!drawn || !visible(ctx.doc, drawn.layer)) continue;
-    ctx.out.push({ kind: "path", points: drawn.points, closed: false, width: ctx.lines.thin, color: "ink", layer: drawn.layer, entity: `clitch:${c.id}` });
-    for (let i = 0; i + 1 < drawn.points.length; i += 2) ctx.placer.segment(drawn.points[i]!, drawn.points[Math.min(i + 2, drawn.points.length - 1)]!);
-  }
+    return drawn && visible(ctx.doc, drawn.layer) ? [{ c, ...drawn }] : [];
+  });
+}
+
+/**
+ * Their room, kept before the lines' codes are placed (as on the surveyor's plans, a code is written beside its line's clitch, never over
+ * it): called before the lines are drawn, so every label placed after keeps clear.
+ */
+export function reserveClitches(ctx: DrawCtx): void {
+  for (const { points } of shown(ctx)) for (let i = 0; i + 1 < points.length; i += 2) ctx.placer.segment(points[i]!, points[Math.min(i + 2, points.length - 1)]!);
+}
+
+/** The plan's clitches, on their lines' layers. Their room was kept by `reserveClitches`. */
+export function drawClitches(ctx: DrawCtx): void {
+  for (const { c, points, layer } of shown(ctx)) ctx.out.push({ kind: "path", points, closed: false, width: ctx.lines.thin, color: "ink", layer, entity: `clitch:${c.id}` });
 }

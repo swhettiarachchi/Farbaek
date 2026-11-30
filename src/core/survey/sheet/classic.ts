@@ -13,7 +13,7 @@
  * nothing smaller fits.
  */
 import { BEARING_CONVENTION } from "../angles";
-import { drawClitches } from "./clitches";
+import { drawClitches, reserveClitches } from "./clitches";
 import { drawDimensions } from "./dimensions";
 import { codesAreCommonList } from "../codes";
 import { lotName, PAPER_SIZES, type PaperSize } from "../document";
@@ -340,6 +340,8 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     drawRoads(ctx, doc.roads);
     drawLots(ctx, input.lots, { legLabels: doc.settings.faceDimensions, highlight: extract?.id ?? null, secondDecimals: doc.settings.secondDecimals, distanceDecimals: doc.settings.distanceDecimals, scheduled: input.scheduledLegs?.keys });
     const first = input.lots.lots.find((r) => r.parcel && r.parcel.vertices.length >= 3)?.parcel;
+    // The clitches' room first (stage 332), so the lines' codes are written beside them, never over them.
+    reserveClitches(ctx);
     drawFeatures(ctx, first ? atPage(ctx, first.labelAt) : null);
     drawCorners(ctx, input.lots, { numbers: doc.settings.faceDimensions, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);

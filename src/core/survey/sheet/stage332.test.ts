@@ -124,7 +124,7 @@ describe("a clitch on the sheet", () => {
     expect(stroke(d, "c1")!.points.slice(1).every((p) => p[1] < southY(d))).toBe(true);
   });
 
-  it("draws a full one across the line, as tall as the small lettering, at any scale", () => {
+  it("draws a full one across the line, its size on paper the same at any scale", () => {
     const tall = (d: SurveyDocument) => {
       const ys = stroke(d, "c1")!.points.map((p) => p[1]);
       return Math.max(...ys) - Math.min(...ys);
@@ -228,8 +228,8 @@ describe("a clitch in the DXF and the comparison", () => {
     expect(added).toHaveLength(7);
     expect(added[0]![1]).toBeCloseTo(N0, 6);
     expect(added.slice(1).every(([, n]) => n > N0)).toBe(true);
-    // Half the small lettering (1.9 mm) at 1:500: 0.475 m.
-    expect(Math.max(...added.map(([, n]) => n)) - N0).toBeCloseTo(0.475, 3);
+    // 0.85 of the small lettering (1.9 mm) at 1:500: 0.8075 m.
+    expect(Math.max(...added.map(([, n]) => n)) - N0).toBeCloseTo(0.8075, 3);
     const well = vertices(doc({ clitches: [{ id: "c1", kind: "full", point: id("11"), bearing: 0 }] }), "BOUNDARY_MARKS").slice(vertices(doc(), "BOUNDARY_MARKS").length);
     expect(well).toHaveLength(13);
     expect(well[6]![1] - (N0 + 15)).toBeCloseTo((SYMBOL_R_MM * 500) / 1000, 6);
