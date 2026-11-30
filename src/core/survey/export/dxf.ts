@@ -20,7 +20,7 @@ import { legIndex, type LayerId, type SurveyDocument } from "../document";
 import type { PlanLots } from "../lots";
 import type { SurveyPoint } from "../parcel";
 import { roadCentreline } from "../roads";
-import { RUN_ON_MM, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
+import { RUN_ON_MM, cornerCode, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
 import { sketchNumbers } from "../sketchintel/number-sides";
 import { TOUCH_TOLERANCE_M } from "../geometry";
 import { clearOfLines, landAt } from "../sheet/number-place";
@@ -197,8 +197,11 @@ export function writeDxf(input: DxfInput): string {
         w.pair(20, num(p.n));
         w.pair(30, num(p.z ?? 0));
       });
-      const coded = numberAt(p, p.code && p.code.trim() ? p.code.trim() : null);
-      if (!coded && p.code && p.code.trim()) text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), p.code.trim(), h(1.9), 0, false);
+      // Its code as recorded, or a mark the sketch gives it, as the sheet letters it (cornerCode, stage 329).
+      const mark = cornerCode(doc, p);
+      const label = mark && mark !== codeOf(p.code) ? mark : p.code && p.code.trim() ? p.code.trim() : null;
+      const coded = numberAt(p, label);
+      if (!coded && label) text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), label, h(1.9), 0, false);
     }
     parcel.legs.forEach((leg0, i) => {
       // A curve (ADR 0276) is labelled once, along its chord: the chord's bearing and distance, its radius and its length along the arc.

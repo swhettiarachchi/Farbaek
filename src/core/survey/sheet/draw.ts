@@ -10,7 +10,7 @@
 import { formatDms, toDms } from "../angles";
 import { curveOfLeg, densifyCurve } from "../lotcurves";
 import { densify } from "../arcs";
-import { codeOf, lookupCode } from "../codes";
+import { codeOf, entryFor, lookupCode } from "../codes";
 import type { Adjoining, LayerId, Road, SurveyDocument } from "../document";
 import { roadWidthText } from "../formats";
 import { TOUCH_TOLERANCE_M, type Point } from "../geometry";
@@ -775,7 +775,7 @@ export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boole
     [dx, dy] = d > 0 ? [dx / d, dy / d] : [0, -1];
     const lines: { value: string; size: number; layer: SceneLayer; entity: string; weight: "regular" | "bold"; color: SceneColor }[] = [];
     if (opts.numbers && visible(doc, "POINT_NUMBERS")) lines.push({ value: p.pointId, size: ctx.sizes.label, layer: "POINT_NUMBERS", entity: `pt:${p.id}`, weight: "bold", color: "ink" });
-    const code = codeOf(p.code);
+    const code = cornerCode(doc, p);
     if (code && visible(doc, "BOUNDARY_MARKS")) lines.push({ value: code, size: ctx.sizes.small, layer: "BOUNDARY_MARKS", entity: `mark:${p.id}`, weight: "regular", color: opts.numbers ? "muted" : "ink" });
     if (lines.length === 0) continue;
     const blockH = lines.reduce((s, l) => s + l.size * 1.15, 0);
@@ -935,6 +935,20 @@ export function pointsOnLines(doc: SurveyDocument, shown: boolean): Set<string> 
     ...(on("ROADS") ? doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]) : []),
     ...(on("BOUNDARY_MARKS") ? (doc.symbols ?? []).map((s) => s.point) : []),
   ]);
+}
+
+/**
+ * The code a lot's corner is lettered with: its own mark's, as the instrument recorded it; else a mark the plan gives it from the sketch
+ * (stage 329: a boundary stone, BS, drawn at the corner); else its own code as recorded. A symbol given at a corner (a well) isn't: the
+ * corner is drawn as a corner (stage 255).
+ */
+export function cornerCode(doc: SurveyDocument, p: SurveyPoint): string {
+  const own = codeOf(p.code);
+  // Its own entry as the instrument's code names it, a numbered mark too (St1 is a stake).
+  const ownEntry = own ? entryFor(doc.codes, p.code) : null;
+  if (ownEntry && (ownEntry.kind === "mark" || ownEntry.kind === "symbol")) return own;
+  const given = lookupCode(doc.codes, (doc.symbols ?? []).find((x) => x.point === p.id)?.code ?? "");
+  return given?.kind === "mark" ? given.code : own;
 }
 
 /** Whether a point is drawn as a mark or symbol by its code, or by the symbol the plan gives it: what `drawLoosePoints` draws. */

@@ -1,7 +1,8 @@
 /**
  * A line shorter on paper than its word isn't lettered (stage 326, ADR 0329), on SYNTHETIC points: a 20 m square lot, a stroke between
- * two shots of its south-east post 12 cm apart with WF along it, as on the owner's second real job, and a 2 m wall stub off its north-west
- * corner.
+ * two shots of its south-east post 12 cm apart with a fence's word along it, as on the owner's second real job, and a 2 m wall stub off its
+ * north-west corner. The fence is a net fence (NF), drawn dashed, so it's drawn apart from the boundary: a wire fence is drawn solid since
+ * stage 329, and a solid stroke along the boundary is drawn as the boundary.
  */
 import { describe, expect, it } from "vitest";
 import { commonCodes } from "../codes";
@@ -18,9 +19,9 @@ const N0 = 600_000;
 const POINTS = [at("1", E0, N0), at("2", E0 + 20, N0), at("3", E0 + 20, N0 + 20), at("4", E0, N0 + 20), at("6", E0 + 19.92, N0 + 0.09), at("11", E0, N0 + 22), at("7", E0 + 20.35, N0 - 0.35)];
 const id = (n: string) => POINTS.find((p) => p.pointId === n)!.id;
 const feature = (fid: string, nums: string[], code: string, layer: DrawingFeature["layer"]): DrawingFeature => ({ id: fid, layer, code, closed: false, points: nums.map(id) });
-const STROKE = feature("stroke", ["6", "2"], "WF", "FENCES");
+const STROKE = feature("stroke", ["6", "2"], "NF", "FENCES");
 const STUB = feature("stub", ["4", "11"], "MW", "WALLS");
-const SHORT = feature("short", ["2", "7"], "WF", "FENCES");
+const SHORT = feature("short", ["2", "7"], "NF", "FENCES");
 const doc = (scale: number, features: DrawingFeature[] = [STROKE, STUB]): SurveyDocument =>
   surveyDocumentSchema.parse({
     ...emptyDocument(),
@@ -48,7 +49,7 @@ describe("a line too short on paper for its word", () => {
     expect(lettered(doc(50, [SHORT]), "short")).toBe(true);
     const d = doc(500);
     // The Reference still lists it: a fence the plan draws.
-    expect(items(d).some((i) => i.kind === "text" && i.text === "Wire Fence")).toBe(true);
+    expect(items(d).some((i) => i.kind === "text" && i.text === "Net Fence")).toBe(true);
     const dxf = writeDxf({ document: d, points: POINTS, lots: computeLots(POINTS, d.lots), crs: null, scale: 500, projectName: "Synthetic", status: "DRAFT" });
     expect(dxf).toContain("FENCES");
   });

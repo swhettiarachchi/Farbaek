@@ -5,6 +5,7 @@
  */
 import { codeBase, codeOf, lookupCode, type CodeEntry } from "../codes";
 import type { DrawingFeature } from "../document";
+import { sinhalaEntry } from "../sinhala-codes";
 import type { SketchLineStyle, SketchSymbolKind } from "./drawing";
 
 /** "building" is a wall of a building: a line with a building's code (P, Permanent Building), drawn as a line like any other. */
@@ -107,18 +108,43 @@ function kindOfEntry(e: CodeEntry): LineKind {
   return "line";
 }
 
-/** A label that is one code, or a numbered string of one (MW, MW2): the library's entry for it, or null. */
+/**
+ * A label that is one code, or a numbered string of one (MW, MW2): the library's entry for it, or null. A Survey Department's Sinhala code
+ * (කවැ) is the list's entry of its meaning (stage 329).
+ */
 function entryOf(label: string, codes: readonly CodeEntry[]): CodeEntry | null {
   const word = codeOf(label);
   if (!word || word !== label.trim()) return null;
-  return lookupCode(codes, word) ?? (codeBase(word) !== word ? lookupCode(codes, codeBase(word)) : null);
+  return lookupCode(codes, word) ?? (codeBase(word) !== word ? lookupCode(codes, codeBase(word)) : null) ?? sinhalaEntry(word, codes)?.entry ?? null;
+}
+
+/**
+ * Why a written code is the list's entry: "WF is the code list's wire fence", or for a Sinhala code "කවැ is the Survey Department's
+ * Sinhala code for a wire fence, WF in the code list".
+ */
+function codeWhy(t: string, entry: CodeEntry): string {
+  const si = sinhalaEntry(t, [entry]);
+  return si?.entry ? `${t} is the Survey Department's Sinhala code for ${asThing(si.official.meaning)}, ${entry.code} in the code list` : `${t} is the code list's ${entry.meaning.toLowerCase()}`;
+}
+
+/** A Survey Department's Sinhala code the list has no code of its meaning for, said: never drawn as another code. */
+function sinhalaUnknown(t: string, codes: readonly CodeEntry[]): string | null {
+  const si = sinhalaEntry(t, codes);
+  return si && !si.entry ? `"${t}" is the Survey Department's Sinhala code for ${asThing(si.official.meaning)} (${si.official.code}), which the code list doesn't have` : null;
 }
 
 export function classifyLine(label: string, style: SketchLineStyle, codes: readonly CodeEntry[], habits: readonly SketchHabit[] = []): LineClass {
   const t = label.trim();
   const entry = t ? entryOf(t, codes) : null;
-  if (entry && (entry.kind === "line" || entry.kind === "outline")) return { kind: kindOfEntry(entry), code: entry, why: `${t} is the code list's ${entry.meaning.toLowerCase()}`, fromWriting: true };
+  if (entry && (entry.kind === "line" || entry.kind === "outline")) return { kind: kindOfEntry(entry), code: entry, why: codeWhy(t, entry), fromWriting: true };
   for (const w of WORDS) if (t && w.re.test(t)) return { kind: w.kind, code: null, why: w.why, fromWriting: true };
+  // A Department's Sinhala code the list has no code for (මාතා, a boundary wall): what it is, as a word for it would say, with no code.
+  const si = t ? sinhalaEntry(t, codes) : null;
+  if (si && !si.entry && (si.official.kind === "line" || si.official.kind === "outline")) {
+    const kind = kindOfEntry({ code: si.official.code, meaning: si.official.meaning, kind: si.official.kind, line: "solid", legend: true });
+    // A kind Farbaek draws (a wall, a fence, a drain) is settled by it; any other (a channel, a ridge, a curb) is asked about.
+    return { kind, code: null, why: sinhalaUnknown(t, codes)!, fromWriting: kind !== "line" };
+  }
   // Nothing written along it, and the surveyor has said what a line drawn this way is on their sketches (stage 298): their word.
   const habit = !t && isHabitStyle(style) ? habits.find((h) => h.style === style) : undefined;
   const own = habit ? habitEntry(habit, codes) : null;
@@ -173,7 +199,10 @@ export const isRoadName = (text: string) => ROAD_NAME.test(text.trim()) && !LAND
 export function classifyArea(label: string, codes: readonly CodeEntry[]): { kind: AreaKind; name: string; code: CodeEntry | null; why: string } {
   const t = label.trim();
   const entry = entryOf(t, codes);
-  if (entry && entry.kind === "outline") return { kind: "building", name: t, code: entry, why: `${t} is the code list's ${entry.meaning.toLowerCase()}` };
+  if (entry && entry.kind === "outline") return { kind: "building", name: t, code: entry, why: codeWhy(t, entry) };
+  // A Department's Sinhala code for a building the list has no code for (තා, a temporary building, where T is a toilet): a building.
+  const building = sinhalaEntry(t, codes);
+  if (building && !building.entry && building.official.kind === "outline") return { kind: "building", name: t, code: null, why: sinhalaUnknown(t, codes)! };
   // Never writing about someone's land ("Land of NHDA", "Home garden of …"): a building's word inside it names the land, not a building.
   if (!LAND_WORDS.test(t) && /\b(house|building|bldg|shop|shed)\b|ගෙය|ගෙදර|නිවස|ගොඩනැගිල්ල/i.test(t)) return { kind: "building", name: t, code: null, why: "it names a building" };
   if (isRoadName(t)) return { kind: "road", name: t, code: null, why: "it names a road" };

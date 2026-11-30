@@ -31,31 +31,37 @@ export type CodeEntry = z.infer<typeof codeEntrySchema>;
 
 const entry = (code: string, meaning: string, kind: CodeKind, line: LineStyle = "solid", legend = true): CodeEntry => ({ code, meaning, kind, line, legend });
 
-/** Common Sri Lankan usage, as seen on practising surveyors' plans. Not an official list. */
+/**
+ * Common Sri Lankan usage, as seen on practising surveyors' plans. Not an official list. Lines are drawn solid as the owner's father, a
+ * practising licensed surveyor, draws them (stage 329, his answer of 2026-11-30 for U, B, BFDn, WLF, LF, MDn and EDn; WF as his print of
+ * plan 2936 draws it). The net fence is from other surveyors' plans and stays dashed.
+ */
 export const COMMON_CODES: readonly CodeEntry[] = [
-  entry("B", "Bank", "line", "ticked"),
+  entry("B", "Bank", "line"),
   entry("BFDn", "Boundary Foundation", "line"),
-  entry("EDn", "Earth Drain", "line", "dashed"),
-  entry("MDn", "Masonry Drain", "line", "dashed"),
+  entry("EDn", "Earth Drain", "line"),
+  entry("MDn", "Masonry Drain", "line"),
   entry("MW", "Masonry Wall", "line"),
   entry("RW", "Retaining Wall", "line"),
-  entry("LF", "Live Fence", "line", "dashed"),
+  entry("LF", "Live Fence", "line"),
   entry("NF", "Net Fence", "line", "dashed"),
   // A wire fence (stage 312): on the owner's father's second real job, and in his plans' Reference.
-  entry("WF", "Wire Fence", "line", "dashed"),
+  entry("WF", "Wire Fence", "line"),
   // Wire Live Fence (stage 327): in the owner's father's Reference legends, and in the Survey Department's annex 10.
-  entry("WLF", "Wire Live Fence", "line", "dashed"),
+  entry("WLF", "Wire Live Fence", "line"),
   entry("U", "Undefined", "line"),
   entry("CP", "Concrete Post", "mark"),
   entry("EP", "Electric Post", "mark"),
   entry("TP", "Telephone Post", "mark"),
-  // Iron Pipe and Iron Stake (stage 327), as the owner's father's legends write them. The Survey Department's annex 3 has IR for an iron
-  // rod and its annex 10 for an iron rail: on a plan using this list, IR is the surveyor's iron stake.
+  // Iron Pipe and Iron Stake (stage 327), as the owner's father's legends write them. His iron stake is the same mark as the Survey
+  // Department's iron rod, its annex 3's IR (his answer, 2026-11-30); its annex 10's IR is an iron rail, another mark.
   entry("IP", "Iron Pipe", "mark"),
   entry("IR", "Iron Stake", "mark"),
   entry("St", "Stake", "mark"),
   entry("OSt", "Old Stake", "mark"),
   entry("M", "Mark", "mark"),
+  // A boundary stone (stage 329): the box labelled BS beside a lot's corner on his sketch of plan 2936 (his answer, 2026-11-30).
+  entry("BS", "Boundary Stone", "mark"),
   entry("Cul", "Culvert", "mark"),
   entry("P", "Permanent Building", "outline"),
   entry("T", "Toilet", "outline"),
@@ -139,14 +145,21 @@ export function commonCodes(): CodeEntry[] {
 /** The codes the common list gained from a practising surveyor's own Reference legends (stage 327). */
 const ADDED_STAGE_327 = new Set(["WLF", "IP", "IR", "Br"]);
 
+/** How lines were drawn before the surveyor said he draws them solid (stage 329). */
+const STYLES_BEFORE_329: Readonly<Record<string, LineStyle>> = { B: "ticked", EDn: "dashed", MDn: "dashed", LF: "dashed", WF: "dashed", WLF: "dashed" };
+
+/** The common list as it was before stage 329: its lines' earlier styles, and without the boundary stone. */
+const BEFORE_329 = COMMON_CODES.filter((c) => c.code !== "BS").map((c) => (STYLES_BEFORE_329[c.code] ? { ...c, line: STYLES_BEFORE_329[c.code]! } : c));
+
 /**
- * The common list as plans were given it before: without the four codes of stage 327, and before that without the wire fence (stage
- * 312). A plan still on one of them is still on the common list, unchecked, so its legend keeps saying so and it's never carried as a
- * list the surveyor checked.
+ * The common list as plans were given it before: before stage 329, before the four codes of stage 327, and before that without the wire
+ * fence (stage 312). A plan still on one of them is still on the common list, unchecked, so its legend keeps saying so and it's never
+ * carried as a list the surveyor checked.
  */
 const EARLIER_COMMON_LISTS: readonly (readonly CodeEntry[])[] = [
-  COMMON_CODES.filter((c) => !ADDED_STAGE_327.has(c.code)),
-  COMMON_CODES.filter((c) => c.code !== "WF" && !ADDED_STAGE_327.has(c.code)),
+  BEFORE_329,
+  BEFORE_329.filter((c) => !ADDED_STAGE_327.has(c.code)),
+  BEFORE_329.filter((c) => c.code !== "WF" && !ADDED_STAGE_327.has(c.code)),
 ];
 
 /** True while the library is still exactly the common list (as it is, or as an earlier plan was given it), so the legend can say it hasn't been reviewed. */

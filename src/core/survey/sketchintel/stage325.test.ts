@@ -2,7 +2,7 @@
  * Two words along one side, and a mark's code written beside its number (stage 325, ADR 0328). SYNTHETIC: a 20 by 12 m lot on a photo
  * drawn north up at 20 units a metre, as on the owner's second real job: its north wall drawn double with MW written clearly along it, its
  * south side drawn single with WF written in its middle and MW near its east end; and EP written beside point 5's number, where a post is
- * drawn that a read named BS.
+ * drawn with nothing written at it. (On the job a read named that post BS; since stage 329 BS is a boundary stone, a code.)
  */
 import { describe, expect, it } from "vitest";
 import { commonCodes } from "../codes";
@@ -102,7 +102,7 @@ describe("what the surveyor is told", () => {
 });
 
 describe("a mark's code written beside a number", () => {
-  const POST: SketchSymbol = { id: "s1", file: "s.jpg", kind: "post", label: "BS", at: "5" };
+  const POST: SketchSymbol = { id: "s1", file: "s.jpg", kind: "post", label: "", at: "5" };
   const symbolAt = (d: SurveyDocument, l: string, points = POINTS) => proposals(d, points).find((p): p is SymbolProposal => p.kind === "symbol" && p.point.pointId === l);
   const beside = (l: string, dx = -20, dy = -4) => ({ x: ph(l).x + dx, y: ph(l).y + dy });
 
@@ -141,10 +141,23 @@ describe("a mark's code written beside a number", () => {
     }
   });
 
-  it("never draws over a point the survey already coded as a mark, and leaves a post whose own label is a code", () => {
+  it("never draws over a point the survey already coded as a mark", () => {
     const coded = POINTS.map((p) => (p.pointId === "5" ? { ...p, code: "CP" } : p));
     expect(symbolAt(doc([WALL], [WALL_WORD, { text: "EP", at: beside("5"), kind: "note" }], [], coded), "5", coded)).toBeUndefined();
+  });
+
+  it("draws what's written beside the number over a post's own label naming another mark, and asks where that one is (stage 329)", () => {
+    // Before stage 329 the post's own label was kept. On the second real job a read put the box labelled BS at 3, where EP is written.
     const labelled: SketchSymbol = { ...POST, label: "CP" };
-    expect(symbolAt(doc([WALL], [WALL_WORD, { text: "EP", at: beside("5"), kind: "note" }], [labelled]), "5")!.code).toBe("CP");
+    const d = doc([WALL], [WALL_WORD, { text: "EP", at: beside("5"), kind: "note" }], [labelled]);
+    const p = symbolAt(d, "5")!;
+    expect(p.code).toBe("EP");
+    expect(p.level).toBe("check");
+    const q = interpretDocument(d, POINTS)!.questions.find((x) => x.from.includes("s1"))!;
+    expect(q.text).toBe('A post with "CP" written at it is drawn at point 5 on the sketch, but EP is written beside 5: it\'s drawn as an electric post (EP). Where the concrete post (CP) is isn\'t settled, so it isn\'t drawn.');
+    // A label naming the same mark as the writing: drawn as that mark, nothing asked.
+    const same = doc([WALL], [WALL_WORD, { text: "EP", at: beside("5"), kind: "note" }], [{ ...POST, label: "EP" }]);
+    expect(symbolAt(same, "5")!.code).toBe("EP");
+    expect(interpretDocument(same, POINTS)!.questions.some((x) => x.from.includes("s1"))).toBe(false);
   });
 });

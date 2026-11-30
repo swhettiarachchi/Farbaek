@@ -28,7 +28,7 @@ import { composeClassic } from "./classic";
 import { LabelSession, solveLabels } from "./labels";
 import { drawTexts } from "./texts";
 import { sketchNumbers } from "../sketchintel/number-sides";
-import { Placer, atPage, textQuad, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawRoads, drawScaleBar, drawSketchNumbers, drawSimpleNorth, overlappingEntities, overlappingLabels, suggestScale, type DrawCtx } from "./draw";
+import { Placer, atPage, textQuad, cornerCode, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawRoads, drawScaleBar, drawSketchNumbers, drawSimpleNorth, overlappingEntities, overlappingLabels, suggestScale, type DrawCtx } from "./draw";
 import { textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
 import { MAX_GRID_PLACES, MAX_SHEETS, clipItems, gridEdges, keyToSheets, matchLines, matchSpot, numberSheets, showsDrawing, tileGrid, type Sheet } from "./tiles";
 import { drawingLines, type SheetTemplate } from "./template";
@@ -375,7 +375,8 @@ export class Column {
  */
 export function usedCodes(doc: SurveyDocument, lots: PlanLots, points: readonly SurveyPoint[] = []): { code: string; meaning: string }[] {
   const codes = new Set<string>();
-  for (const r of lots.lots) for (const v of r.parcel?.vertices ?? []) if (codeOf(v.code)) codes.add(codeOf(v.code));
+  // What each corner is lettered with: its own mark, or a mark the sketch gives it (stage 329).
+  for (const r of lots.lots) for (const v of r.parcel?.vertices ?? []) if (cornerCode(doc, v)) codes.add(cornerCode(doc, v));
   for (const f of doc.features) if (f.code.trim()) codes.add(f.code.trim());
   const box = bounds(drawnExtent(doc, new Map(points.map((p) => [p.id, p]))));
   const corners = new Set(lots.lots.flatMap((r) => r.parcel?.vertices.map((v) => v.id) ?? []));
