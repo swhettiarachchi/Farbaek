@@ -268,3 +268,43 @@ describe("the boundary stone's symbol, as a third review found", () => {
     expect(i.questions.some((q) => q.from.includes("s2"))).toBe(false);
   });
 });
+
+describe("one straight line drawn as two, as the owner saw on the road's far side", () => {
+  const at = (pointId: string, e: number, n: number): SurveyPoint => ({ id: `00000000-0000-4000-8000-${pointId.padStart(12, "0")}`, pointId, e: 1000 + e, n: 2000 + n, z: null, code: null });
+  const far = [at("10", -20, 30), at("9", -20.12, 18.3), at("7", -20, 13.3), at("12", -10, 18.3)];
+  const pts = [...POINTS, ...far];
+  const fid = (l: string) => pts.find((p) => p.pointId === l)!.id;
+  const plan = async (second: string[]) => {
+    const { surveyDocumentSchema } = await import("../document");
+    const { buildPlan } = await import("../view");
+    const { writeDxf } = await import("../export/dxf");
+    const { computeLots } = await import("../lots");
+    const d = surveyDocumentSchema.parse({
+      ...emptyDocument(),
+      codes: commonCodes(),
+      features: [
+        { id: "f1", layer: "FENCES", code: "WF", closed: false, points: ["10", "9"].map(fid), runsOn: "both" },
+        { id: "f2", layer: "FENCES", code: "WF", closed: false, points: second.map(fid) },
+      ],
+    });
+    const items = buildPlan({ points: pts, document: d, crsId: "LOCAL", crsConfirmation: "Confirmed for this test", surveyor: null, approval: null }).sheet.pages[0]!.items;
+    const dxf = writeDxf({ document: d, points: pts, lots: computeLots(pts, d.lots), crs: null, scale: 500, projectName: "Synthetic", status: "DRAFT" });
+    return { paths: items.filter((i) => i.kind === "path" && i.entity === "feature:f1").length, dxfLines: dxf.split(/\r?\n/).filter((l) => l.trim() === "POLYLINE").length };
+  };
+
+  it("draws no stub past an end where another line goes on nearly straight from it: that line is where it carries on", async () => {
+    // 10 to 9, carrying on past both ends, and 9 to 7, 0.12 m off straight: the line, and the stub past 10 only.
+    expect((await plan(["9", "7"])).paths).toBe(2);
+  });
+
+  it("keeps the stub where the next line turns away from the end", async () => {
+    // 9 to 12 leaves at a right angle: the line, and a stub past each end.
+    expect((await plan(["9", "12"])).paths).toBe(3);
+  });
+
+  it("writes the DXF the same way: one stub fewer where the line goes on straight", async () => {
+    const straight = await plan(["9", "7"]);
+    const turned = await plan(["9", "12"]);
+    expect(turned.dxfLines - straight.dxfLines).toBe(1);
+  });
+});

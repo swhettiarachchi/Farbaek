@@ -71,6 +71,15 @@ Left as they are:
 - **A plan saved in the first document format rebuilds its code list from the current common list** each time it's read, so its fences turn solid. Saved plans in the current format keep their own list.
 - **A single Sinhala letter written alone as a code (ල, ක) is read as that code.**
 
+## The road's far side, broken at 9
+
+The owner circled point 9 on the redrawn second job: the road's far side looked broken there, where his father's plan draws one straight line.
+
+- **Why:** the reads drew it as two lines, 10 to 9 carrying on past 9, and 9 to 7. The plan drew a 5 mm stub past 9 beside the line 9 to 7, so two strokes showed side by side. 9 itself lies 0.12 m off the straight line from 10 to 7, which is 0.24 mm at 1:500, too small to see.
+- **Fix (`continuedAt` in `src/core/survey/sheet/draw.ts`, used by the sheet and the DXF):** a line doesn't carry on past an end where another line the plan draws goes on from it within 20° of straight. That line is the continuation. Where the next line turns away, the stub stays.
+- **Also:** the boundary stone's dot is drawn over every other mark, so the electric post's circle at 3, beside corner 2, no longer hides it.
+- **Verified:** three tests (no stub where the line goes on straight; the stub kept where it turns; the DXF the same), each failing without the rule. live-12 redrawn: one line through 9, and the dot at corner 2.
+
 ## Not yet verified
 
 - **A production read after the merge.** A read with Sinhala codes needs a sketch that has them.

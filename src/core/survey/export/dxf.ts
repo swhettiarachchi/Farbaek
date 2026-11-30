@@ -20,7 +20,7 @@ import { legIndex, type LayerId, type SurveyDocument } from "../document";
 import type { PlanLots } from "../lots";
 import type { SurveyPoint } from "../parcel";
 import { roadCentreline } from "../roads";
-import { RUN_ON_MM, cornerCode, dotAlone, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
+import { RUN_ON_MM, continuedAt, cornerCode, dotAlone, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
 import { sketchNumbers } from "../sketchintel/number-sides";
 import { TOUCH_TOLERANCE_M } from "../geometry";
 import { clearOfLines, landAt } from "../sheet/number-place";
@@ -193,8 +193,9 @@ export function writeDxf(input: DxfInput): string {
       };
       // Along the line as drawn at its ends (a curve's end runs along its tangent, as the sheet draws it).
       const ends = densify(pts, curves, 0.002);
-      if (f.runsOn === "start" || f.runsOn === "both") stub(ends[1]!, ends[0]!);
-      if (f.runsOn === "end" || f.runsOn === "both") stub(ends.at(-2)!, ends.at(-1)!);
+      // Never where another line goes on straight from the end: that line is where it carries on (stage 329, continuedAt).
+      if ((f.runsOn === "start" || f.runsOn === "both") && !continuedAt(doc, byId, f, "start")) stub(ends[1]!, ends[0]!);
+      if ((f.runsOn === "end" || f.runsOn === "both") && !continuedAt(doc, byId, f, "end")) stub(ends.at(-2)!, ends.at(-1)!);
     }
     // The extent takes a curve's bulge; the code is written on the line itself, at the middle of the first segment as drawn.
     const drawnLine = densify(pts, curves, 0.05);

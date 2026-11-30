@@ -66,7 +66,8 @@ Checking the fourth answer against the second job:
 - **The first job's four production reads are identical.**
 - **A point an instrument file codes BS is now drawn as a boundary stone.** A surveyor who uses BS for something else changes the list.
 - **Code suggestions** give one suggestion per meaning and kind, whatever its line style.
-- **A boundary stone in the DXF is a filled donut** (R12) on the marks' layer.
+- **A boundary stone in the DXF is a filled donut** (R12) on the marks' layer. On the sheet it's drawn over every other mark, so an electric post's circle a few centimetres away never hides it.
+- **A line doesn't carry on past an end where another line the plan draws goes on nearly straight from it (within 20°): that line is the continuation.** The owner saw the road's far side of the second job broken at 9, where his father's plan has one straight line. The reads drew it as 10 to 9, carrying on past 9, and 9 to 7. The stub past 9, beside 9 to 7, printed as a break. 9 lies 0.12 m off the straight line from 10 to 7, which is 0.24 mm at 1:500. The sheet and the DXF both follow this.
 - **A numbered corner code is read as its list's code in the Reference** (St1 lists St).
 - **Next:** his plain box as a concrete post, as a sketch habit he says on a card, as he says a double line is a wall.
 - **Still to ask him:** are the other marks (EP, TP, St, IP, IR, M) dots too, like the concrete post?
