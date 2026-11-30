@@ -13,6 +13,7 @@ import type { Finding } from "../qc";
 import { correctedDrawing, correctedReadings } from "./corrected";
 import { photoPlaces } from "./placement";
 import { indexPoints, matchPoint } from "./match";
+import { withConstructed } from "../construct";
 
 /** One thing the surveyor can press: a clitch exactly as some reads saw it, on the plan's two points. */
 export interface ClitchOffer {
@@ -51,9 +52,20 @@ export const ON_LINE_PX = 60;
 /** How much nearer one leg must be than any other line for a mark to be put on it by its place: this many times, and this many pixels. */
 export const PLAINLY_NEARER = 1.6;
 export const PLAINLY_NEARER_PX = 12;
+/** How far inside a leg's ends, as a share of it, a mark must be to be on it: one past an end has no surveyed leg (review of stage 334). */
+export const ALONG_INSIDE = 0.05;
 
 const isLot = (land: Land) => Boolean(land && "lot" in land);
 const times = (n: number) => `${n} ${n === 1 ? "time" : "times"}`;
+
+/** Why a read's numbers name no leg, said once each: an end that couldn't be read (both ends, said together), one not surveyed, one shared. */
+function endsUnread(ms: readonly { label: string; point: SurveyPoint | null; how: string }[]): string[] {
+  const unread = ms.filter((m) => !m.point && m.how !== "ambiguous" && m.label.trim() === "?").length;
+  return [
+    ...(unread === 2 ? ["the numbers at both its ends couldn't be read"] : unread === 1 ? ["a number at its end couldn't be read"] : []),
+    ...ms.filter((m) => !m.point && (m.how === "ambiguous" || m.label.trim() !== "?")).map((m) => (m.how === "ambiguous" ? `${m.label} is the number of more than one surveyed point` : `${m.label} isn't a surveyed point`)),
+  ];
+}
 
 /** The clitches the reads saw on the sketch, one card a line, without the lines the surveyor has already said a clitch for. */
 export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]): ClitchRead[] {
@@ -61,23 +73,32 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
   if (!raw?.clitches || raw.clitches.length === 0) return [];
   // Read with the surveyor's corrections of point numbers applied (stage 249), as every other drawn thing is.
   const seen = correctedDrawing(raw, doc.sketch?.corrections ?? []).clitches ?? [];
-  const index = indexPoints(points);
-  const byId = new Map(points.map((p) => [p.id, p]));
+  // With the corners worked out from surveyed points, as the plan draws and checks them (review of stage 334): a mark on a house's side
+  // through one is put on that side, never the next.
+  const all = withConstructed(points, doc);
+  const index = indexPoints(all);
+  const byId = new Map(all.map((p) => [p.id, p]));
   const out: ClitchRead[] = [];
   const unplaced = new Set<string>();
   type Seen = (typeof seen)[number];
   // Each read with the point its stretch starts at, where along it the mark is when its place on the photo put it there, and why.
-  const groups = new Map<string, { a: SurveyPoint; b: SurveyPoint; reads: Seen[]; firsts: string[]; ts: (number | null)[]; notes: Set<string> }>();
-  // Where each surveyed point is on each photo, from the numbers written there (stage 254), with the surveyor's corrections.
+  const groups = new Map<string, { a: SurveyPoint; b: SurveyPoint; reads: Seen[]; firsts: string[]; ts: (number | null)[]; notes: Set<string>; byPlace: boolean }>();
+  // Where each surveyed point is on each photo, from the numbers written there (stage 254), with the surveyor's corrections: worked out
+  // once a point and photo (review of stage 334: every leg and read worked it out again).
   const readings = correctedReadings(doc.sketch?.readings ?? [], doc.sketch?.corrections ?? []);
   const placed = readings.filter((r) => r.kind === "point" && r.photo).map((r) => ({ label: r.text, file: r.file, x: r.photo!.x, y: r.photo!.y, id: r.id }));
-  const fits = new Map<string, ReturnType<typeof photoPlaces>>();
+  const fits = new Map<string, ((p: SurveyPoint) => { x: number; y: number }) | null>();
   const fitFor = (file: string) => {
-    if (!fits.has(file)) fits.set(file, photoPlaces(placed, points, file));
+    if (!fits.has(file)) {
+      const f = photoPlaces(placed, all, file);
+      const memo = new Map<string, { x: number; y: number }>();
+      fits.set(file, f ? (q) => memo.get(q.id) ?? memo.set(q.id, f(q)).get(q.id)! : null);
+    }
     return fits.get(file) ?? null;
   };
-  // Every leg the plan draws a line along, once: a line's, a lot's side, a road's edge; none shorter than two shots of one place.
-  const legs: [SurveyPoint, SurveyPoint][] = [];
+  // Every leg the plan draws a line along, once, with the printed line it's on: a line's, a lot's side, a road's edge; none shorter than
+  // two shots of one place.
+  const legs: { u: SurveyPoint; v: SurveyPoint; line: string }[] = [];
   const seenLeg = new Set<string>();
   const addRun = (ids: readonly string[], closed: boolean) => {
     for (let k = 0; k + (closed ? 0 : 1) < ids.length; k++) {
@@ -86,34 +107,36 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
       const key = [x.id, y.id].sort().join("|");
       if (seenLeg.has(key)) continue;
       seenLeg.add(key);
-      legs.push([x, y]);
+      legs.push({ u: x, v: y, line: printedLine(doc, byId, x.id, y.id) });
     }
   };
   for (const f of doc.features) addRun(f.points, f.closed);
   for (const l of doc.lots) if (l.points.length >= 3) addRun(l.points, true);
   for (const r of doc.roads) for (const e of [r.edgeA, r.edgeB]) addRun(e, false);
   /**
-   * The drawn leg a mark is on, by its place on the photo (stage 334): the leg the fit of the photo's numbers puts nearest it, through
-   * the end that was read, when there's one; only when it's on that leg (within ON_LINE_PX) and plainly nearer it than any other line.
-   * Lines settle a number that can't be read the same way, by where it's written (stage 312).
+   * The drawn leg a mark is on, by its place on the photo (stage 334): of every leg the plan draws, the one the fit of the photo's
+   * numbers puts nearest it, when the mark lies along it (not past its ends), within ON_LINE_PX, through the end that was read when there
+   * is one, and plainly nearer than every other printed line, each measured (review of stage 334).
    */
   const onLineAt = (c: Seen, known: readonly SurveyPoint[]): { a: SurveyPoint; b: SurveyPoint; t: number } | null => {
     const fit = c.place ? fitFor(c.file) : null;
     if (!fit || !c.place) return null;
     const { x, y } = c.place;
     const near = legs
-      .filter(([u, v]) => known.length === 0 || known.some((k) => k.id === u.id || k.id === v.id))
-      .map(([u, v]) => {
-        const [pu, pv] = [fit(u), fit(v)];
+      .map((l) => {
+        const [pu, pv] = [fit(l.u), fit(l.v)];
         const [dx, dy] = [pv.x - pu.x, pv.y - pu.y];
         const len2 = dx * dx + dy * dy || 1;
-        const t = Math.max(0, Math.min(1, ((x - pu.x) * dx + (y - pu.y) * dy) / len2));
-        return { u, v, t, d: Math.hypot(x - (pu.x + dx * t), y - (pu.y + dy * t)) };
+        const along = ((x - pu.x) * dx + (y - pu.y) * dy) / len2;
+        const t = Math.max(0, Math.min(1, along));
+        return { ...l, along, t, d: Math.hypot(x - (pu.x + dx * t), y - (pu.y + dy * t)) };
       })
       .sort((m, n) => m.d - n.d);
-    const [best, second] = near;
-    if (!best || best.d > ON_LINE_PX) return null;
-    if (second && (second.d < best.d * PLAINLY_NEARER || second.d - best.d < PLAINLY_NEARER_PX) && printedLine(doc, byId, second.u.id, second.v.id) !== printedLine(doc, byId, best.u.id, best.v.id)) return null;
+    const best = near[0];
+    if (!best || best.d > ON_LINE_PX || best.along < ALONG_INSIDE || best.along > 1 - ALONG_INSIDE) return null;
+    if (known.length > 0 && !known.some((k) => k.id === best.u.id || k.id === best.v.id)) return null;
+    const other = near.find((l) => l.line !== best.line);
+    if (other && (other.d < best.d * PLAINLY_NEARER || other.d - best.d < PLAINLY_NEARER_PX)) return null;
     // Kept from the end that was read, so the mark's place along it is counted from there.
     const swap = known.length === 1 && known[0]!.id === best.v.id;
     return swap ? { a: best.v, b: best.u, t: 1 - best.t } : { a: best.u, b: best.v, t: best.t };
@@ -124,13 +147,22 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
     let [a, b] = [ma.point, mb.point];
     let t: number | null = null;
     let note: string | null = null;
-    // As read, when its two numbers are a leg the plan draws, longer than two shots of one place; else by where the mark is.
-    const asRead = a && b && a.id !== b.id && clitchLeg(doc, a.id, b.id) && Math.hypot(b.e - a.e, b.n - a.n) >= ONE_PLACE_M;
-    if (!asRead) {
-      const known = [a, b].filter((x): x is SurveyPoint => Boolean(x));
-      const got = onLineAt(c, known.length === 2 && known[0]!.id === known[1]!.id ? [known[0]!] : known);
+    // As read, when its two numbers are a leg the plan draws, longer than two shots of one place; else by where the mark is. Never
+    // when a number is shared by two surveyed points: a sketch never chooses between surveyed points (match.ts).
+    const shared = ma.how === "ambiguous" || mb.how === "ambiguous";
+    const same = Boolean(a && b && a.id === b.id);
+    const short = Boolean(a && b && !same && Math.hypot(b.e - a.e, b.n - a.n) < ONE_PLACE_M);
+    const drawn = Boolean(a && b && !same && clitchLeg(doc, a.id, b.id));
+    if (!shared && !(drawn && !short)) {
+      const known = same ? [a!] : [a, b].filter((x): x is SurveyPoint => Boolean(x));
+      const got = onLineAt(c, known);
       if (got) {
-        note = !a || !b ? `A number at an end of its stretch couldn't be read on the sketch (${c.from} to ${c.to}): where the mark is drawn puts it on the line from ${got.a.pointId} to ${got.b.pointId}.` : `It was read on ${c.from} to ${c.to}, two shots of one place: where the mark is drawn puts it on the line from ${got.a.pointId} to ${got.b.pointId}.`;
+        // The reason it wasn't taken as read, as it is (review of stage 334).
+        const why = [
+          ...endsUnread([ma, mb]),
+          ...(same ? [`${c.from} and ${c.to} are one point`] : short ? ["those are two shots of one place"] : a && b && !drawn ? [`the plan draws no line from ${a.pointId} to ${b.pointId}`] : []),
+        ];
+        note = `It was read on ${c.from} to ${c.to}, but ${why.join(" and ")}: where the mark is drawn puts it on the line from ${got.a.pointId} to ${got.b.pointId}.`;
         [a, b, t] = [got.a, got.b, got.t];
       }
     }
@@ -139,20 +171,20 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
       if (unplaced.has(what)) continue;
       unplaced.add(what);
       // A number two surveyed points share is said so, never as one that isn't surveyed (review of stage 333).
-      const why = [ma, mb]
-        .filter((m) => !m.point)
-        .map((m) => (m.how === "ambiguous" ? `${m.label} is the number of more than one surveyed point` : `${m.label} isn't a surveyed point`));
-      out.push({ key: "", file: c.file, pair: null, text: `The sketch draws a clitch on ${c.from} to ${c.to}, but ${why.length > 0 ? why.join(" and ") : "those are one point"}, so it can't be put on the plan.`, evidence: [`Read from ${c.file}.`], offers: [], clear: false });
+      const why = endsUnread([ma, mb]);
+      const where = c.place ? " and where it's drawn doesn't put it plainly on one line the plan draws" : "";
+      out.push({ key: "", file: c.file, pair: null, text: `The sketch draws a clitch on ${c.from} to ${c.to}, but ${why.length > 0 ? why.join(" and ") : "those are one point"}${where}, so it can't be put on the plan.`, evidence: [`Read from ${c.file}.`], offers: [], clear: false });
       continue;
     }
     // Kept in the order of the points' ids, so the reads of one line, whichever way round, are one card.
     const [p, q] = a.id < b.id ? [a, b] : [b, a];
     const key = clitchKey(p.id, q.id);
-    const g = groups.get(key) ?? { a: p, b: q, reads: [], firsts: [], ts: [], notes: new Set<string>() };
+    const g = groups.get(key) ?? { a: p, b: q, reads: [], firsts: [], ts: [], notes: new Set<string>(), byPlace: false };
     g.reads.push(c);
     g.firsts.push(a.id);
     g.ts.push(t);
     if (note) g.notes.add(note);
+    if (t !== null) g.byPlace = true;
     groups.set(key, g);
   }
   // The surveyor's own clitches, by the line they're printed on: a wall drawn as the lot's side is that side (review of stage 333).
@@ -207,7 +239,9 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
     const seenAs = [kinds("half") > 0 ? `half ${times(kinds("half"))}` : null, kinds("full") > 0 ? `full ${times(kinds("full"))}` : null, kinds("unsure") > 0 ? `not clearly half or full ${times(kinds("unsure"))}` : null].filter(Boolean);
     // Drawn as the sketch draws it only when it's plain: one reading, given by at least two reads, none unsure, and not a half on a
     // building's side (a building takes a full clitch, so the surveyor is asked).
-    const clear = offers.length === 1 && readers >= 2 && unsure === 0 && !(leg.kind === "building" && offers[0]!.kind === "half");
+    // Never when a read was put on its line by where it's drawn (review of stage 334): the reads agree on the place, but which line that is
+    // was Farbaek's working out, from numbers written beside their corners, so the surveyor is asked.
+    const clear = offers.length === 1 && readers >= 2 && unsure === 0 && !g.byPlace && !(leg.kind === "building" && offers[0]!.kind === "half");
     const evidence = [
       `${from}: ${readers === 1 ? "one read saw it" : `${readers} reads saw it`}, ${seenAs.join(", ")}.`,
       ...g.notes,

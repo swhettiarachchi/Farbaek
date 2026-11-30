@@ -75,8 +75,8 @@ export const SketchDrawingOutput = {
     .array(
       z.object({
         image: z.number(),
-        from: z.string().describe("The point number at one end of the stretch of line the clitch is drawn across: the numbered point next to it along that line, exactly as written"),
-        to: z.string().describe("The point number at the stretch's other end, the next numbered point along the same line, exactly as written"),
+        from: z.string().describe("The point number at one end of the stretch of line the clitch is drawn across: the numbered point next to it along that line, exactly as written; ? when it can't be read"),
+        to: z.string().describe("The point number at the stretch's other end, the next numbered point along the same line, exactly as written; ? when it can't be read"),
         kind: z.enum(SKETCH_CLITCH_KINDS).describe("full: a whole S-shaped mark across the line, reaching both sides of it; half: half of the S, on one side of the line only, starting at the line; unsure when you can't tell which"),
         side: z.enum(SKETCH_CLITCH_SIDES).describe("For a half: whether its half is drawn on the side of the line inside the land being surveyed (the lot or lots as drawn) or outside it (a road, a neighbour's land). On a wall drawn as two strokes, the side is the stroke the mark is drawn on. unsure when you can't tell, or when both sides of the line, or neither, are the land being surveyed; none for a full one"),
         along: z.enum(SKETCH_CLITCH_PLACES).describe("Where along the stretch it is drawn: near the first number, in the middle, or near the second"),
@@ -195,7 +195,8 @@ export function acceptDrawing(answer: DrawingAnswer, files: readonly string[], c
     if (clitches.length >= DRAWING_LIMITS.clitches || !onPhoto(c.image)) continue;
     if (!(SKETCH_CLITCH_KINDS as readonly string[]).includes(c.kind) || !(SKETCH_CLITCH_SIDES as readonly string[]).includes(c.side)) continue;
     const [from, to] = [clean(c.from, 32), clean(c.to, 32)];
-    if (!from || !to || invisible(from) || invisible(to) || from === to) continue;
+    // Both ends unreadable is kept: its place on the photo may still say which line it's on (review of stage 334).
+    if (!from || !to || invisible(from) || invisible(to) || (from === to && from !== "?")) continue;
     const along = (SKETCH_CLITCH_PLACES as readonly string[]).includes(c.along) ? (c.along as SketchClitch["along"]) : "middle";
     // A full one has no side; a half keeps the side read, or unsure.
     const side = c.kind === "full" ? "none" : c.side === "none" ? "unsure" : c.side;

@@ -26,6 +26,10 @@ Stages 332 and 333 went live (build a1f01fb662e4). The owner's second real job w
 - **The production read, replayed with the S's place on the sketch:** on 2 to 4 (MW), offered as full or a half on either side, since every read was unsure.
   - A mark at corner 6, where two lines meet, isn't placed by itself.
 
+## What a fresh review found
+
+Eight problems, each fixed and tested (ADR 0337, After review). The main one: a clitch put on its line by where it's drawn is now always asked, never drawn by itself. `stage334.test.ts` now has 13 cases.
+
 ## Not yet verified
 
 - A production read with the reader giving places, after the merge.
