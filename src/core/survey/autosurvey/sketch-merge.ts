@@ -262,7 +262,13 @@ function splitByAgreement(lines: readonly Line[], votes: ReadonlyMap<string, num
 /** Two reads of the same photos as one. */
 function mergeTwo(first: SketchReadOutput, second: SketchReadOutput): SketchReadOutput {
   const symbols = [...(first.symbols ?? [])];
-  for (const s of second.symbols ?? []) if (!symbols.some((x) => x.image === s.image && x.kind === s.kind && label(x.at) === label(s.at))) symbols.push(s);
+  for (const s of second.symbols ?? []) {
+    const k = symbols.findIndex((x) => x.image === s.image && x.kind === s.kind && label(x.at) === label(s.at));
+    if (k < 0) symbols.push(s);
+    // One symbol read with writing at it and once without (stage 331): the writing is kept, whichever read came first. A box with a dot
+    // is a boundary stone only by its writing, so which read is first must never decide whether BS is read.
+    else if (!symbols[k]!.label.trim() && s.label.trim()) symbols[k] = s;
+  }
   const areas = [...(first.areas ?? [])];
   // An area by its corners; one without numbered corners, by its name.
   const aroundKey = (a: { around: string[]; label: string }) => (a.around.length > 0 ? [...a.around.map(numberKey)].sort().join(",") : `name:${norm(a.label)}`);

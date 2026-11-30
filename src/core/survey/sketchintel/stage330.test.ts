@@ -59,7 +59,14 @@ describe("the habit itself", () => {
     expect(symbolEntry("post", "", commonCodes())).toMatchObject({ entry: null });
     // Anything written at it is the sketch's own word; a box with a dot inside is a boundary stone.
     expect(symbolEntry("post", "EP", commonCodes(), [BOX]).entry?.code).toBe("EP");
-    expect(symbolEntry("stone", "", commonCodes(), [BOX]).entry?.code).toBe("BS");
+    expect(symbolEntry("stone", "BS", commonCodes(), [BOX]).entry?.code).toBe("BS");
+    // A box a read saw a dot in, with nothing written at it (stage 331): his habit names it, as a read that saw no dot would have; without
+    // the habit, nothing does; with writing that names nothing, nothing does either.
+    expect(symbolEntry("stone", "", commonCodes(), [BOX])).toMatchObject({ entry: { code: "CP" }, fromHabit: true });
+    expect(symbolEntry("stone", "", commonCodes()).entry).toBeNull();
+    expect(symbolEntry("stone", "5", commonCodes(), [BOX]).entry).toBeNull();
+    expect(symbolEntry("stone", "post", commonCodes()).entry).toBeNull();
+    expect(symbolEntry("stone", "boundary stone", commonCodes()).entry?.code).toBe("BS");
     expect(symbolEntry("other", "", commonCodes(), [BOX]).entry).toBeNull();
   });
 
@@ -105,9 +112,14 @@ describe("on the plan", () => {
     expect(symbolsOf(d).map((p) => `${p.code}@${p.point.pointId}`)).toEqual(["EP@7"]);
   });
 
-  it("adds nothing where a boundary stone is drawn at the same point", () => {
-    const d = doc([post("s1", "5"), post("s2", "5", "", "stone")], [BOX]);
+  it("adds nothing where a boundary stone written BS is drawn at the same point", () => {
+    const d = doc([post("s1", "5"), post("s2", "5", "BS", "stone")], [BOX]);
     expect(symbolsOf(d).map((p) => `${p.code}@${p.point.pointId}`)).toEqual(["BS@5"]);
+  });
+
+  it("draws the post where another read saw a dot in its box with nothing written (stage 331): the reads disagree on the dot", () => {
+    const d = doc([post("s1", "5"), post("s2", "5", "", "stone")], [BOX]);
+    expect(symbolsOf(d).map((p) => `${p.code}@${p.point.pointId}`)).toEqual(["CP@5"]);
   });
 });
 
@@ -135,7 +147,7 @@ describe("saying the habit", () => {
 describe("what a fresh review found", () => {
   it("holds the habit back one shot from a mark the sketch names otherwise, and asks why", () => {
     // A boundary stone at 4 (a read saw the dot), and a plain post at 9, 0.13 m away (another read missed it).
-    const stone = doc([post("s1", "4", "", "stone"), post("s2", "9")], [BOX]);
+    const stone = doc([post("s1", "4", "BS", "stone"), post("s2", "9")], [BOX]);
     expect(symbolsOf(stone).map((p) => `${p.code}@${p.point.pointId}`)).toEqual(["BS@4"]);
     const q = interpretDocument(stone, POINTS)!.questions.find((x) => x.from.includes("s2"))!;
     expect(q.evidence).toContain("Your sketch habit for a post with nothing written at it isn't used here: the sketch names a mark at 4, 0.13 m away, which may be this one.");
@@ -190,5 +202,76 @@ describe("one post drawn at two shots of it", () => {
     expect(symbolsOf(doc([post("s1", "5"), post("s2", "10")], [BOX])).map((p) => `${p.code}@${p.point.pointId}`)).toEqual(["CP@5", "CP@10"]);
     // Two marks the sketch names differently, one shot apart: both stay as written.
     expect(symbolsOf(doc([post("s1", "4", "EP"), post("s2", "9", "CP")])).map((p) => `${p.code}@${p.point.pointId}`)).toEqual(["EP@4", "CP@9"]);
+  });
+});
+
+describe("a small box with a dot inside and nothing written at it (stage 331)", () => {
+  it("takes the code written beside its number, as a plain post does", () => {
+    const d = doc([post("s1", "7", "", "stone")], [], [{ text: "EP", at: { x: ph("7").x - 20, y: ph("7").y - 4 } }]);
+    expect(symbolsOf(d).map((p) => `${p.code}@${p.point.pointId}`)).toEqual(["EP@7"]);
+  });
+
+  it("is asked about alone, with the card offering his habit for a plain box", () => {
+    const d = doc([post("s1", "5", "", "stone")]);
+    expect(symbolsOf(d)).toEqual([]);
+    const q = interpretDocument(d, POINTS)!.questions.find((x) => x.from.includes("s1"))!;
+    expect(q.text).toBe("A small box with a dot inside, as field notes draw a boundary stone, is drawn at point 5 on the sketch, with nothing written at it.");
+    expect(q.evidence[0]).toBe("A read of a photo can't always see a dot in a small box, so it isn't drawn as a boundary stone. If it is one, write BS at it on the sketch and read it again.");
+    expect(q.habit).toBe("box");
+  });
+
+  it("is drawn by his habit once he's said it, waiting for a look, and said so", () => {
+    const ps = symbolsOf(doc([post("s1", "5", "", "stone")], [BOX]));
+    expect(ps.map((p) => `${p.code}@${p.point.pointId}`)).toEqual(["CP@5"]);
+    expect(ps[0]!.level).toBe("check");
+    expect(ps[0]!.evidence).toContain("A read saw a dot in this box, but nothing is written at it, and a read can't always see a dot: a post's mark at a point, with nothing written at it, is a concrete post (CP) on your sketches, as you said.");
+  });
+});
+
+describe("what a fresh review of stage 331 found", () => {
+  it("never draws one box twice: a plain post and a box with a dot at one point, with EP beside its number", () => {
+    const d = doc([post("s1", "7"), post("s2", "7", "", "stone")], [], [{ text: "EP", at: { x: ph("7").x - 20, y: ph("7").y - 4 } }]);
+    expect(symbolsOf(d).map((p) => `${p.code}@${p.point.pointId}`)).toEqual(["EP@7"]);
+  });
+
+  it("lets a post one shot away decide a box another read saw a dot in", () => {
+    // A stone read at corner 4, a plain post at 9, 0.13 m away: one box.
+    const d = doc([post("s1", "4", "", "stone"), post("s2", "9")], [BOX]);
+    expect(symbolsOf(d).map((p) => `${p.code}@${p.point.pointId}`)).toEqual(["CP@9"]);
+    expect(interpretDocument(d, POINTS)!.questions.some((q) => q.from.includes("s1"))).toBe(false);
+  });
+
+  it("names the list's own boundary stone, and says when the list has none", () => {
+    const dsr = { ...doc([post("s1", "5", "", "stone")]), codes: dsrCodes() };
+    expect(interpretDocument(dsr, POINTS)!.questions.find((q) => q.from.includes("s1"))?.text).toBe("A small box with a dot inside, as field notes draw a boundary stone, is drawn at point 5 on the sketch, but the code list has no boundary stone to draw it with.");
+  });
+
+  it("lets the survey's own code stand, and asks only where it isn't a boundary stone", () => {
+    const coded = (code: string) => POINTS.map((p) => (p.pointId === "5" ? { ...p, code } : p));
+    const d = doc([post("s1", "5", "", "stone")]);
+    expect(interpretDocument(d, coded("BS"))!.questions.some((q) => q.from.includes("s1"))).toBe(false);
+    expect(interpretDocument(d, coded("CP"))!.questions.find((q) => q.from.includes("s1"))?.text).toBe("Point 5 is coded CP (concrete post) in the survey, and the sketch draws a small box with a dot inside there.");
+  });
+
+  it("says when different codes are written beside its number, and when what's written names nothing", () => {
+    const d = doc([post("s1", "7", "", "stone")], [], [
+      { text: "EP", at: { x: ph("7").x - 20, y: ph("7").y - 4 } },
+      { text: "TP", at: { x: ph("7").x + 22, y: ph("7").y + 4 } },
+    ]);
+    expect(interpretDocument(d, POINTS)!.questions.find((q) => q.from.includes("s1"))?.evidence).toContain("Different marks are written beside 7: EP and TP.");
+    const odd = doc([post("s1", "5", "post", "stone")]);
+    expect(symbolsOf(odd)).toEqual([]);
+    expect(interpretDocument(odd, POINTS)!.questions.find((q) => q.from.includes("s1"))?.text).toBe('A small box with a dot inside, as field notes draw a boundary stone, is drawn at point 5 on the sketch, with "post" written at it, which names no mark.');
+  });
+});
+
+describe("the reads' merge (stage 331)", () => {
+  it("keeps the symbol with writing at it whichever read comes first, so BS is never lost to the reads' order", async () => {
+    const { mergeSketchReads } = await import("../autosurvey/sketch-merge");
+    const read = (label: string) => ({ readings: [], unreadable: [], lines: [], symbols: [{ image: 0, kind: "stone", label, at: "2" }], areas: [] });
+    for (const order of [[read(""), read("BS")], [read("BS"), read("")]]) {
+      const m = mergeSketchReads(order[0]!, order[1]!);
+      expect((m.symbols ?? []).map((s) => `${s.kind}:${s.label}@${s.at}`)).toEqual(["stone:BS@2"]);
+    }
   });
 });

@@ -191,10 +191,16 @@ describe("a mark the sketch gives a point, on the plan", () => {
     }
   });
 
-  it("reads a small box with a dot inside, the field notes' boundary stone, as BS", () => {
-    expect(symbolEntry("stone", "", commonCodes())).toMatchObject({ entry: { code: "BS" }, fromLabel: false });
-    const d = doc(LOT, [], [{ id: "s1", file: "s.jpg", kind: "stone", label: "", at: "2" }]);
-    expect(interpretDocument(d, BASE)!.proposals.find((p): p is SymbolProposal => p.kind === "symbol")).toMatchObject({ code: "BS", point: { pointId: "2" } });
+  it("reads a small box with a dot inside as a boundary stone only with BS written at it; alone, it's asked (stage 331)", () => {
+    expect(symbolEntry("stone", "BS", commonCodes())).toMatchObject({ entry: { code: "BS" }, fromLabel: true });
+    const written = doc(LOT, [], [{ id: "s1", file: "s.jpg", kind: "stone", label: "BS", at: "2" }]);
+    expect(interpretDocument(written, BASE)!.proposals.find((p): p is SymbolProposal => p.kind === "symbol")).toMatchObject({ code: "BS", point: { pointId: "2" } });
+    // A read can't always see the dot: on the second real job it called the surveyor's plain boxes stones.
+    expect(symbolEntry("stone", "", commonCodes())).toMatchObject({ entry: null });
+    const alone = doc(LOT, [], [{ id: "s1", file: "s.jpg", kind: "stone", label: "", at: "2" }]);
+    const i = interpretDocument(alone, BASE)!;
+    expect(i.proposals.some((p) => p.kind === "symbol")).toBe(false);
+    expect(i.questions.find((q) => q.from.includes("s1"))?.text).toBe("A small box with a dot inside, as field notes draw a boundary stone, is drawn at point 2 on the sketch, with nothing written at it.");
   });
 });
 
@@ -258,14 +264,23 @@ describe("the boundary stone's symbol, as a third review found", () => {
     expect(symbolEntry("stone", "", dsrCodes()).candidates).toEqual([]);
   });
 
-  it("adds no question where one read saw a dot in the box and another didn't: a post with no code beside the stone is nothing more", () => {
+  it("takes the plain post where one read saw a dot in the box and another didn't (stage 331), and asks one question, not two", () => {
     const d = doc(LOT, [], [
       { id: "s1", file: "s.jpg", kind: "stone", label: "", at: "2" },
       { id: "s2", file: "s.jpg", kind: "post", label: "", at: "2" },
     ]);
     const i = interpretDocument(d, BASE)!;
-    expect(i.proposals.filter((p) => p.kind === "symbol").map((p) => (p.kind === "symbol" ? p.code : ""))).toEqual(["BS"]);
-    expect(i.questions.some((q) => q.from.includes("s2"))).toBe(false);
+    expect(i.proposals.some((p) => p.kind === "symbol")).toBe(false);
+    expect(i.questions.some((q) => q.from.includes("s1"))).toBe(false);
+    expect(i.questions.find((q) => q.from.includes("s2"))?.habit).toBe("box");
+    // With BS written at the stone, the stone is what's drawn, and the plain post adds nothing.
+    const written = doc(LOT, [], [
+      { id: "s1", file: "s.jpg", kind: "stone", label: "BS", at: "2" },
+      { id: "s2", file: "s.jpg", kind: "post", label: "", at: "2" },
+    ]);
+    const w = interpretDocument(written, BASE)!;
+    expect(w.proposals.filter((p) => p.kind === "symbol").map((p) => (p.kind === "symbol" ? p.code : ""))).toEqual(["BS"]);
+    expect(w.questions.some((q) => q.from.includes("s2"))).toBe(false);
   });
 });
 

@@ -197,6 +197,15 @@ export function symbolEntry(
   const word = KIND_WORDS;
   const re = word[kind];
   const candidates = re ? codes.filter((c) => (c.kind === "symbol" || c.kind === "mark") && re.test(c.meaning)) : [];
+  // A box with a dot inside and nothing naming it (stage 331): a read of a photo can't reliably see the dot, and on the owner's second real
+  // job it called plain boxes, the surveyor's concrete posts, boundary stones. Never drawn as one by its shape alone: only its writing, a
+  // code above or words for a boundary stone, names it. With nothing at all written at it, the surveyor's own habit for a plain box does,
+  // as a read that saw no dot would have.
+  if (kind === "stone" && !namesKind("stone", label)) {
+    const h = label.trim() ? undefined : habits.find((x) => x.style === "box");
+    const own = h ? habitEntry(h, codes) : null;
+    return own ? { entry: own, fromLabel: false, candidates: [own], fromHabit: true } : { entry: null, fromLabel: false, candidates };
+  }
   // A small box with nothing written at it, which the surveyor said is one post on their sketches (stage 330): their word. Never a box
   // with a dot inside (a boundary stone), nor one with anything written at it.
   if (kind === "post" && !label.trim() && candidates.length !== 1) {

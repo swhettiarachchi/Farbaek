@@ -181,7 +181,7 @@ export function withoutWaitingSketchItems(doc: SurveyDocument): SurveyDocument {
  * read drew. Nothing else the reading proposes is added, and a point already given a symbol keeps it.
  */
 export function withHabitPosts(doc: SurveyDocument, interpretation: SketchInterpretation, code: string): { document: SurveyDocument; added: number } {
-  const plain = new Set((doc.sketch?.drawing?.symbols ?? []).filter((s) => s.kind === "post" && !s.label.trim()).map((s) => s.id));
+  const plain = new Set((doc.sketch?.drawing?.symbols ?? []).filter((s) => (s.kind === "post" || s.kind === "stone") && !s.label.trim()).map((s) => s.id));
   const given = new Set((doc.symbols ?? []).map((s) => s.point));
   const posts = interpretation.proposals.filter((p) => p.kind === "symbol" && p.code === code && p.from.some((id) => plain.has(id)) && !given.has(p.point.id));
   if (posts.length === 0) return { document: doc, added: 0 };
@@ -195,7 +195,7 @@ export function withHabitPosts(doc: SurveyDocument, interpretation: SketchInterp
  * and stays, and so does anything else.
  */
 export function withoutHabitPosts(doc: SurveyDocument, interpretation: SketchInterpretation, code: string): { document: SurveyDocument; removed: number } {
-  const plain = new Set((doc.sketch?.drawing?.symbols ?? []).filter((s) => s.kind === "post" && !s.label.trim()).map((s) => s.id));
+  const plain = new Set((doc.sketch?.drawing?.symbols ?? []).filter((s) => (s.kind === "post" || s.kind === "stone") && !s.label.trim()).map((s) => s.id));
   const ids = new Set(interpretation.proposals.filter((p) => p.kind === "symbol" && p.code === code && p.from.some((id) => plain.has(id))).map((p) => p.id));
   const waiting = (id: string) => doc.provenance[`symbol:${id}`]?.source === "ai_photo" && !doc.provenance[`symbol:${id}`]?.reviewed;
   const gone = new Set((doc.symbols ?? []).filter((s) => ids.has(s.id) && s.code === code && waiting(s.id)).map((s) => s.id));
