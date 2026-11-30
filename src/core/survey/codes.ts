@@ -26,6 +26,11 @@ export const codeEntrySchema = z.object({
   line: z.enum(LINE_STYLES),
   /** Listed in the legend when used. Off for codes written out in words on the plan, like "Well". */
   legend: z.boolean(),
+  /**
+   * A mark drawn as a dot alone, with no code written beside it (stage 329): a boundary stone, as a practising surveyor's plans draw one.
+   * Absent for every other entry, which a mark draws as a dot with its code beside it.
+   */
+  dot: z.boolean().optional(),
 });
 export type CodeEntry = z.infer<typeof codeEntrySchema>;
 
@@ -60,8 +65,9 @@ export const COMMON_CODES: readonly CodeEntry[] = [
   entry("St", "Stake", "mark"),
   entry("OSt", "Old Stake", "mark"),
   entry("M", "Mark", "mark"),
-  // A boundary stone (stage 329): the box labelled BS beside a lot's corner on his sketch of plan 2936 (his answer, 2026-11-30).
-  entry("BS", "Boundary Stone", "mark"),
+  // A boundary stone (stage 329): the box labelled BS beside a lot's corner on his sketch of plan 2936. His answers (2026-11-30): field
+  // notes draw one as a small box with a dot inside, and the printed plan as a dot alone, with no code and nothing in the Reference.
+  { ...entry("BS", "Boundary Stone", "mark", "solid", false), dot: true },
   entry("Cul", "Culvert", "mark"),
   entry("P", "Permanent Building", "outline"),
   entry("T", "Toilet", "outline"),

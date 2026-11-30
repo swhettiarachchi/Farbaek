@@ -19,8 +19,10 @@ describe("his line styles", () => {
     expect(lookupCode(commonCodes(), "NF")?.line).toBe("dashed");
   });
 
-  it("has BS, a boundary stone, as a mark, and keeps IR his iron stake", () => {
-    expect(lookupCode(commonCodes(), "BS")).toEqual({ code: "BS", meaning: "Boundary Stone", kind: "mark", line: "solid", legend: true });
+  it("has BS, a boundary stone, as a mark drawn as a dot alone and not in the Reference, and keeps IR his iron stake", () => {
+    expect(lookupCode(commonCodes(), "BS")).toEqual({ code: "BS", meaning: "Boundary Stone", kind: "mark", line: "solid", legend: false, dot: true });
+    // No other entry is a dot alone.
+    expect(commonCodes().filter((c) => c.dot).map((c) => c.code)).toEqual(["BS"]);
     expect(lookupCode(commonCodes(), "IR")?.meaning).toBe("Iron Stake");
   });
 });
@@ -114,24 +116,85 @@ describe("on the plan", () => {
   });
 });
 
-describe("a mark the sketch gives a lot's corner", () => {
-  it("is lettered at the corner on the sheet, listed in the Reference, and written in the DXF", async () => {
+describe("a mark the sketch gives a point, on the plan", () => {
+  const sheetOf = async (symbols: { id: string; code: string; point: string }[]) => {
     const { surveyDocumentSchema } = await import("../document");
     const { buildPlan } = await import("../view");
     const { writeDxf } = await import("../export/dxf");
     const { computeLots } = await import("../lots");
-    const id = (l: string) => POINTS.find((p) => p.pointId === l)!.id;
-    const d = surveyDocumentSchema.parse({
-      ...emptyDocument(),
-      codes: commonCodes(),
-      lots: [{ id: "lotA", label: "A", sup: "", points: ["1", "2", "3", "4"].map(id), note: "" }],
-      symbols: [{ id: "s1", code: "BS", point: id("2") }],
-    });
+    const d = surveyDocumentSchema.parse({ ...emptyDocument(), codes: commonCodes(), lots: [{ id: "lotA", label: "A", sup: "", points: ["1", "2", "3", "4"].map(pid), note: "" }], symbols });
     const items = buildPlan({ points: POINTS, document: d, crsId: "LOCAL", crsConfirmation: "Confirmed for this test", surveyor: null, approval: null }).sheet.pages[0]!.items;
-    expect(items.some((i) => i.kind === "text" && i.entity === `mark:${id("2")}` && i.text === "BS")).toBe(true);
-    expect(items.some((i) => i.kind === "text" && i.text === "Boundary Stone")).toBe(true);
     const dxf = writeDxf({ document: d, points: POINTS, lots: computeLots(POINTS, d.lots), crs: null, scale: 500, projectName: "Synthetic", status: "DRAFT" });
-    expect(dxf).toMatch(/\nBS\r?\n/);
+    return { items, dxf };
+  };
+  const pid = (l: string) => POINTS.find((p) => p.pointId === l)!.id;
+  const dotAt = (items: Awaited<ReturnType<typeof sheetOf>>["items"], l: string) => items.some((i) => i.kind === "circle" && i.fill === "ink" && (i.entity === `mark:${pid(l)}` || i.entity === `pt:${pid(l)}`));
+
+  it("is lettered at a lot's corner, listed in the Reference, and written in the DXF", async () => {
+    const { items, dxf } = await sheetOf([{ id: "s1", code: "EP", point: pid("2") }]);
+    expect(items.some((i) => i.kind === "text" && i.entity === `mark:${pid("2")}` && i.text === "EP")).toBe(true);
+    expect(items.some((i) => i.kind === "text" && i.text === "Electric Post")).toBe(true);
+    expect(dxf).toMatch(/\nEP\r?\n/);
+  });
+
+  it("draws any other mark as before, an open circle with its code beside it", async () => {
+    // Whether other marks are dots too, as a concrete post is in the standard, is asked of the surveyor; nothing is changed by a guess.
+    const { items } = await sheetOf([{ id: "s1", code: "CP", point: pid("5") }]);
+    expect(dotAt(items, "5")).toBe(false);
+    expect(items.some((i) => i.kind === "text" && i.entity === `mark:${pid("5")}` && i.text === "CP")).toBe(true);
+  });
+
+  it("draws a numbered boundary stone at a corner as a dot alone too, and writes it in the DXF as a filled donut", async () => {
+    const { buildPlan } = await import("../view");
+    const { writeDxf } = await import("../export/dxf");
+    const { computeLots } = await import("../lots");
+    const { surveyDocumentSchema } = await import("../document");
+    const pts = POINTS.map((p) => (p.pointId === "2" ? { ...p, code: "BS1" } : p));
+    const d = surveyDocumentSchema.parse({ ...emptyDocument(), codes: commonCodes(), lots: [{ id: "lotA", label: "A", sup: "", points: ["1", "2", "3", "4"].map(pid), note: "" }] });
+    const items = buildPlan({ points: pts, document: d, crsId: "LOCAL", crsConfirmation: "Confirmed for this test", surveyor: null, approval: null }).sheet.pages[0]!.items;
+    expect(dotAt(items, "2")).toBe(true);
+    expect(items.some((i) => i.kind === "text" && /^BS/.test(i.text))).toBe(false);
+    const dxf = writeDxf({ document: d, points: pts, lots: computeLots(pts, d.lots), crs: null, scale: 500, projectName: "Synthetic", status: "DRAFT" });
+    expect(dxf).not.toMatch(/\nBS1?\r?\n/);
+    // R12's donut: a closed polyline on the marks' layer, as wide as the dot's radius, of two half circles.
+    expect(dxf).toMatch(/POLYLINE\r?\n\s*8\r?\nBOUNDARY_MARKS/);
+    expect(dxf).toMatch(/\n\s*42\r?\n1\.000000000\r?\n/);
+  });
+
+  it("keeps a code's own look when it's changed off a mark: a dot alone is a mark's only", async () => {
+    const { dotAlone } = await import("../sheet/draw");
+    expect(dotAlone({ code: "BS", meaning: "Boundary Stone", kind: "mark", line: "solid", legend: false, dot: true })).toBe(true);
+    expect(dotAlone({ code: "BS", meaning: "Boundary Stone", kind: "symbol", line: "solid", legend: false, dot: true })).toBe(false);
+  });
+
+  it("says a version changed when only a code's dot changed", async () => {
+    const { compareDocuments } = await import("../compare");
+    const before = {
+      ...emptyDocument(),
+      codes: commonCodes().map((c) => {
+        const was = { ...c };
+        delete was.dot;
+        return was;
+      }),
+    };
+    const after = { ...emptyDocument(), codes: commonCodes() };
+    expect(compareDocuments(before, after, POINTS).map((c) => c.text)).toContain("BS changed.");
+  });
+
+  it("draws a boundary stone as a dot alone, at a corner or off the lot: no code beside it, nothing in the Reference", async () => {
+    for (const l of ["2", "5"]) {
+      const { items, dxf } = await sheetOf([{ id: "s1", code: "BS", point: pid(l) }]);
+      expect(dotAt(items, l), l).toBe(true);
+      expect(items.some((i) => i.kind === "text" && (i.text === "BS" || i.text === "Boundary Stone"))).toBe(false);
+      expect(dxf).toMatch(/POLYLINE\r?\n\s*8\r?\nBOUNDARY_MARKS/);
+      expect(dxf).not.toMatch(/\nBS\r?\n/);
+    }
+  });
+
+  it("reads a small box with a dot inside, the field notes' boundary stone, as BS", () => {
+    expect(symbolEntry("stone", "", commonCodes())).toMatchObject({ entry: { code: "BS" }, fromLabel: false });
+    const d = doc(LOT, [], [{ id: "s1", file: "s.jpg", kind: "stone", label: "", at: "2" }]);
+    expect(interpretDocument(d, BASE)!.proposals.find((p): p is SymbolProposal => p.kind === "symbol")).toMatchObject({ code: "BS", point: { pointId: "2" } });
   });
 });
 
@@ -185,5 +248,23 @@ describe("what a fresh review found", () => {
     const d = doc(LOT, [{ text: "වික", at: beside("5") }]);
     const applied = applySketch(d, interpretDocument(d, BASE)!).document;
     expect(accountForSketch(applied, BASE, null).find((a) => a.text === "වික")?.as).toBe("the EP at point 5");
+  });
+});
+
+describe("the boundary stone's symbol, as a third review found", () => {
+  it("is never the Survey Department's station on a sunk stone: on that list nothing names a boundary stone, so it's asked", async () => {
+    const { dsrCodes } = await import("../codes");
+    expect(symbolEntry("stone", "", dsrCodes()).entry).toBeNull();
+    expect(symbolEntry("stone", "", dsrCodes()).candidates).toEqual([]);
+  });
+
+  it("adds no question where one read saw a dot in the box and another didn't: a post with no code beside the stone is nothing more", () => {
+    const d = doc(LOT, [], [
+      { id: "s1", file: "s.jpg", kind: "stone", label: "", at: "2" },
+      { id: "s2", file: "s.jpg", kind: "post", label: "", at: "2" },
+    ]);
+    const i = interpretDocument(d, BASE)!;
+    expect(i.proposals.filter((p) => p.kind === "symbol").map((p) => (p.kind === "symbol" ? p.code : ""))).toEqual(["BS"]);
+    expect(i.questions.some((q) => q.from.includes("s2"))).toBe(false);
   });
 });

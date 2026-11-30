@@ -157,8 +157,19 @@ export function classifyLine(label: string, style: SketchLineStyle, codes: reado
 /** The drawing layer a kind of line goes on. */
 export const LAYER_OF: Record<LineKind, DrawingFeature["layer"]> = { wall: "WALLS", fence: "FENCES", drain: "DRAINS", road: "ROADS", gate: "FENCES", building: "BUILDINGS", line: "BUILDINGS" };
 
-/** Words that name each kind of symbol, in English and Sinhala: a well (ළිඳ), a tree (ගස), a post (කණුව), a gate (ගේට්ටුව). */
-const KIND_WORDS: Record<SketchSymbolKind, RegExp | null> = { well: /\bwell\b|ළිඳ/i, tree: /\btree\b|(?:^|\s)ගස(?:\s|$)/i, post: /\bpost\b|කණුව/i, gate: /\bgate\b|ගේට්ටු/i, other: null };
+/**
+ * Words that name each kind of symbol, in English and Sinhala: a well (ළිඳ), a tree (ගස), a post (කණුව), a gate (ගේට්ටුව), a boundary stone
+ * (මායිම් ගල, stage 329).
+ */
+const KIND_WORDS: Record<SketchSymbolKind, RegExp | null> = {
+  well: /\bwell\b|ළිඳ/i,
+  tree: /\btree\b|(?:^|\s)ගස(?:\s|$)/i,
+  post: /\bpost\b|කණුව/i,
+  gate: /\bgate\b|ගේට්ටු/i,
+  // A boundary stone, never any stone: the Survey Department's list has a station on a sunk stone (stnss), which isn't one.
+  stone: /\bboundary\s+stone\b|මායිම්\s*ගල/i,
+  other: null,
+};
 
 /** Whether a symbol's label is a word for its kind ("well", "ළිඳ"). */
 export const namesKind = (kind: SketchSymbolKind, label: string) => Boolean(KIND_WORDS[kind]?.test(label));

@@ -10,7 +10,7 @@
 import { formatDms, toDms } from "../angles";
 import { curveOfLeg, densifyCurve } from "../lotcurves";
 import { densify } from "../arcs";
-import { codeOf, entryFor, lookupCode } from "../codes";
+import { codeOf, entryFor, lookupCode, type CodeEntry } from "../codes";
 import type { Adjoining, LayerId, Road, SurveyDocument } from "../document";
 import { roadWidthText } from "../formats";
 import { TOUCH_TOLERANCE_M, type Point } from "../geometry";
@@ -766,6 +766,14 @@ export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boole
       ctx.placer.add([[x - 0.6, y - 0.6], [x + 0.6, y - 0.6], [x + 0.6, y + 0.6], [x - 0.6, y + 0.6]]);
     }
   }
+  // A boundary stone at a corner (stage 329): a dot alone, filled where the corner's circle is, as the surveyor's plans draw one.
+  if (visible(doc, "BOUNDARY_MARKS"))
+    for (const { p } of corners) {
+      if (!dotAlone(entryFor(doc.codes, cornerCode(doc, p)))) continue;
+      const [x, y] = atPage(ctx, p);
+      ctx.out.push({ kind: "circle", cx: x, cy: y, r: 0.55, width: ctx.lines.thin, color: "ink", fill: "ink", layer: "BOUNDARY_MARKS", entity: `mark:${p.id}` });
+      ctx.placer.add([[x - 0.6, y - 0.6], [x + 0.6, y - 0.6], [x + 0.6, y + 0.6], [x - 0.6, y + 0.6]]);
+    }
   for (const { p, centres } of corners) {
     const [x, y] = atPage(ctx, p);
     // Away from the lots this corner belongs to.
@@ -775,7 +783,8 @@ export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boole
     [dx, dy] = d > 0 ? [dx / d, dy / d] : [0, -1];
     const lines: { value: string; size: number; layer: SceneLayer; entity: string; weight: "regular" | "bold"; color: SceneColor }[] = [];
     if (opts.numbers && visible(doc, "POINT_NUMBERS")) lines.push({ value: p.pointId, size: ctx.sizes.label, layer: "POINT_NUMBERS", entity: `pt:${p.id}`, weight: "bold", color: "ink" });
-    const code = cornerCode(doc, p);
+    // A mark drawn as a dot alone (a boundary stone) has no code written beside it.
+    const code = dotAlone(entryFor(doc.codes, cornerCode(doc, p))) ? "" : cornerCode(doc, p);
     if (code && visible(doc, "BOUNDARY_MARKS")) lines.push({ value: code, size: ctx.sizes.small, layer: "BOUNDARY_MARKS", entity: `mark:${p.id}`, weight: "regular", color: opts.numbers ? "muted" : "ink" });
     if (lines.length === 0) continue;
     const blockH = lines.reduce((s, l) => s + l.size * 1.15, 0);
@@ -937,6 +946,9 @@ export function pointsOnLines(doc: SurveyDocument, shown: boolean): Set<string> 
   ]);
 }
 
+/** A mark drawn as a dot alone, with no code beside it (stage 329): a boundary stone. Only a mark: a symbol or line keeps its own look. */
+export const dotAlone = (e: CodeEntry | null | undefined): boolean => Boolean(e && e.kind === "mark" && e.dot);
+
 /**
  * The code a lot's corner is lettered with: its own mark's, as the instrument recorded it; else a mark the plan gives it from the sketch
  * (stage 329: a boundary stone, BS, drawn at the corner); else its own code as recorded. A symbol given at a corner (a well) isn't: the
@@ -977,13 +989,16 @@ export function drawLoosePoints(ctx: DrawCtx, points: readonly SurveyPoint[], lo
     if (x < ctx.v.x - 5 || x > ctx.v.x + ctx.v.w + 5 || y < ctx.v.y - 5 || y > ctx.v.y + ctx.v.h + 5) continue;
     const symbol = entry.kind === "symbol";
     const r = symbol ? 1.3 : 0.5;
-    ctx.out.push({ kind: "circle", cx: x, cy: y, r, width: ctx.lines.thin, color: "ink", fill: "paper", layer: "BOUNDARY_MARKS", entity: `pt:${p.id}` });
+    // A mark drawn as a dot alone (a boundary stone, stage 329) is filled; any other mark or symbol is a small open circle.
+    ctx.out.push({ kind: "circle", cx: x, cy: y, r, width: ctx.lines.thin, color: "ink", fill: dotAlone(entry) ? "ink" : "paper", layer: "BOUNDARY_MARKS", entity: `pt:${p.id}` });
     // A well is a circle, as plans draw one (stage 261); other symbols carry a cross inside.
     if (symbol && !/\bwell\b/i.test(entry.meaning)) {
       ctx.out.push({ kind: "path", points: [[x - r * 0.7, y], [x + r * 0.7, y]], closed: false, width: ctx.lines.thin, color: "ink", layer: "BOUNDARY_MARKS", entity: `pt:${p.id}` });
       ctx.out.push({ kind: "path", points: [[x, y - r * 0.7], [x, y + r * 0.7]], closed: false, width: ctx.lines.thin, color: "ink", layer: "BOUNDARY_MARKS", entity: `pt:${p.id}` });
     }
     ctx.placer.add([[x - r, y - r], [x + r, y - r], [x + r, y + r], [x - r, y + r]]);
+    // A mark drawn as a dot alone (a boundary stone, stage 329): nothing written beside it.
+    if (dotAlone(entry)) continue;
     const value = symbol ? entry.meaning : entry.code;
     const size = ctx.sizes.small;
     const w = textWidth(value, size);

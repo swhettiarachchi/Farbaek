@@ -8,13 +8,18 @@
 
 ## Context
 
-Stage 327 put five questions to the owner's father, a practising licensed surveyor. His answers, through the owner, on 2026-11-30:
+Stage 327 put five questions to the owner's father, a practising licensed surveyor, and stage 329 two more. His answers, through the owner, on 2026-11-30:
 
 1. **IR:** his iron stake is the same mark as the Survey Department's iron rod.
 2. **BS:** the box labelled BS beside corner 2 on the second job's sketch is a boundary stone.
 3. **Line styles:** he draws U, B, BFDn, WLF, LF, MDn and EDn solid.
 4. **CTP, Hb, CL, OCP, GS and LMM:** he answered instead that the short forms on the sketch weren't appearing on the generated plan.
 5. **Sinhala codes:** surveyors sometimes write them on sketches.
+6. **A plain small box on his sketch:** a concrete post. He drew it that way for his own convenience; the standard is a dot with CP beside it.
+7. **The boundary stone:**
+   - field notes draw it as a small box with a dot inside;
+   - the printed plan draws it as a dot alone;
+   - a wooden peg is printed as St.
 
 Checking the fourth answer against the second job:
 - **The sketch writes BS, EP, MW and WF.** The plan showed EP, MW and WF, but not BS.
@@ -26,7 +31,15 @@ Checking the fourth answer against the second job:
 - **The common list's lines are drawn solid:** U, B, BFDn, WLF, LF, MDn and EDn, as he said, and WF, as his print draws it.
   - The net fence, from other surveyors' plans, stays dashed.
   - A plan given the list before is still the unchecked common list.
-- **BS, Boundary Stone, is a mark on the common list.** IR keeps his meaning, iron stake, now noted as the Department's iron rod.
+- **BS, Boundary Stone, is a mark on the common list, drawn as a dot alone: no code beside it, and nothing in the Reference.** His second answers (2026-11-30):
+  - field notes draw a boundary stone as a small box with a dot inside;
+  - the printed plan shows it as a dot only;
+  - a wooden peg is printed as St.
+
+  A mark can now be set to be drawn as a dot alone (`dot`, a choice in the code list). A symbol or line keeps its own look whatever it says. The sketch reader has a symbol for the field notes' box with a dot inside ("stone"). It's read as the list's boundary stone only, never another stone such as the Department's station on a sunk stone.
+- **Other marks keep their look: a small open circle with the code beside it.** He said the standard concrete post is a dot with CP beside it. Whether that holds for every mark is asked, not assumed.
+- **His own way of drawing a concrete post isn't encoded.** He draws a plain small box for one, and his print writes CP at each. He says it's his own convenience, not the standard, so it will be his sketch habit, said by him, and not a rule for everyone.
+- IR keeps his meaning, iron stake, now noted as the Department's iron rod.
 - **A lot's corner is lettered with a mark the sketch gives it, when it has no mark code of its own.** The sheet, the Reference and the DXF all do this. A symbol given at a corner, such as a well, still isn't drawn there.
 - **When a symbol's label names one mark and another mark's code is written beside its number,** the code written beside the number is drawn and the label is asked about.
   - Before, the label won (ADR 0328).
@@ -46,13 +59,14 @@ Checking the fourth answer against the second job:
 ## Consequences
 
 - **The second job's production reads, drawn again:**
-  - A read that puts the BS box at corner 2 gets BS lettered there, and BS Boundary Stone in the Reference.
+  - A read that puts the BS box at corner 2 gets a dot at corner 2, as his print draws a boundary stone.
   - A read that puts it at 3 gets EP at 3, as written, and a question about where BS is.
   - A read with no box gets EP at 3 and a question about BS.
   - The wire fences are drawn solid, as on his print. Every lot is as before.
 - **The first job's four production reads are identical.**
 - **A point an instrument file codes BS is now drawn as a boundary stone.** A surveyor who uses BS for something else changes the list.
 - **Code suggestions** give one suggestion per meaning and kind, whatever its line style.
-- **Still to ask him:**
-  - whether a plain box on his sketch is always a concrete post (his print writes CP at each);
-  - whether the boundary stone is the St his print writes at corner 2.
+- **A boundary stone in the DXF is a filled donut** (R12) on the marks' layer.
+- **A numbered corner code is read as its list's code in the Reference** (St1 lists St).
+- **Next:** his plain box as a concrete post, as a sketch habit he says on a card, as he says a double line is a wall.
+- **Still to ask him:** are the other marks (EP, TP, St, IP, IR, M) dots too, like the concrete post?

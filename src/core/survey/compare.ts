@@ -255,7 +255,7 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   for (const [code, c] of codesAfter) {
     const was = codesBefore.get(code);
     if (!was) add("Codes", `${code} added: ${c.meaning}.`);
-    else if (was.meaning !== c.meaning || was.kind !== c.kind || was.line !== c.line || was.legend !== c.legend) add("Codes", `${code} changed.`);
+    else if (was.meaning !== c.meaning || was.kind !== c.kind || was.line !== c.line || was.legend !== c.legend || Boolean(was.dot) !== Boolean(c.dot)) add("Codes", `${code} changed.`);
   }
   for (const code of codesBefore.keys()) if (!codesAfter.has(code)) add("Codes", `${code} removed.`);
   for (const n of after.notes) if (!before.notes.includes(n)) add("Notes", `Added: ${short(n)}`);
