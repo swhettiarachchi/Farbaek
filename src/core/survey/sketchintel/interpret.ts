@@ -1215,8 +1215,8 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   // ---- Symbols: a well drawn at a numbered point.
   for (const s of drawing.symbols) {
     const named = symbolEntry(s.kind, s.label, codes);
-    // A symbol whose own label names no code, at a number with a mark's code written beside it (the post read as BS, the backsight beside
-    // it, with EP written at its number): the code written there names it. Only a code it could be: one of its kind's codes, or any mark
+    // A symbol whose own label names no code, at a number with a mark's code written beside it (a post read as BS, after the box labelled
+    // BS beside it, with EP written at its number): the code written there names it. Only a code it could be: one of its kind's codes, or any mark
     // for a post or another symbol the list has no single code for. A well stays a well, and a gate is still asked about.
     const at = s.at ? matchPoint(s.at, index).point : null;
     if (!named.fromLabel && at && labelledAt.has(at.id)) continue;

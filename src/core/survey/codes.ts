@@ -43,16 +43,24 @@ export const COMMON_CODES: readonly CodeEntry[] = [
   entry("NF", "Net Fence", "line", "dashed"),
   // A wire fence (stage 312): on the owner's father's second real job, and in his plans' Reference.
   entry("WF", "Wire Fence", "line", "dashed"),
+  // Wire Live Fence (stage 327): in the owner's father's Reference legends, and in the Survey Department's annex 10.
+  entry("WLF", "Wire Live Fence", "line", "dashed"),
   entry("U", "Undefined", "line"),
   entry("CP", "Concrete Post", "mark"),
   entry("EP", "Electric Post", "mark"),
   entry("TP", "Telephone Post", "mark"),
+  // Iron Pipe and Iron Stake (stage 327), as the owner's father's legends write them. The Survey Department's annex 3 has IR for an iron
+  // rod and its annex 10 for an iron rail: on a plan using this list, IR is the surveyor's iron stake.
+  entry("IP", "Iron Pipe", "mark"),
+  entry("IR", "Iron Stake", "mark"),
   entry("St", "Stake", "mark"),
   entry("OSt", "Old Stake", "mark"),
   entry("M", "Mark", "mark"),
   entry("Cul", "Culvert", "mark"),
   entry("P", "Permanent Building", "outline"),
   entry("T", "Toilet", "outline"),
+  // Bath Room (stage 327), a building's part, as the owner's father's legends write it.
+  entry("Br", "Bath Room", "outline"),
   entry("Well", "Well", "symbol", "solid", false),
 ];
 
@@ -128,11 +136,18 @@ export function commonCodes(): CodeEntry[] {
   return COMMON_CODES.map((c) => ({ ...c }));
 }
 
+/** The codes the common list gained from a practising surveyor's own Reference legends (stage 327). */
+const ADDED_STAGE_327 = new Set(["WLF", "IP", "IR", "Br"]);
+
 /**
- * The common list as plans were given it before: without the wire fence (stage 312). A plan still on one of them is still on the common
- * list, unchecked, so its legend keeps saying so and it's never carried as a list the surveyor checked.
+ * The common list as plans were given it before: without the four codes of stage 327, and before that without the wire fence (stage
+ * 312). A plan still on one of them is still on the common list, unchecked, so its legend keeps saying so and it's never carried as a
+ * list the surveyor checked.
  */
-const EARLIER_COMMON_LISTS: readonly (readonly CodeEntry[])[] = [COMMON_CODES.filter((c) => c.code !== "WF")];
+const EARLIER_COMMON_LISTS: readonly (readonly CodeEntry[])[] = [
+  COMMON_CODES.filter((c) => !ADDED_STAGE_327.has(c.code)),
+  COMMON_CODES.filter((c) => c.code !== "WF" && !ADDED_STAGE_327.has(c.code)),
+];
 
 /** True while the library is still exactly the common list (as it is, or as an earlier plan was given it), so the legend can say it hasn't been reviewed. */
 export function codesAreCommonList(codes: readonly CodeEntry[]): boolean {
