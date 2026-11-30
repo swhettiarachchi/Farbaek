@@ -643,6 +643,24 @@ export function CodesPanel({ doc, update, readOnly, unknown = [] }: { doc: Surve
               <input type="checkbox" checked={c.legend} disabled={readOnly} onChange={(e) => edit((d) => void (d.codes[i]!.legend = e.target.checked))} className="size-5 accent-[var(--color-accent)]" />
               In the Reference when used
             </label>
+            {/* A mark drawn as a dot alone, as plans draw a boundary stone (stage 329). */}
+            {c.kind === "mark" ? (
+              <label className="flex min-h-11 items-center gap-3 text-sm text-ink">
+                <input
+                  type="checkbox"
+                  checked={Boolean(c.dot)}
+                  disabled={readOnly}
+                  onChange={(e) =>
+                    edit((d) => {
+                      if (e.target.checked) d.codes[i]!.dot = true;
+                      else delete d.codes[i]!.dot;
+                    })
+                  }
+                  className="size-5 accent-[var(--color-accent)]"
+                />
+                Drawn as a dot alone, with no code beside it
+              </label>
+            ) : null}
           </li>
         ))}
       </ul>

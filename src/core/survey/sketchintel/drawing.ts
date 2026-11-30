@@ -8,7 +8,8 @@ import { z } from "zod";
 
 export const SKETCH_LINE_STYLES = ["single", "double", "dashed", "hatched", "crossed", "curved", "other"] as const;
 export type SketchLineStyle = (typeof SKETCH_LINE_STYLES)[number];
-export const SKETCH_SYMBOLS = ["well", "tree", "post", "gate", "other"] as const;
+/** A boundary stone (stage 329) is drawn in field notes as a small box with a dot inside, a practising surveyor's word for the standard. */
+export const SKETCH_SYMBOLS = ["well", "tree", "post", "gate", "stone", "other"] as const;
 export type SketchSymbolKind = (typeof SKETCH_SYMBOLS)[number];
 
 /** Limits on what one read may keep, so a runaway answer can't fill a document. */
@@ -44,7 +45,7 @@ export const SketchDrawingOutput = {
     .array(
       z.object({
         image: z.number(),
-        kind: z.enum(SKETCH_SYMBOLS).describe("well (a circle, often with a number or the word well), tree, post, gate, or other"),
+        kind: z.enum(SKETCH_SYMBOLS).describe("well (a circle, often with a number or the word well), tree, post, gate, stone (a boundary stone: a small box with a dot inside), or other"),
         label: z.string().describe("Writing at the symbol, exactly as written, in the letters it's written in (EP, වික), or empty"),
         at: z.string().describe("The point number written at or inside the symbol, exactly as written, or empty"),
       }),

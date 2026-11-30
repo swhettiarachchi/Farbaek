@@ -14,13 +14,13 @@
 import { formatDms, toDms } from "../angles";
 import { bulges, densify } from "../arcs";
 import { curveOfLeg, densifyRing, ringBulges } from "../lotcurves";
-import { codeOf, lookupCode } from "../codes";
+import { codeOf, entryFor, lookupCode } from "../codes";
 import type { CrsRecord } from "../crs";
 import { legIndex, type LayerId, type SurveyDocument } from "../document";
 import type { PlanLots } from "../lots";
 import type { SurveyPoint } from "../parcel";
 import { roadCentreline } from "../roads";
-import { RUN_ON_MM, cornerCode, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
+import { RUN_ON_MM, continuedAt, cornerCode, dotAlone, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
 import { sketchNumbers } from "../sketchintel/number-sides";
 import { TOUCH_TOLERANCE_M } from "../geometry";
 import { clearOfLines, landAt } from "../sheet/number-place";
@@ -104,6 +104,36 @@ export function writeDxf(input: DxfInput): string {
     return Boolean(code);
   };
   const entities: ((w: Writer) => void)[] = [];
+  /**
+   * A mark drawn as a dot alone (a boundary stone, stage 329), filled as the sheet draws it: R12's donut, a closed polyline of two half
+   * circles as wide as the dot's radius, on the marks' layer, with no code written beside it.
+   */
+  const dotAt = (p: SurveyPoint, paperMm: number) => {
+    const r = h(paperMm);
+    entities.push((w) => {
+      w.pair(0, "POLYLINE");
+      w.pair(8, "BOUNDARY_MARKS");
+      w.pair(66, 1);
+      w.pair(10, "0.0");
+      w.pair(20, "0.0");
+      w.pair(30, "0.0");
+      w.pair(70, 1);
+      w.pair(40, num(r));
+      w.pair(41, num(r));
+      for (const side of [-1, 1]) {
+        w.pair(0, "VERTEX");
+        w.pair(8, "BOUNDARY_MARKS");
+        w.pair(10, num(p.e + (side * r) / 2));
+        w.pair(20, num(p.n));
+        w.pair(30, "0.0");
+        w.pair(40, num(r));
+        w.pair(41, num(r));
+        w.pair(42, num(1, 9));
+      }
+      w.pair(0, "SEQEND");
+      w.pair(8, "BOUNDARY_MARKS");
+    });
+  };
   const all: { e: number; n: number }[] = [];
 
   const text = (layer: LayerId, x: number, y: number, s: string, height: number, rotation = 0, centred = true) => {
@@ -163,8 +193,9 @@ export function writeDxf(input: DxfInput): string {
       };
       // Along the line as drawn at its ends (a curve's end runs along its tangent, as the sheet draws it).
       const ends = densify(pts, curves, 0.002);
-      if (f.runsOn === "start" || f.runsOn === "both") stub(ends[1]!, ends[0]!);
-      if (f.runsOn === "end" || f.runsOn === "both") stub(ends.at(-2)!, ends.at(-1)!);
+      // Never where another line goes on straight from the end: that line is where it carries on (stage 329, continuedAt).
+      if ((f.runsOn === "start" || f.runsOn === "both") && !continuedAt(doc, byId, f, "start")) stub(ends[1]!, ends[0]!);
+      if ((f.runsOn === "end" || f.runsOn === "both") && !continuedAt(doc, byId, f, "end")) stub(ends.at(-2)!, ends.at(-1)!);
     }
     // The extent takes a curve's bulge; the code is written on the line itself, at the middle of the first segment as drawn.
     const drawnLine = densify(pts, curves, 0.05);
@@ -199,7 +230,9 @@ export function writeDxf(input: DxfInput): string {
       });
       // Its code as recorded, or a mark the sketch gives it, as the sheet letters it (cornerCode, stage 329).
       const mark = cornerCode(doc, p);
-      const label = mark && mark !== codeOf(p.code) ? mark : p.code && p.code.trim() ? p.code.trim() : null;
+      const dot = dotAlone(entryFor(doc.codes, mark));
+      if (dot) dotAt(p, 0.55);
+      const label = dot ? null : mark && mark !== codeOf(p.code) ? mark : p.code && p.code.trim() ? p.code.trim() : null;
       const coded = numberAt(p, label);
       if (!coded && label) text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), label, h(1.9), 0, false);
     }
@@ -264,7 +297,8 @@ export function writeDxf(input: DxfInput): string {
       w.pair(30, num(p.z ?? 0));
     });
     all.push(p);
-    text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), entry.kind === "symbol" ? entry.meaning : entry.code, h(1.9), 0, false);
+    if (dotAlone(entry)) dotAt(p, 0.5);
+    else text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), entry.kind === "symbol" ? entry.meaning : entry.code, h(1.9), 0, false);
   }
 
   // Words the surveyor wrote on the plan (stage 255): on the Text layer, at the point or the middle of the line, turned to read along it.

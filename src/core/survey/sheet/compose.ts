@@ -11,7 +11,7 @@
  */
 import { BEARING_CONVENTION, formatDms, toDms } from "../angles";
 import { drawDimensions } from "./dimensions";
-import { codeOf, codesAreCommonList, lookupCode } from "../codes";
+import { codeOf, codesAreCommonList, entryFor, lookupCode } from "../codes";
 import type { CrsRecord } from "../crs";
 import { deedExtentFace, entireAreaM2 } from "../deed-extent";
 import { PAPER_SIZES, drawnPointIds, lotName, type PaperSize, type SurveyDocument } from "../document";
@@ -375,8 +375,13 @@ export class Column {
  */
 export function usedCodes(doc: SurveyDocument, lots: PlanLots, points: readonly SurveyPoint[] = []): { code: string; meaning: string }[] {
   const codes = new Set<string>();
-  // What each corner is lettered with: its own mark, or a mark the sketch gives it (stage 329).
-  for (const r of lots.lots) for (const v of r.parcel?.vertices ?? []) if (cornerCode(doc, v)) codes.add(cornerCode(doc, v));
+  // What each corner is lettered with: its own mark, or a mark the sketch gives it (stage 329). A numbered code is its list's code (St1 is
+  // St, a stake), so the Reference explains it.
+  for (const r of lots.lots)
+    for (const v of r.parcel?.vertices ?? []) {
+      const code = cornerCode(doc, v);
+      if (code) codes.add(entryFor(doc.codes, code)?.code ?? code);
+    }
   for (const f of doc.features) if (f.code.trim()) codes.add(f.code.trim());
   const box = bounds(drawnExtent(doc, new Map(points.map((p) => [p.id, p]))));
   const corners = new Set(lots.lots.flatMap((r) => r.parcel?.vertices.map((v) => v.id) ?? []));

@@ -10,7 +10,7 @@
 import { formatDms, toDms } from "../angles";
 import { curveOfLeg, densifyCurve } from "../lotcurves";
 import { densify } from "../arcs";
-import { codeOf, entryFor, lookupCode } from "../codes";
+import { codeOf, entryFor, lookupCode, type CodeEntry } from "../codes";
 import type { Adjoining, LayerId, Road, SurveyDocument } from "../document";
 import { roadWidthText } from "../formats";
 import { TOUCH_TOLERANCE_M, type Point } from "../geometry";
@@ -176,8 +176,8 @@ export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): voi
       // An end whose leg is drawn as the boundary carries on from the boundary, along it.
       const s0 = sideOnPage(0);
       const sN = sideOnPage(page.length - 2);
-      if (f.runsOn === "start" || f.runsOn === "both") stub(s0 ? footOnPage(page[1]!, s0) : page[1]!, s0 ? footOnPage(page[0]!, s0) : page[0]!);
-      if (f.runsOn === "end" || f.runsOn === "both") stub(sN ? footOnPage(page.at(-2)!, sN) : page.at(-2)!, sN ? footOnPage(page.at(-1)!, sN) : page.at(-1)!);
+      if ((f.runsOn === "start" || f.runsOn === "both") && !continuedAt(doc, ctx.byId, f, "start")) stub(s0 ? footOnPage(page[1]!, s0) : page[1]!, s0 ? footOnPage(page[0]!, s0) : page[0]!);
+      if ((f.runsOn === "end" || f.runsOn === "both") && !continuedAt(doc, ctx.byId, f, "end")) stub(sN ? footOnPage(page.at(-2)!, sN) : page.at(-2)!, sN ? footOnPage(page.at(-1)!, sN) : page.at(-1)!);
     }
     if (!f.code.trim() || quiet.has(f.id)) continue;
     // The practice of lettering a wall's code small, with a tick across the wall beside it (ADR 0269), when the sheet asks for it.
@@ -475,6 +475,38 @@ function carriedOn(ctx: DrawCtx): Set<string> {
 /** How far a line that carries on past its end is drawn on, in millimetres of paper (stage 261). */
 export const RUN_ON_MM = 5;
 
+/** How nearly straight on another line must leave a line's end to be its continuation, degrees (stage 329). */
+export const CARRIED_ON_DEG = 20;
+
+/**
+ * Whether another line the plan draws goes on from this line's end nearly straight (within CARRIED_ON_DEG), so that line is where it
+ * carries on, and no stub is drawn past the end (stage 329). On the owner's second real job the reads drew the road's far side as 10 to
+ * 9, carrying on past 9, and 9 to 7: the stub beside 9 to 7 printed as a break in one straight line.
+ */
+export function continuedAt(doc: SurveyDocument, byId: ReadonlyMap<string, SurveyPoint>, f: SurveyDocument["features"][number], at: "start" | "end"): boolean {
+  const ids = at === "start" ? f.points : [...f.points].reverse();
+  const [end, before] = [byId.get(ids[0]!), byId.get(ids[1] ?? "")];
+  if (!end || !before) return false;
+  const out = [end.e - before.e, end.n - before.n] as const;
+  for (const g of doc.features) {
+    if (g === f || g.id === f.id) continue;
+    const n = g.points.length;
+    for (let k = 0; k < n; k++) {
+      if (g.points[k] !== end.id) continue;
+      // Its neighbours along the other line, round its closing leg too when it's closed.
+      const nb = g.closed ? [g.points[(k - 1 + n) % n], g.points[(k + 1) % n]] : [g.points[k - 1], g.points[k + 1]];
+      for (const n of nb) {
+        const q = n ? byId.get(n) : undefined;
+        if (!q || q.id === end.id) continue;
+        const v = [q.e - end.e, q.n - end.n] as const;
+        const cos = (out[0] * v[0] + out[1] * v[1]) / ((Math.hypot(out[0], out[1]) * Math.hypot(v[0], v[1])) || 1);
+        if ((Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI <= CARRIED_ON_DEG) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** An S across a line at (cx, cy) running along (ux, uy): the tick some surveyors draw beside a wall's code. */
 export function wallTick(cx: number, cy: number, ux: number, uy: number, size: number): [number, number][] {
   const [nx, ny] = [-uy, ux];
@@ -766,6 +798,14 @@ export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boole
       ctx.placer.add([[x - 0.6, y - 0.6], [x + 0.6, y - 0.6], [x + 0.6, y + 0.6], [x - 0.6, y + 0.6]]);
     }
   }
+  // A boundary stone at a corner (stage 329): its place is kept from the corner's words here; the dot itself is drawn with the loose
+  // marks (drawLoosePoints), last, so a mark's circle a few centimetres away never covers it.
+  if (visible(doc, "BOUNDARY_MARKS"))
+    for (const { p } of corners) {
+      if (!dotAlone(entryFor(doc.codes, cornerCode(doc, p)))) continue;
+      const [x, y] = atPage(ctx, p);
+      ctx.placer.add([[x - 0.6, y - 0.6], [x + 0.6, y - 0.6], [x + 0.6, y + 0.6], [x - 0.6, y + 0.6]]);
+    }
   for (const { p, centres } of corners) {
     const [x, y] = atPage(ctx, p);
     // Away from the lots this corner belongs to.
@@ -775,7 +815,8 @@ export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boole
     [dx, dy] = d > 0 ? [dx / d, dy / d] : [0, -1];
     const lines: { value: string; size: number; layer: SceneLayer; entity: string; weight: "regular" | "bold"; color: SceneColor }[] = [];
     if (opts.numbers && visible(doc, "POINT_NUMBERS")) lines.push({ value: p.pointId, size: ctx.sizes.label, layer: "POINT_NUMBERS", entity: `pt:${p.id}`, weight: "bold", color: "ink" });
-    const code = cornerCode(doc, p);
+    // A mark drawn as a dot alone (a boundary stone) has no code written beside it.
+    const code = dotAlone(entryFor(doc.codes, cornerCode(doc, p))) ? "" : cornerCode(doc, p);
     if (code && visible(doc, "BOUNDARY_MARKS")) lines.push({ value: code, size: ctx.sizes.small, layer: "BOUNDARY_MARKS", entity: `mark:${p.id}`, weight: "regular", color: opts.numbers ? "muted" : "ink" });
     if (lines.length === 0) continue;
     const blockH = lines.reduce((s, l) => s + l.size * 1.15, 0);
@@ -937,6 +978,9 @@ export function pointsOnLines(doc: SurveyDocument, shown: boolean): Set<string> 
   ]);
 }
 
+/** A mark drawn as a dot alone, with no code beside it (stage 329): a boundary stone. Only a mark: a symbol or line keeps its own look. */
+export const dotAlone = (e: CodeEntry | null | undefined): boolean => Boolean(e && e.kind === "mark" && e.dot);
+
 /**
  * The code a lot's corner is lettered with: its own mark's, as the instrument recorded it; else a mark the plan gives it from the sketch
  * (stage 329: a boundary stone, BS, drawn at the corner); else its own code as recorded. A symbol given at a corner (a well) isn't: the
@@ -967,6 +1011,7 @@ export function drawLoosePoints(ctx: DrawCtx, points: readonly SurveyPoint[], lo
   const { doc } = ctx;
   if (!visible(doc, "BOUNDARY_MARKS")) return;
   const corners = new Set(lots.lots.flatMap((r) => r.parcel?.vertices.map((v) => v.id) ?? []));
+  const dots: { p: SurveyPoint; x: number; y: number; r: number }[] = [];
   for (const p of points) {
     if (corners.has(p.id)) continue;
     // A symbol the plan gives a point (a well the sketch shows there, ADR 0249) draws it as that symbol; the point itself is unchanged.
@@ -977,13 +1022,17 @@ export function drawLoosePoints(ctx: DrawCtx, points: readonly SurveyPoint[], lo
     if (x < ctx.v.x - 5 || x > ctx.v.x + ctx.v.w + 5 || y < ctx.v.y - 5 || y > ctx.v.y + ctx.v.h + 5) continue;
     const symbol = entry.kind === "symbol";
     const r = symbol ? 1.3 : 0.5;
-    ctx.out.push({ kind: "circle", cx: x, cy: y, r, width: ctx.lines.thin, color: "ink", fill: "paper", layer: "BOUNDARY_MARKS", entity: `pt:${p.id}` });
+    // A mark drawn as a dot alone (a boundary stone, stage 329) is filled, and drawn last, below; any other is a small open circle.
+    if (dotAlone(entry)) dots.push({ p, x, y, r });
+    else ctx.out.push({ kind: "circle", cx: x, cy: y, r, width: ctx.lines.thin, color: "ink", fill: "paper", layer: "BOUNDARY_MARKS", entity: `pt:${p.id}` });
     // A well is a circle, as plans draw one (stage 261); other symbols carry a cross inside.
     if (symbol && !/\bwell\b/i.test(entry.meaning)) {
       ctx.out.push({ kind: "path", points: [[x - r * 0.7, y], [x + r * 0.7, y]], closed: false, width: ctx.lines.thin, color: "ink", layer: "BOUNDARY_MARKS", entity: `pt:${p.id}` });
       ctx.out.push({ kind: "path", points: [[x, y - r * 0.7], [x, y + r * 0.7]], closed: false, width: ctx.lines.thin, color: "ink", layer: "BOUNDARY_MARKS", entity: `pt:${p.id}` });
     }
     ctx.placer.add([[x - r, y - r], [x + r, y - r], [x + r, y + r], [x - r, y + r]]);
+    // A mark drawn as a dot alone (a boundary stone, stage 329): nothing written beside it.
+    if (dotAlone(entry)) continue;
     const value = symbol ? entry.meaning : entry.code;
     const size = ctx.sizes.small;
     const w = textWidth(value, size);
@@ -1002,6 +1051,14 @@ export function drawLoosePoints(ctx: DrawCtx, points: readonly SurveyPoint[], lo
     const k = ctx.placer.choose(entity, tries.map((c) => [quad(c)]), { fallback: 3, pinned: m.pinned, slot: m.slot, ...(m.shift ? { shift: m.shift } : {}) });
     text(ctx, "BOUNDARY_MARKS", entity, tries[k]!.x, tries[k]!.y, value, size, { slot: k });
   }
+  // Boundary stones, at lots' corners and off them, drawn over every other mark: a mark's open circle a few centimetres away (an electric
+  // post beside the corner) would otherwise hide one. A corner's keeps the corner's circle's size.
+  for (const p of points) {
+    if (!corners.has(p.id) || !dotAlone(entryFor(doc.codes, cornerCode(doc, p)))) continue;
+    const [x, y] = atPage(ctx, p);
+    dots.push({ p, x, y, r: 0.55 });
+  }
+  for (const d of dots) ctx.out.push({ kind: "circle", cx: d.x, cy: d.y, r: d.r, width: ctx.lines.thin, color: "ink", fill: "ink", layer: "BOUNDARY_MARKS", entity: `${corners.has(d.p.id) ? "mark" : "pt"}:${d.p.id}` });
 }
 
 /** Roads: both edges, the name along the middle and the computed width under it, and direction texts at the ends. */

@@ -46,7 +46,7 @@ The owner's father answered stage 327's questions (2026-11-30). The decision is 
   - `texts.test.ts`: a mark at a corner is lettered.
   - `stage326.test.ts`: uses the dashed net fence, since a solid stroke along the boundary is drawn as the boundary.
   - `common-codes.test.ts`: the older lists, with their styles.
-- **The second job's production read live-12, drawn again:** BS at corner 2, EP at 3, wire fences solid; lot 249.16 as before.
+- **The second job's production read live-12, drawn again:** a dot for the boundary stone at corner 2, EP at 3, wire fences solid; lot 249.16 as before.
 - **Its other reads:** EP at 3 on every one, and BS asked about where the read put the box elsewhere or read none.
 - **Every production read's lot is as before.** The first job's four reads are identical.
 - **Checks:** survey tests (1,263) and design tests pass; `tsc` and `eslint` are clean.
@@ -71,11 +71,52 @@ Left as they are:
 - **A plan saved in the first document format rebuilds its code list from the current common list** each time it's read, so its fences turn solid. Saved plans in the current format keep their own list.
 - **A single Sinhala letter written alone as a code (ල, ක) is read as that code.**
 
+## The road's far side, broken at 9
+
+The owner circled point 9 on the redrawn second job: the road's far side looked broken there, where his father's plan draws one straight line.
+
+- **Why:** the reads drew it as two lines, 10 to 9 carrying on past 9, and 9 to 7. The plan drew a 5 mm stub past 9 beside the line 9 to 7, so two strokes showed side by side. 9 itself lies 0.12 m off the straight line from 10 to 7, which is 0.24 mm at 1:500, too small to see.
+- **Fix (`continuedAt` in `src/core/survey/sheet/draw.ts`, used by the sheet and the DXF):** a line doesn't carry on past an end where another line the plan draws goes on from it within 20° of straight. That line is the continuation. Where the next line turns away, the stub stays.
+- **Also:** the boundary stone's dot is drawn over every other mark, so the electric post's circle at 3, beside corner 2, no longer hides it.
+- **Verified:** three tests (no stub where the line goes on straight; the stub kept where it turns; the DXF the same), each failing without the rule. live-12 redrawn: one line through 9, and the dot at corner 2.
+
 ## Not yet verified
 
 - **A production read after the merge.** A read with Sinhala codes needs a sketch that has them.
 
-## Questions for the surveyor
+## His second answers, and what they changed
 
-- **A plain box at a point:** is it always a concrete post? His print writes CP at each one.
-- **Corner 2 on the second job's print:** it reads EP and St. Is the boundary stone printed as St, or left off?
+- **A plain small box on his sketch is a concrete post.** That's his own convenience: the standard is a dot with CP beside it.
+- **A boundary stone:**
+  - field notes draw it as a small box with a dot inside;
+  - the printed plan draws a dot alone;
+  - a wooden peg is printed as St.
+- **The first version of this stage lettered BS at corner 2 and listed it in the Reference, which his plans don't do.** Now:
+  - **BS is a dot alone:** a code entry can say so (`dot`, in `codes.ts`), and BS isn't in the Reference.
+  - **The sheet** fills the corner's circle with a dot. The DXF writes a filled donut and no code.
+  - **The code list** shows a box for it on every mark: "Drawn as a dot alone, with no code beside it".
+  - **The sketch reader has a "stone" symbol** for the box with a dot inside, read as the list's boundary stone.
+  - **Other marks keep their look,** a small open circle with the code beside it. Whether they're dots too, as the standard concrete post is, is asked.
+- **Not done here:** his plain box as a concrete post. That's his habit, not the standard, so it will be a sketch habit he says on a card. The card exists only for lines today.
+- **Verified:**
+  - `stage329.test.ts` (now 25 tests):
+    - the BS entry, and a corner's EP lettered and listed;
+    - CP still an open circle with its code;
+    - BS as a dot alone at a corner and off the lot, with nothing in the Reference and a donut in the DXF;
+    - a numbered BS1 at a corner, the same;
+    - a dot alone only for a mark, and a version comparison that sees it change;
+    - the stone symbol read as BS, never as the Department's sunk-stone station;
+    - no question when one read saw a stone and another a post in one box.
+  - live-12 redrawn: a dot at corner 2, EP at 3.
+  - The first job is identical.
+  - **Not looked at in a browser:** the code list's new box. Checked by `tsc`, `eslint` and the design tests only.
+- **A third fresh review found nine points, fixed:**
+  - a numbered boundary stone (BS1) got no dot;
+  - on the Department's list, a stone was read as its station on a sunk stone;
+  - the dot was a choice nobody could see or change, and stayed on a code changed off a mark;
+  - the point editor said a corner's mark is written beside it;
+  - the DXF dot was an open circle;
+  - reads disagreeing on post or stone at one box asked a stray question;
+  - the reader's prompt didn't name the stone;
+  - a version comparison didn't see the dot change;
+  - every mark had been made a filled dot, which his answer didn't say. That's taken back, and asked instead.

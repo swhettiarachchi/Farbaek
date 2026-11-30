@@ -64,7 +64,7 @@ export function PointEditor(props: {
     <div className="mt-4 grid gap-4">
       {corner ? (
         <div className="grid gap-2">
-          <p className="text-sm text-ink-3">A lot&apos;s corner is drawn as a corner. A mark given to it, such as a boundary stone, is written beside it.</p>
+          <p className="text-sm text-ink-3">A lot&apos;s corner is drawn as a corner. A mark given to it is drawn there too: its code beside it, or a dot alone for a boundary stone.</p>
           {given ? (
             <button type="button" disabled={props.readOnly || marksLocked} onClick={() => update((d) => withoutSymbol(d, p.id))} className={buttonClasses("ghost", "sm", "w-fit")}>
               <TrashIcon size={16} weight="bold" aria-hidden /> Remove the {given} given to it

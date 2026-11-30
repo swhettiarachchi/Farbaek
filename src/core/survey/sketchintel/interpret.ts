@@ -1422,6 +1422,8 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   // Points where a drawn symbol's own label names its code (EP at 3): another symbol drawn at the same point with no code of its own (a post
   // a read named BS) adds nothing there, and isn't asked about.
   const labelledAt = new Set(drawing.symbols.flatMap((s) => (s.at && symbolEntry(s.kind, s.label, codes).fromLabel ? [matchPoint(s.at, index).point?.id ?? ""] : [])).filter(Boolean));
+  // Points where a boundary stone is drawn that the code list names (stage 329).
+  const stoneAt = new Set(drawing.symbols.flatMap((s) => (s.kind === "stone" && s.at && symbolEntry(s.kind, s.label, codes).entry ? [matchPoint(s.at, index).point?.id ?? ""] : [])).filter(Boolean));
 
   // ---- Symbols: a well drawn at a numbered point.
   for (const s of drawing.symbols) {
@@ -1431,6 +1433,9 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     // for a post or another symbol the list has no single code for. A well stays a well, and a gate is still asked about.
     const at = s.at ? matchPoint(s.at, index).point : null;
     if (!named.fromLabel && at && labelledAt.has(at.id)) continue;
+    // A post or other symbol with no code of its own where a boundary stone is drawn (stage 329): one box that reads disagreed on, with
+    // a dot seen in it or not. It adds nothing there, and isn't asked about.
+    if (s.kind !== "stone" && !named.fromLabel && !named.entry && at && stoneAt.has(at.id)) continue;
     // A symbol whose own label names one mark, at a number with another mark's code written beside it (stage 329): on the second real
     // job, a read put the box labelled BS, a boundary stone beside corner 2, at 3, where EP is written. What's written at the number
     // names it, and where the label's mark is, is asked.
