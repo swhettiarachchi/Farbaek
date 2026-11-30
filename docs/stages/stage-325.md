@@ -14,7 +14,7 @@ Stage 324 went live (build c85db17fdbc0). The owner's second real job was genera
 
 - **South side:** WF is written in its middle, the right way up; MW is written near its east end, beside a short double stroke.
 - **The reads gave the side** WF on three saved reads, MW on five and both words on one. The MW near the end was read MW on every read that gave it.
-- **The post by corner 2:** EP is written beside 3, and one note read "EP3". The reads named the post's symbol BS, after the backsight's box beside it.
+- **The post by corner 2:** EP is written beside 3, and one note read "EP3". The reads named the post's symbol BS, after the box labelled BS beside it (whether BS there is a boundary stone or the backsight is the surveyor's to say: corrected in stage 327).
 
 ## What was done
 

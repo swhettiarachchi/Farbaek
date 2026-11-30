@@ -14,7 +14,8 @@ Stage 324 went live (build c85db17fdbc0). The owner's second real job was genera
   - The reads gave the side WF on three reads, MW on five and both words on one. The plan followed whichever the reads gave.
 - **The electric post at 3 wasn't drawn, so 3 wasn't numbered.**
   - EP is written beside 3, and one note read it with the number as "EP3".
-  - The reads named the post's drawn symbol BS, after the backsight's box beside it. BS isn't a code, and a post has several codes in the list, so nothing was drawn.
+  - The reads named the post's drawn symbol BS, after the box labelled BS beside it. BS isn't a code, and a post has several codes in the list, so nothing was drawn.
+  - (Corrected in stage 327: this first said the box was the backsight's. On Sri Lankan plans BS is also a boundary stone, so what it means on this sketch is the surveyor's to say.)
 
 ## Decision
 
