@@ -404,7 +404,7 @@ export function usedCodes(doc: SurveyDocument, lots: PlanLots, points: readonly 
 /** A drawing context on a page. */
 export function drawCtx(out: SceneItem[], v: Viewport, input: ComposeInput, sizes: DrawCtx["sizes"], lines: DrawCtx["lines"], slant: number, bounds: DrawCtx["bounds"] = null): DrawCtx {
   const numbers = sketchNumbers(input.document.sketch, input.points);
-  return { out, v, doc: input.document, byId: new Map(input.points.map((p) => [p.id, p])), sizes, lines, slant, placer: input.labels ? input.labels.placer(bounds) : new Placer(null, bounds), bounds, cramped: [], outside: [], sides: numbers.sides, written: numbers.written };
+  return { out, v, doc: input.document, byId: new Map(input.points.map((p) => [p.id, p])), sizes, lines, slant, placer: input.labels ? input.labels.placer(bounds) : new Placer(null, bounds), bounds, cramped: [], outside: [], sides: numbers.sides, written: numbers.written, within: numbers.within, answered: numbers.answered };
 }
 
 function composePanel(input: ComposeInput): ComposedSheet {

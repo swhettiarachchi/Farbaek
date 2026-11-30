@@ -4,7 +4,7 @@ import { Disclosure } from "@/components/ui/disclosure";
 import { LocalTime } from "@/components/ui/local-time";
 import { StatusGlyph, type Status } from "@/components/ui/status-badge";
 import type { ReadingStatus } from "@/core/survey/autosurvey/sketch";
-import { CONFIDENCE_RULE, CONFIDENCE_WORDS, HOW_MATCHED, STATUS_WORDS, photoWords, writtenSideSentence, type ReportEntry, type ReportSide, type SketchReport, type UnclearItem } from "@/core/survey/sketchintel/report";
+import { CONFIDENCE_RULE, CONFIDENCE_WORDS, HOW_MATCHED, STATUS_WORDS, landWords, photoWords, writtenSideSentence, type ReportEntry, type ReportSide, type SketchReport, type UnclearItem } from "@/core/survey/sketchintel/report";
 import { SketchRing } from "./sketch-ring";
 
 type Size = { width: number; height: number } | null;
@@ -175,6 +175,7 @@ export function SketchReportView({ report: r, photoUrl }: { report: SketchReport
                   </span>
                 </span>
                 {p.written ? <span className="pl-5 text-ink-3">{writtenSideSentence(p.written)}</span> : null}
+                {p.land ? <span className="pl-5 text-ink-3">{landWords(p.land)}: a corner&apos;s number is kept {p.land.is} its lot.</span> : null}
                 {p.entries.map((e) => (
                   <span key={e.id} className="pl-5 text-ink-3">
                     {e.read === "doubt" ? `Read with doubt${e.doubt ? `: ${e.doubt}` : ""}. ` : ""}

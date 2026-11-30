@@ -13,7 +13,7 @@ import { densify } from "../arcs";
 import { codeOf, lookupCode } from "../codes";
 import type { Adjoining, LayerId, Road, SurveyDocument } from "../document";
 import { roadWidthText } from "../formats";
-import type { Point } from "../geometry";
+import { TOUCH_TOLERANCE_M, type Point } from "../geometry";
 import type { PlanLots } from "../lots";
 import type { SurveyPoint } from "../parcel";
 import { roadCentreline, roadWidth } from "../roads";
@@ -21,7 +21,7 @@ import { STANDARD_SCALES, legIndex } from "../document";
 import { fmt, roundTo } from "../units";
 import type { NumberSide } from "../sketchintel/number-sides";
 import { Placer, quadsOverlap, type Quad } from "./labels";
-import { numberPlaces, type NumberPlaces } from "./number-place";
+import { keepWithin, landAt, numberPlaces, type NumberPlaces, type OutlinePoint } from "./number-place";
 import { advanceWidth, textWidth, toPage, wrap, type SceneColor, type SceneItem, type SceneLayer, type SceneText, type Viewport } from "./scene";
 
 export { Placer, quadsOverlap };
@@ -61,6 +61,10 @@ export interface DrawCtx {
   sides?: ReadonlyMap<string, NumberSide>;
   /** The points the sketch writes a number at (stage 323): the plan numbers each it draws, lot corner or not, once the sketch's sides are read. */
   written?: ReadonlySet<string>;
+  /** Whether the reader answered where the sketch's numbers are written (stage 323): the switch for numbering what the sketch numbers. */
+  answered?: boolean;
+  /** Whether the sketch writes a point's number inside the land or outside it, where the reads agree (stage 324): a lot corner's is kept so. */
+  within?: ReadonlyMap<string, { is: "inside" | "outside" }>;
   /** Each number written with the sketch's side to go by, and whether it's on that side, for the checks. Dragged ones aren't counted. */
   sideNotes?: { pointId: string; on: boolean }[];
 }
@@ -776,8 +780,8 @@ export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boole
     // Eight places round the corner, away from its lots first. They keep their numbers, which a dragged label's saved place counts in.
     const own = [0, 1, -1, 2, -2, 3, -3, 4].map((k) => base + (k * Math.PI) / 4);
     // Where the sketch writes the number (stage 323, ADR 0326): on that side of the corner's lines first, then the places above.
-    const side = lines.some((l) => l.layer === "POINT_NUMBERS") ? ctx.sides?.get(p.id) : undefined;
-    const plan = side ? numberPlaces(Math.atan2(-side.n, side.e), linesFrom(ctx, lots, p.id), own) : null;
+    const want = lines.some((l) => l.layer === "POINT_NUMBERS") ? sketchWay(ctx, lots, p.id) : null;
+    const plan = want !== null ? numberPlaces(want, linesFrom(ctx, lots, p.id), own) : null;
     const angles = plan ? plan.angles : own;
     const tries: [number, number][] = angles.map((a) => [x + Math.cos(a) * r, y + Math.sin(a) * r]);
     // Each line of the block where it's written, as its own shape, since each (number, mark) can be moved by hand on its own.
@@ -797,6 +801,32 @@ export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boole
   }
 }
 
+/**
+ * The way on the page the sketch writes a point's number (stage 323), kept inside or outside a lot's corner as the reads say it's written
+ * (stage 324, ADR 0327); null when the sketch says neither.
+ */
+function sketchWay(ctx: DrawCtx, lots: PlanLots, id: string): number | null {
+  const p = ctx.byId.get(id);
+  if (!p) return null;
+  const way = sketchGroundWay(p, ctx.sides?.get(id), ctx.within?.get(id), lots);
+  // The page's y runs down: a way on the ground is the same way turned the other way round.
+  return way === null ? null : -way;
+}
+
+/**
+ * The way on the ground the sketch writes a point's number (stage 323), kept inside or outside the lots the point is on as the reads say
+ * (stage 324, ADR 0327): a corner's, or a side's it lies on. Worked out on the ground, so the sheet and the DXF choose alike; null when the
+ * sketch says neither. Shared by the DXF.
+ */
+export function sketchGroundWay(p: SurveyPoint, side: NumberSide | undefined, within: { is: "inside" | "outside" } | undefined, lots: PlanLots): number | null {
+  const way = side ? Math.atan2(side.n, side.e) : null;
+  if (!within) return way;
+  return keepWithin(way, landAt(p, lotOutlines(lots), TOUCH_TOLERANCE_M).sectors, within.is);
+}
+
+/** Each lot's outline, by its corners on the ground. */
+export const lotOutlines = (lots: PlanLots): OutlinePoint[][] => lots.lots.map((r) => (r.parcel?.vertices ?? []).map((v) => ({ id: v.id, e: v.e, n: v.n })));
+
 /** Whether a place on the page is on this sheet's drawing, or near enough its edge to be written there. */
 const onSheet = (ctx: DrawCtx, x: number, y: number) => x >= ctx.v.x - 5 && x <= ctx.v.x + ctx.v.w + 5 && y >= ctx.v.y - 5 && y <= ctx.v.y + ctx.v.h + 5;
 
@@ -813,7 +843,7 @@ function sketchChoice(plan: NumberPlaces, slot: number | null): { order: number[
  */
 export function drawSketchNumbers(ctx: DrawCtx, lots: PlanLots, opts: { corners: boolean }): void {
   const { doc } = ctx;
-  if (!visible(doc, "POINT_NUMBERS") || !ctx.sides || ctx.sides.size === 0 || !ctx.written) return;
+  if (!visible(doc, "POINT_NUMBERS") || !ctx.answered || !ctx.written) return;
   // Each lot corner, with the middles of the lots it belongs to: with `corners`, every corner is numbered, the sketch's numbered or not, away
   // from its lots first as a corner's label is.
   const corners = new Map<string, [number, number][]>();
@@ -839,8 +869,8 @@ export function drawSketchNumbers(ctx: DrawCtx, lots: PlanLots, opts: { corners:
     );
     const start = centres.length > 0 && Number.isFinite(away) && (centres.some((c) => c[0] !== x) || centres.some((c) => c[1] !== y)) ? away : -Math.PI / 4;
     const own = [0, 1, -1, 2, -2, 3, -3, 4].map((k) => start + (k * Math.PI) / 4);
-    const side = ctx.sides.get(id);
-    const plan = side ? numberPlaces(Math.atan2(-side.n, side.e), linesFrom(ctx, lots, id), own) : null;
+    const want = sketchWay(ctx, lots, id);
+    const plan = want !== null ? numberPlaces(want, linesFrom(ctx, lots, id), own) : null;
     const angles = plan ? plan.angles : own;
     const entity = `pt:${id}`;
     const tries = angles.map((a) => ({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r + size * 0.35 }));

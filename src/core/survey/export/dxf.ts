@@ -20,8 +20,10 @@ import { legIndex, type LayerId, type SurveyDocument } from "../document";
 import type { PlanLots } from "../lots";
 import type { SurveyPoint } from "../parcel";
 import { roadCentreline } from "../roads";
-import { RUN_ON_MM, pointsOnLines } from "../sheet/draw";
+import { RUN_ON_MM, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
 import { sketchNumbers } from "../sketchintel/number-sides";
+import { TOUCH_TOLERANCE_M } from "../geometry";
+import { clearOfLines, landAt } from "../sheet/number-place";
 import { fmt, formatArp, roundTo, toArp } from "../units";
 import { SURVEY_ENGINE_VERSION } from "../version";
 
@@ -86,7 +88,11 @@ export function writeDxf(input: DxfInput): string {
   // middle 4 mm away at the plan's scale; else up and right of it, the code below, as before. Returns whether it wrote the code too.
   const written = sketchNumbers(input.document.sketch, input.points);
   const numberAt = (p: SurveyPoint, code: string | null): boolean => {
-    const s = written.sides.get(p.id);
+    // The way the sheet takes (stage 323), kept inside or outside the lots it's on as the reads say (stage 324), on the ground.
+    const kept = sketchGroundWay(p, written.sides.get(p.id), written.within.get(p.id), input.lots);
+    // With no placer here, the block is turned 30° clear of the lots' lines at the point, on the same side of them.
+    const way = kept === null ? null : clearOfLines(kept, landAt(p, lotOutlines(input.lots), TOUCH_TOLERANCE_M).lines, Math.PI / 6);
+    const s = way === null ? null : { e: Math.cos(way), n: Math.sin(way) };
     if (!s) {
       text("POINT_NUMBERS", p.e + h(2), p.n + h(2), p.pointId, h(2.2), 0, false);
       return false;
@@ -227,7 +233,7 @@ export function writeDxf(input: DxfInput): string {
 
   // The numbers the sketch writes at points that aren't lot corners, as the sheet draws them (drawSketchNumbers, stage 323): only for a
   // sketch whose sides were read, at the points the plan draws.
-  if (written.sides.size > 0) {
+  if (written.answered) {
     const drawn = pointsOnLines(doc, false);
     for (const id of [...written.written].sort()) {
       const p = byId.get(id);

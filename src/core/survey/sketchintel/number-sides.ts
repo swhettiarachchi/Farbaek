@@ -9,7 +9,7 @@
  * all three. A number is taken only when it's written where its own point belongs by the fit (a misplaced one says nothing about its
  * point), and only when the reads that gave its side agree.
  */
-import { WRITTEN_SIDES, isKeptSide, isWrittenSide, type SketchReading, type SketchRecord, type WrittenSide } from "../autosurvey/sketch";
+import { WRITTEN_SIDES, isKeptSide, isKeptWithin, isWrittenSide, type SketchReading, type SketchRecord, type WrittenSide } from "../autosurvey/sketch";
 import type { SurveyPoint } from "../parcel";
 import { correctedReadings, numberKey } from "./corrected";
 import { indexPoints, matchPoint } from "./match";
@@ -65,9 +65,16 @@ export interface SketchNumbers {
   sides: ReadonlyMap<string, NumberSide>;
   /** Of those, how many answers the reads gave about the side, whether or not they settled it. */
   asked: ReadonlyMap<string, number>;
+  /**
+   * Of those, whether the number is written inside the land's outline or outside it, where more than half of the reads' answers agree (an
+   * unsure counting against), with how many agree and how many there were (stage 324, ADR 0327).
+   */
+  within: ReadonlyMap<string, { is: "inside" | "outside"; agree: number; of: number }>;
+  /** Whether the reader answered for any number where it's written (a side, on, inside, outside or unsure): a read since stage 323. */
+  answered: boolean;
 }
 
-const NONE: SketchNumbers = { written: new Set(), sides: new Map(), asked: new Map() };
+const NONE: SketchNumbers = { written: new Set(), sides: new Map(), asked: new Map(), within: new Map(), answered: false };
 const made = new WeakMap<SketchRecord, WeakMap<readonly SurveyPoint[], SketchNumbers>>();
 
 /**
@@ -86,6 +93,7 @@ export function sketchNumbers(sketch: SketchRecord | null | undefined, points: r
   const kept = byPoints.get(points);
   if (kept) return kept;
   const written = new Set<string>();
+  const withinSaid = new Map<string, string[]>();
   const readings = correctedReadings(sketch.readings, sketch.corrections ?? []);
   // Where each number is written, as the engine's fits take them (findings.ts `placedNumbers`, not imported: the sheet reads this).
   const placed = readings.filter((r) => r.kind === "point" && r.photo).map((r) => ({ label: r.text, file: r.file, x: r.photo!.x, y: r.photo!.y, id: r.id }));
@@ -105,6 +113,8 @@ export function sketchNumbers(sketch: SketchRecord | null | undefined, points: r
       const at = frame.place(m.point);
       if (Math.hypot(at.x - r.photo!.x, at.y - r.photo!.y) > PLACEMENT.agreeWithin) continue;
       written.add(m.point.id);
+      const said = (r.within ?? []).filter(isKeptWithin);
+      if (said.length > 0) withinSaid.set(m.point.id, [...(withinSaid.get(m.point.id) ?? []), ...said]);
       for (const w of (r.sides ?? []).filter(isKeptSide)) {
         const entry = given.get(m.point.id) ?? { p: m.point, ways: [], unsure: 0 };
         given.set(m.point.id, entry);
@@ -168,7 +178,15 @@ export function sketchNumbers(sketch: SketchRecord | null | undefined, points: r
   }
   // A point whose answers were all on: asked, and none settled.
   for (const [id, g] of given) if (!tried.has(id)) tried.set(id, g.ways.length + g.unsure);
-  const got = { written, sides: out, asked: tried };
+  const within = new Map<string, { is: "inside" | "outside"; agree: number; of: number }>();
+  for (const [id, said] of [...withinSaid.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    for (const is of ["inside", "outside"] as const) {
+      const agree = said.filter((w) => w === is).length;
+      if (agree * 2 > said.length) within.set(id, { is, agree, of: said.length });
+    }
+  }
+  const answered = readings.some((r) => r.kind === "point" && ((r.sides ?? []).length > 0 || (r.within ?? []).length > 0));
+  const got = { written, sides: out, asked: tried, within, answered };
   byPoints.set(points, got);
   return got;
 }

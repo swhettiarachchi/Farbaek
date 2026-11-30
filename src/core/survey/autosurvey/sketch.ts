@@ -33,6 +33,17 @@ export const isWrittenSide = (s: unknown): s is WrittenSide => typeof s === "str
 /** What a reading keeps of each read's answer: a side, or on, which counts against any side (a read that couldn't tell). */
 export const KEPT_SIDES = [...WRITTEN_SIDES, "on"] as const;
 export const isKeptSide = (s: unknown): s is (typeof KEPT_SIDES)[number] => s === "on" || isWrittenSide(s);
+
+/**
+ * Whether a point number is written inside the outline of the land being surveyed, as drawn, or outside it (stage 324, ADR 0327). A side
+ * word one step off puts a number written close to a line on the line's other side; inside or outside says which side of the lot's lines
+ * it belongs on.
+ */
+export const WITHIN_ANSWERS = ["inside", "outside", "unsure", "none"] as const;
+/** What a reading keeps of each read's answer: unsure counts against inside and outside alike. */
+export const KEPT_WITHIN = ["inside", "outside", "unsure"] as const;
+export type KeptWithin = (typeof KEPT_WITHIN)[number];
+export const isKeptWithin = (s: unknown): s is KeptWithin => typeof s === "string" && (KEPT_WITHIN as readonly string[]).includes(s);
 export type SketchKind = (typeof SKETCH_KINDS)[number];
 
 /** Six photos at most, each shrunk in the browser to about 0.2 to 0.6 MB; the total stays under the 6 MB a form may carry. */
@@ -73,17 +84,23 @@ export const SketchOutputSchema = z.object({
       photoX: z.number().describe("Where the middle of the writing is across the photo as given (not turned round), in the photo's pixels as you see it: 0 at the left edge. Approximate: only so a person can find it on the photo"),
       photoY: z.number().describe("Where the middle of the writing is down the photo as given, in the photo's pixels as you see it: 0 at the top edge. Approximate: only so a person can find it on the photo"),
       side: z.enum(SIDE_ANSWERS).describe("For a point number: which way from the mark it names (the corner, the end or turn of a line, the box, dot or circle drawn as a post or peg) its writing is, as seen on the photo as given, with up at the photo's top edge whatever way the number is turned. on when it's written over the mark itself, or you can't tell which mark it names. none for anything that isn't a point number"),
+      within: z.enum(WITHIN_ANSWERS).describe("For a point number: whether its writing is inside the outline of the land being surveyed, as drawn (the lot or lots), or outside it. unsure when it's written on the outline itself, or you can't tell. none for anything that isn't a point number"),
     }),
   ),
   unreadable: z.array(z.string()).describe("Short notes on writing you could see but not read at all, such as 'a figure along the side from 4 to 5'"),
 });
 type ModelReading = z.infer<typeof SketchOutputSchema>["readings"][number];
 /** A reading as `acceptSketch` takes it: how clearly it was read, and where, are optional, as from readers before stage 245. */
-export type SketchOutputReading = Omit<ModelReading, "certain" | "doubt" | "photoX" | "photoY" | "side"> &
-  Partial<Pick<ModelReading, "certain" | "doubt" | "photoX" | "photoY" | "side">> & {
+export type SketchOutputReading = Omit<ModelReading, "certain" | "doubt" | "photoX" | "photoY" | "side" | "within"> &
+  Partial<Pick<ModelReading, "certain" | "doubt" | "photoX" | "photoY" | "side" | "within">> & {
     /** Every read's side for this writing, when several reads gave it (stage 323): kept apart, so a side one read alone gives can't stand. */
     sides?: string[];
+    /** Every read's inside or outside for this writing, when several reads gave it (stage 324), kept apart the same way. */
+    withins?: string[];
   };
+
+/** Whether the reads said a writing is inside or outside the land, as given: none when no read said. */
+export const withinsOf = (r: Pick<SketchOutputReading, "within" | "withins">): string[] => r.withins ?? (r.within !== undefined ? [r.within] : []);
 
 /** The sides the reads gave one writing, as given: none when no read gave one. */
 export const sidesOf = (r: Pick<SketchOutputReading, "side" | "sides">): string[] => r.sides ?? (r.side !== undefined ? [r.side] : []);
@@ -119,6 +136,11 @@ export const sketchReadingSchema = z.object({
    * and when no read said.
    */
   sides: z.array(z.enum(KEPT_SIDES)).min(1).max(9).optional(),
+  /**
+   * For a point number: whether it's written inside the land's outline or outside it, as each read that gave it said, or unsure (stage 324,
+   * ADR 0327). It says which side of a lot's lines the plan writes a corner's number on. Absent on reads from before it, and when no read said.
+   */
+  within: z.array(z.enum(KEPT_WITHIN)).min(1).max(9).optional(),
 });
 export type SketchReading = z.infer<typeof sketchReadingSchema>;
 
@@ -268,9 +290,10 @@ export function acceptSketch(output: SketchReadOutput, given: readonly string[],
     const doubt = NO_DOUBT.test(clean(r.doubt, 200)) ? "" : clean(r.doubt, 200);
     const unsure = r.certain === false || doubt !== "";
     const photo = photoPlace(r.photoX, r.photoY);
-    // A side each read gave, and on from a read that couldn't tell: none of them says nothing, and is left out.
-    const given = r.kind === "point" ? sidesOf(r).filter(isKeptSide).slice(0, 9) : [];
-    const sides = given.some(isWrittenSide) ? given : [];
+    // A side each read gave, and on from a read that couldn't tell; inside, outside or unsure. Kept even when every read couldn't tell: the
+    // same point can be read at another place, or on another photo, and those answers count against what that reading says.
+    const sides = r.kind === "point" ? sidesOf(r).filter(isKeptSide).slice(0, 9) : [];
+    const within = r.kind === "point" ? withinsOf(r).filter(isKeptWithin).slice(0, 9) : [];
     readings.push({
       id: `r${readings.length + 1}`,
       file: files[r.image]!,
@@ -283,6 +306,7 @@ export function acceptSketch(output: SketchReadOutput, given: readonly string[],
       ...(doubt && !hasInvisible(doubt) ? { doubt } : {}),
       ...(photo ? { photo } : {}),
       ...(sides.length > 0 ? { sides } : {}),
+      ...(within.length > 0 ? { within } : {}),
     });
   }
   return {

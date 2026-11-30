@@ -85,6 +85,8 @@ export interface ReportPoint {
    * few numbers to fit the photo, written away from its point, or no such point). Absent when no read gave a side.
    */
   written?: { words: WrittenSide; agree: number; of: number } | "unsettled" | "untied";
+  /** Whether it's written inside the land's outline or outside it, where the reads agree (stage 324, ADR 0327). */
+  land?: { is: "inside" | "outside"; agree: number; of: number };
 }
 
 export interface UnclearItem {
@@ -262,7 +264,8 @@ export function sketchReport({ sketch, points, codes, crs, interpretation, docum
     const asked = m.point ? (numbers.asked.get(m.point.id) ?? 0) : 0;
     const given = readings.some((r) => r.kind === "point" && r.text === label && (r.sides ?? []).length > 0);
     const written = side ? { words: side.words, agree: side.agree, of: side.of } : asked > 0 ? ("unsettled" as const) : given ? ("untied" as const) : undefined;
-    return { label, pointId: m.point?.pointId ?? null, how: m.how, entries: pointEntries.get(label) ?? [], ...(written ? { written } : {}) };
+    const land = m.point ? numbers.within.get(m.point.id) : undefined;
+    return { label, pointId: m.point?.pointId ?? null, how: m.how, entries: pointEntries.get(label) ?? [], ...(written ? { written } : {}), ...(land ? { land } : {}) };
   });
 
   // Apart: what was read with doubt, what the survey disagrees with, and numbers the survey doesn't have.
@@ -343,6 +346,12 @@ export function writtenSideWords(w: ReportPoint["written"]): string {
   return `${w.words[0]!.toUpperCase()}${w.words.slice(1)}, ${of}`;
 }
 
+/** Whether it's written inside the land or outside it, as the report says it, or empty (stage 324). */
+export function landWords(land: ReportPoint["land"]): string {
+  if (!land) return "";
+  return `${land.is === "inside" ? "Inside" : "Outside"} the land, ${land.of === 1 ? "as read" : `as ${land.agree} of ${land.of} reads saw it`}`;
+}
+
 /** The same, as a sentence under the number in the report. */
 export function writtenSideSentence(w: NonNullable<ReportPoint["written"]>): string {
   if (w === "unsettled") return "The reads don't agree which side of its mark it's written on, or couldn't tell, so the plan writes it where it's clear.";
@@ -405,7 +414,7 @@ export function sketchReportMarkdown(r: SketchReport, title = "Sketch interpreta
   else {
     out.push("| Written | Survey point | How matched | Read | How sure | Where on the photo | Side of its mark |", "| --- | --- | --- | --- | --- | --- | --- |");
     for (const p of r.points) {
-      const side = writtenSideWords(p.written);
+      const side = [p.written || !p.land ? writtenSideWords(p.written) : "", landWords(p.land)].filter(Boolean).join(". ");
       if (p.entries.length === 0) out.push(`| ${cell(p.label)} | ${p.pointId ? cell(p.pointId) : "None"} | ${HOW_MATCHED[p.how]} | On the drawing only | | | ${side} |`);
       for (const e of p.entries) out.push(`| ${cell(p.label)} | ${p.pointId ? cell(p.pointId) : "None"} | ${HOW_MATCHED[p.how]} | ${cell(read(e))} | ${CONFIDENCE_WORDS[e.confidence]} | ${where(e)} | ${side} |`);
     }
