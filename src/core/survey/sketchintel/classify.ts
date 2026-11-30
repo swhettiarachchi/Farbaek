@@ -24,14 +24,18 @@ export interface LineClass {
   fromHabit?: boolean;
 }
 
-/** A surveyor's sketch habit (stage 298, ADR 0304): a line drawn this way, with nothing written along it, is this code on their sketches. */
+/**
+ * A surveyor's sketch habit (stage 298, ADR 0304): a line drawn this way, with nothing written along it, is this code on their sketches.
+ * Or (stage 330, ADR 0333) a small box drawn at a point with nothing written at it, a post as the reader calls it, is this mark: a
+ * practising surveyor draws a concrete post so, for his own convenience, where the standard is a dot with CP beside it.
+ */
 export interface SketchHabit {
   style: HabitStyle;
   code: string;
 }
 
-/** The ways of drawing a line a habit can be said for: double, with x marks, or hatched (short marks across it, stage 301). */
-export const HABIT_STYLES = ["double", "crossed", "hatched"] as const;
+/** The ways of drawing a line a habit can be said for: double, with x marks, or hatched (short marks across it, stage 301); and a box (stage 330). */
+export const HABIT_STYLES = ["double", "crossed", "hatched", "box"] as const;
 export type HabitStyle = (typeof HABIT_STYLES)[number];
 export const isHabitStyle = (style: string): style is HabitStyle => (HABIT_STYLES as readonly string[]).includes(style);
 
@@ -39,16 +43,20 @@ export const isHabitStyle = (style: string): style is HabitStyle => (HABIT_STYLE
  * The kinds a habit for a style may name: walls for a double line; fences for a line with x marks, as wire fences are drawn, or a
  * building's walls, which some surveyors hatch (stage 298, the owner's word for their father's sketches).
  */
-export const HABIT_KINDS: Record<SketchHabit["style"], readonly LineKind[]> = { double: ["wall"], crossed: ["fence", "building"], hatched: ["building", "wall"] };
+export const HABIT_KINDS: Record<SketchHabit["style"], readonly LineKind[]> = { double: ["wall"], crossed: ["fence", "building"], hatched: ["building", "wall"], box: [] };
 
 /** What a habit for a style may be, said: "a wall", "a fence or a building's wall". */
-export const HABIT_TAKES: Record<SketchHabit["style"], string> = { double: "a wall", crossed: "a fence or a building's wall", hatched: "a building's wall or a wall" };
+export const HABIT_TAKES: Record<SketchHabit["style"], string> = { double: "a wall", crossed: "a fence or a building's wall", hatched: "a building's wall or a wall", box: "a post" };
 
 /** How a style is said: "a double line", "a line with x marks". */
-export const STYLE_WORDS: Record<SketchHabit["style"], string> = { double: "a double line", crossed: "a line with x marks", hatched: "a hatched line" };
+export const STYLE_WORDS: Record<SketchHabit["style"], string> = { double: "a double line", crossed: "a line with x marks", hatched: "a hatched line", box: "a post's mark at a point, with nothing written at it," };
 
-/** Whether a code list entry is one a habit for this style may name: a line or an outline of a kind the style is drawn for. */
-const habitFits = (style: SketchHabit["style"], c: CodeEntry) => (c.kind === "line" || c.kind === "outline") && HABIT_KINDS[style].includes(kindOfEntry(c));
+/**
+ * Whether a code list entry is one a habit for this style may name: a line or an outline of a kind the style is drawn for; for a box, a
+ * mark that names a post (CP, EP, TP on the common list).
+ */
+const habitFits = (style: SketchHabit["style"], c: CodeEntry) =>
+  style === "box" ? c.kind === "mark" && /\bpost\b/i.test(c.meaning) : (c.kind === "line" || c.kind === "outline") && HABIT_KINDS[style].includes(kindOfEntry(c));
 
 /**
  * The codes a habit for this style may name (stage 298): the code list's lines and outlines of the kinds the style is drawn for (walls for a
@@ -178,12 +186,24 @@ export const namesKind = (kind: SketchSymbolKind, label: string) => Boolean(KIND
  * The code list's entry for a symbol: by its label as a code, else the library's only symbol or mark whose meaning names the kind
  * (Well). When more than one does (a post: concrete, electric, wooden…), none is chosen: `candidates` says which could be.
  */
-export function symbolEntry(kind: SketchSymbolKind, label: string, codes: readonly CodeEntry[]): { entry: CodeEntry | null; fromLabel: boolean; candidates: CodeEntry[] } {
+export function symbolEntry(
+  kind: SketchSymbolKind,
+  label: string,
+  codes: readonly CodeEntry[],
+  habits: readonly SketchHabit[] = [],
+): { entry: CodeEntry | null; fromLabel: boolean; candidates: CodeEntry[]; fromHabit?: true } {
   const byLabel = label.trim() ? entryOf(label.trim(), codes) : null;
   if (byLabel && (byLabel.kind === "symbol" || byLabel.kind === "mark")) return { entry: byLabel, fromLabel: true, candidates: [byLabel] };
   const word = KIND_WORDS;
   const re = word[kind];
   const candidates = re ? codes.filter((c) => (c.kind === "symbol" || c.kind === "mark") && re.test(c.meaning)) : [];
+  // A small box with nothing written at it, which the surveyor said is one post on their sketches (stage 330): their word. Never a box
+  // with a dot inside (a boundary stone), nor one with anything written at it.
+  if (kind === "post" && !label.trim() && candidates.length !== 1) {
+    const h = habits.find((x) => x.style === "box");
+    const own = h ? habitEntry(h, codes) : null;
+    if (own) return { entry: own, fromLabel: false, candidates: [own], fromHabit: true };
+  }
   return { entry: candidates.length === 1 ? candidates[0]! : null, fromLabel: false, candidates };
 }
 

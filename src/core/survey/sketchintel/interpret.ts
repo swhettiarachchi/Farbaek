@@ -22,7 +22,7 @@ import type { SurveyPoint } from "../parcel";
 import { roadWidth } from "../roads";
 import { sinhalaEntry } from "../sinhala-codes";
 import { printable } from "./apply";
-import { asThing, buildingEntry, classifyArea, classifyLine, isRoadName, LAYER_OF, namesKind, symbolEntry, type LineKind, type SketchHabit } from "./classify";
+import { asThing, buildingEntry, classifyArea, classifyLine, habitSaid, isRoadName, LAYER_OF, namesKind, symbolEntry, type HabitStyle, type LineKind, type SketchHabit } from "./classify";
 import type { SketchArea, SketchDrawing, SketchLine } from "./drawing";
 import { numbersBeside } from "./beside";
 import { numberKey } from "./corrected";
@@ -182,6 +182,8 @@ export interface Question {
    * would close a house round its label, with the outline it would make. Never made without that press.
    */
   join?: { file: string; pairs: JoinPair[]; outline: string[]; areaM2: number };
+  /** A habit the surveyor can say on this question's card, answering it and every one like it (stage 330): a plain box is one post. */
+  habit?: HabitStyle;
 }
 
 /** One stroke to join, between two numbers a read left apart (stage 303), and how far apart they are on the ground. */
@@ -622,7 +624,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   const proposals: Proposal[] = [];
   const questions: Question[] = [];
   const matches: SketchInterpretation["matches"] = [];
-  const ask = (from: string[], file: string, text: string, evidence: string[] = [], about?: Pick<Question, "item" | "answeredBy" | "suggest" | "lines" | "join">) => questions.push({ from, file, text, evidence, ...about });
+  const ask = (from: string[], file: string, text: string, evidence: string[] = [], about?: Pick<Question, "item" | "answeredBy" | "suggest" | "lines" | "join" | "habit">) => questions.push({ from, file, text, evidence, ...about });
 
   for (const label of new Set([...drawing.lines.flatMap((l) => l.points).filter((p) => !isCornerWord(p)), ...drawing.symbols.map((s) => s.at).filter(Boolean), ...drawing.areas.flatMap((a) => a.around)])) {
     const r = matchPoint(label, index);
@@ -1424,26 +1426,42 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   const labelledAt = new Set(drawing.symbols.flatMap((s) => (s.at && symbolEntry(s.kind, s.label, codes).fromLabel ? [matchPoint(s.at, index).point?.id ?? ""] : [])).filter(Boolean));
   // Points where a boundary stone is drawn that the code list names (stage 329).
   const stoneAt = new Set(drawing.symbols.flatMap((s) => (s.kind === "stone" && s.at && symbolEntry(s.kind, s.label, codes).entry ? [matchPoint(s.at, index).point?.id ?? ""] : [])).filter(Boolean));
+  // Points where the sketch itself says what a mark is: a boundary stone, a symbol's own code, a mark's code written beside the number.
+  const saidAt = [...new Set([...stoneAt, ...labelledAt, ...besides.keys()])].flatMap((id) => points.filter((p) => p.id === id));
+  /**
+   * Why the surveyor's habit for a post with nothing written at it isn't used at this point (stage 330), or null when it may be: never one
+   * shot from a mark the sketch names otherwise (one box tied to either shot may be that mark), nor where different codes are written
+   * beside the number (the sketch's writing, not settled).
+   */
+  const habitWithheld = (at: SurveyPoint): string | null => {
+    if ((besides.get(at.id)?.codes.size ?? 0) > 1) return `different codes are written beside ${at.pointId}`;
+    const near = saidAt.find((q) => q.id !== at.id && distance(q, at) <= ONE_MARK_M);
+    return near ? `the sketch names a mark at ${near.pointId}, ${m(distance(near, at))} away, which may be this one` : null;
+  };
 
   // ---- Symbols: a well drawn at a numbered point.
   for (const s of drawing.symbols) {
-    const named = symbolEntry(s.kind, s.label, codes);
     // A symbol whose own label names no code, at a number with a mark's code written beside it (a post read as BS, after the box labelled
     // BS beside it, with EP written at its number): the code written there names it. Only a code it could be: one of its kind's codes, or any mark
     // for a post or another symbol the list has no single code for. A well stays a well, and a gate is still asked about.
     const at = s.at ? matchPoint(s.at, index).point : null;
+    const withHabit = symbolEntry(s.kind, s.label, codes, options.habits ?? []);
+    const withheld = withHabit.fromHabit && at ? habitWithheld(at) : null;
+    const named = withheld ? symbolEntry(s.kind, s.label, codes) : withHabit;
     if (!named.fromLabel && at && labelledAt.has(at.id)) continue;
     // A post or other symbol with no code of its own where a boundary stone is drawn (stage 329): one box that reads disagreed on, with
     // a dot seen in it or not. It adds nothing there, and isn't asked about.
-    if (s.kind !== "stone" && !named.fromLabel && !named.entry && at && stoneAt.has(at.id)) continue;
+    if (s.kind !== "stone" && !named.fromLabel && (named.fromHabit || !named.entry) && at && stoneAt.has(at.id)) continue;
     // A symbol whose own label names one mark, at a number with another mark's code written beside it (stage 329): on the second real
     // job, a read put the box labelled BS, a boundary stone beside corner 2, at 3, where EP is written. What's written at the number
     // names it, and where the label's mark is, is asked.
     const other = named.fromLabel && named.entry?.kind === "mark" && at ? writtenBeside(at.id) : null;
     const contested = other && other.kind === "mark" && other.code !== named.entry!.code ? other : null;
-    const written =contested ?? (!named.fromLabel && at ? writtenBeside(at.id) : null);
-    const beside = contested ?? (written && (named.candidates.some((c) => c.code === written.code) || ((s.kind === "post" || s.kind === "other") && !named.entry && written.kind === "mark")) ? written : null);
+    const written = contested ?? (!named.fromLabel && at ? writtenBeside(at.id) : null);
+    // A mark's code written beside the number names it over the surveyor's habit for a plain box (stage 330): writing is the sketch's own.
+    const beside = contested ?? (written && (named.candidates.some((c) => c.code === written.code) || ((s.kind === "post" || s.kind === "other") && (!named.entry || named.fromHabit) && written.kind === "mark")) ? written : null);
     const { entry, fromLabel, candidates } = beside ? { entry: beside, fromLabel: false, candidates: [beside] } : named;
+    const fromHabit = !beside && named.fromHabit === true;
     if (!s.at) {
       ask([s.id], s.file, `A ${s.kind}${s.label ? ` ("${s.label}")` : ""} is drawn on the sketch with no point number at it.`, ["Its place can't come from the sketch. Survey it, or give the point it's at."]);
       continue;
@@ -1454,9 +1472,17 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       continue;
     }
     if (!entry && candidates.length > 1) {
-      ask([s.id], s.file, `A ${s.kind} is drawn at point ${r.point.pointId}, and the code list has more than one: ${list(candidates.map((c) => `${c.code} (${c.meaning.toLowerCase()})`))}.`, [
-        "Which one isn't written beside it, so nothing is drawn at the point. Write its code on the sketch and read it again.",
-      ]);
+      // A post with nothing written at it: its card offers the surveyor's habit for a plain box (stage 330).
+      ask(
+        [s.id],
+        s.file,
+        `A ${s.kind} is drawn at point ${r.point.pointId}, and the code list has more than one: ${list(candidates.map((c) => `${c.code} (${c.meaning.toLowerCase()})`))}.`,
+        [
+          "Which one isn't written beside it, so nothing is drawn at the point. Write its code on the sketch and read it again.",
+          ...(withheld ? [`Your sketch habit for a post with nothing written at it isn't used here: ${withheld}.`] : []),
+        ],
+        s.kind === "post" && !s.label.trim() ? { habit: "box" } : undefined,
+      );
       continue;
     }
     if (!entry) {
@@ -1490,11 +1516,14 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
           ? [`${beside.code} is written beside ${s.at} on the sketch: drawn as ${beside.meaning.toLowerCase()} (${beside.code}).`]
           : fromLabel
             ? []
-            : [s.label ? `"${s.label}" names a ${s.kind}, not a code: drawn as the code list's only ${s.kind}, ${entry.code}.` : `Nothing is written at it: drawn as the code list's only ${s.kind}, ${entry.code}.`]),
+            : fromHabit
+              ? [`Nothing is written at it: ${habitSaid("box", entry)} on your sketches, as you said.`]
+              : [s.label ? `"${s.label}" names a ${s.kind}, not a code: drawn as the code list's only ${s.kind}, ${entry.code}.` : `Nothing is written at it: drawn as the code list's only ${s.kind}, ${entry.code}.`]),
       ],
-      // Strong only when what's written settles it: its code, or a word for the symbol (well, ළිඳ) with one such code in the list. A code
-      // written beside its number, where the symbol's own label said something else, waits for a look.
-      level: r.how === "exact" && !beside && (fromLabel || (s.label !== "" && namesKind(s.kind, s.label))) ? "strong" : "check",
+      // Strong only when what's written settles it: its code, or a word for the symbol (well, ළිඳ) with one such code in the list, or the
+      // surveyor's own habit for a plain box (stage 330), as their word for a line drawn a way is. A code written beside its number, where
+      // the symbol's own label said something else, waits for a look.
+      level: r.how === "exact" && !beside && (fromLabel || fromHabit || (s.label !== "" && namesKind(s.kind, s.label))) ? "strong" : "check",
       code: entry.code,
       meaning: entry.meaning,
       point: r.point,
@@ -1527,6 +1556,28 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       meaning: entry.meaning,
       point: got.point,
     });
+  }
+
+  // ---- One mark drawn at two shots of one post (stage 330): two symbols of one code at points within ONE_MARK_M, as reads tie one box to
+  // either shot. On the owner's second real job a concrete post was drawn at 6 and at 5, 12 cm apart: the surveyor's print has it once, at
+  // the lot's corner 5. Kept at the lot's corner when exactly one shot is one, and said; otherwise both stay as read.
+  {
+    const corners = new Set((lot?.corners ?? []).map((p) => p.id));
+    const marks = proposals.filter((p): p is SymbolProposal => p.kind === "symbol");
+    const gone = new Set<SymbolProposal>();
+    for (let i = 0; i < marks.length; i++)
+      for (let j = i + 1; j < marks.length; j++) {
+        const [a, b] = [marks[i]!, marks[j]!];
+        if (gone.has(a) || gone.has(b) || a.code !== b.code || a.point.id === b.point.id) continue;
+        const d = distance(a.point, b.point);
+        if (d > ONE_MARK_M || corners.has(a.point.id) === corners.has(b.point.id)) continue;
+        const [kept, other] = corners.has(a.point.id) ? [a, b] : [b, a];
+        gone.add(other);
+        kept.from.push(...other.from.filter((x) => !kept.from.includes(x)));
+        kept.evidence.push(`Also drawn at ${other.point.pointId}, ${m(d)} away: one mark on the sketch, read at each shot of it. Drawn once, at the lot's corner ${kept.point.pointId}.`);
+        kept.level = "check";
+      }
+    for (let k = proposals.length - 1; k >= 0; k--) if (gone.has(proposals[k] as SymbolProposal)) proposals.splice(k, 1);
   }
 
   // ---- Areas: buildings with numbered corners become outlines. One whose corners aren't all written is the area the sketch's lines

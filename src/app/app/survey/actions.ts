@@ -21,6 +21,7 @@ import { withLinePutBack } from "@/core/survey/sketchintel/second-reading";
 import { joinWords } from "@/core/survey/sketchintel/interpret";
 import { withJoin, withoutJoin } from "@/core/survey/sketchintel/joins";
 import { HABIT_STYLES, HABIT_TAKES, STYLE_WORDS, habitEntry, habitSaid } from "@/core/survey/sketchintel/classify";
+import { withHabitPosts, withoutHabitPosts } from "@/core/survey/sketchintel/apply";
 import { FIRST_VERSION, finishable, generateStages, type JobStage } from "@/core/survey/autosurvey/job";
 import { SKETCH_LIMITS } from "@/core/survey/autosurvey/sketch";
 import { crsById } from "@/core/survey/crs";
@@ -804,11 +805,16 @@ export async function saveSketchHabitAction(input: z.input<typeof habitInput>): 
   if (!data) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
   if (data.drawing.version !== baseVersion) return { status: "error", message: SURVEY_MESSAGES.VERSION_CONFLICT };
   if (!data.drawing.readable) return { status: "error", message: "This version couldn't be read, so nothing can be saved on it. Reload, or ask support." };
-  const doc = structuredClone(data.drawing.document);
+  let doc = structuredClone(data.drawing.document);
   const entry = habitEntry({ style, code }, doc.codes);
   if (!entry) return { status: "error", message: `${code} isn't ${HABIT_TAKES[style]} in this plan's code list. Choose one the card offers.` };
   // A line keeps any code it has, unless that code is the one this habit replaces: one the surveyor typed is theirs.
   const before = (doc.sketchHabits ?? []).find((h) => h.style === style)?.code;
+  // A plain box said as another post (stage 330): the posts the old habit drew, not confirmed since, come off first.
+  if (style === "box" && before && before !== code) {
+    const old = interpretDocument(doc, data.points);
+    if (old) doc = withoutHabitPosts(doc, old, before).document;
+  }
   doc.sketchHabits = [...(doc.sketchHabits ?? []).filter((h) => h.style !== style), { style, code }];
   doc.sketchHabitsSaidAt = new Date().toISOString();
   // What the sketch drew that way and nobody has confirmed takes the code now; the interpretation says which, by the same rule.
@@ -828,13 +834,22 @@ export async function saveSketchHabitAction(input: z.input<typeof habitInput>): 
     f.points = p.points.map((x) => x.id);
     changed++;
   }
-  const next = tidy(pruneProvenance(doc), data);
+  // A plain box (stage 330): the posts it now names go on the plan, waiting for the surveyor as anything a read drew does.
+  let posts = 0;
+  let withPosts = doc;
+  if (style === "box" && sketch) {
+    const r = withHabitPosts(doc, sketch, code);
+    withPosts = r.document;
+    posts = r.added;
+  }
+  const next = tidy(pruneProvenance(withPosts), data);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
   const said = habitSaid(style, entry);
   const r = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId, baseVersion, document: next, note: `Your sketch habit: ${said}`.slice(0, 200) });
   if (!r.ok) return { status: "error", message: r.message };
   revalidatePath(`/app/survey/${projectId}`);
-  return { status: "done", message: `Saved: on your sketches, ${said}.${changed > 0 ? ` ${changed} ${changed === 1 ? "line takes" : "lines take"} it now.` : ""} Your next plans start with it. Saved as version ${r.value}.`, version: r.value };
+  const took = changed > 0 ? ` ${changed} ${changed === 1 ? "line takes" : "lines take"} it now.` : posts > 0 ? ` ${posts} ${posts === 1 ? "post is" : "posts are"} drawn with it now.` : "";
+  return { status: "done", message: `Saved: on your sketches, ${said}.${took} Your next plans start with it. Saved as version ${r.value}.`, version: r.value };
 }
 
 /**
@@ -853,14 +868,22 @@ export async function forgetSketchHabitAction(input: z.input<typeof habitInput>)
   if (!data.drawing.readable) return { status: "error", message: "This version couldn't be read, so nothing can be saved on it. Reload, or ask support." };
   const doc = structuredClone(data.drawing.document);
   if (!(doc.sketchHabits ?? []).some((h) => h.style === style)) return { status: "error", message: "That habit isn't on this plan any more. Reload to see the plan as it is now." };
-  doc.sketchHabits = (doc.sketchHabits ?? []).filter((h) => h.style !== style);
-  doc.sketchHabitsSaidAt = new Date().toISOString();
-  const next = tidy(pruneProvenance(doc), data);
+  // A plain box (stage 330): the posts it drew, not confirmed since, come off with it, and their questions come back.
+  let removed = 0;
+  let without = doc;
+  const said = (doc.sketchHabits ?? []).find((h) => h.style === style)?.code;
+  if (style === "box" && said) {
+    const sketch = interpretDocument(doc, data.points);
+    if (sketch) ({ document: without, removed } = withoutHabitPosts(doc, sketch, said));
+  }
+  without.sketchHabits = (without.sketchHabits ?? []).filter((h) => h.style !== style);
+  without.sketchHabitsSaidAt = new Date().toISOString();
+  const next = tidy(pruneProvenance(without), data);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
-  const r = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId, baseVersion, document: next, note: `Sketch habit forgotten: ${STYLE_WORDS[style]}` });
+  const r = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId, baseVersion, document: next, note: `Sketch habit forgotten: ${STYLE_WORDS[style].replace(/,$/, "")}` });
   if (!r.ok) return { status: "error", message: r.message };
   revalidatePath(`/app/survey/${projectId}`);
-  return { status: "done", message: `Forgotten. Farbaek asks again what ${STYLE_WORDS[style]} is. Saved as version ${r.value}.`, version: r.value };
+  return { status: "done", message: `Forgotten. Farbaek asks again what ${STYLE_WORDS[style]} is.${removed > 0 ? ` ${removed === 1 ? "The post it drew that you hadn't confirmed is" : `The ${removed} posts it drew that you hadn't confirmed are`} taken off the plan.` : ""} Saved as version ${r.value}.`, version: r.value };
 }
 
 const lotLabelInput = z.object({

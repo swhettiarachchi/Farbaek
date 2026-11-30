@@ -5,6 +5,7 @@
  * compliance: a plan is final only when its surveyor approves a version.
  */
 import { auditFindings } from "./sketchintel/audit";
+import type { HabitStyle } from "./sketchintel/classify";
 import { accountFinding } from "./sketchintel/account";
 import { fitArc } from "./arcs";
 import { sketchCheckFindings } from "./sketchintel/verify";
@@ -46,6 +47,8 @@ export interface Finding {
   keep?: { key: string; kept: boolean };
   /** Strokes between numbers on a sketch: one or more to join in one press, or one the surveyor joined (stage 303, 304). */
   join?: { file: string; pairs: { from: string; to: string }[] };
+  /** A sketch question whose card offers the surveyor's habit (stage 330): a plain box at a point is one post on their sketches. */
+  habit?: { style: HabitStyle };
 }
 
 export interface QcInput {

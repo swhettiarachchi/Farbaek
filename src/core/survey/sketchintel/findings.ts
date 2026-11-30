@@ -215,5 +215,7 @@ export function sketchQuestionFindings(interpretation: SketchInterpretation | nu
     detail: [`Read from ${q.file}.`, ...q.evidence].join(" "),
     action: q.evidence.find((e) => /^(Check|Give|Survey|Add|Its)/.test(e)) ?? "Check the sketch, and draw or correct it on the Lots step if it's needed.",
     blocks: [],
+    // Its card offers the surveyor's habit (stage 330).
+    ...(q.habit ? { habit: { style: q.habit } } : {}),
   }))];
 }
