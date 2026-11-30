@@ -180,10 +180,10 @@ export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): voi
       if ((f.runsOn === "end" || f.runsOn === "both") && !continuedAt(doc, ctx.byId, f, "end")) stub(sN ? footOnPage(page.at(-2)!, sN) : page.at(-2)!, sN ? footOnPage(page.at(-1)!, sN) : page.at(-1)!);
     }
     if (!f.code.trim() || quiet.has(f.id)) continue;
-    // The practice of lettering a wall's code small, with a tick across the wall beside it (ADR 0269), when the sheet asks for it.
+    // The practice of lettering a wall's code small (ADR 0269), when the sheet asks for it.
     const ticked = doc.settings.wallTicks === true;
-    // Measured on a practising surveyor's plan (ADR 0269): wall codes about 0.6 of the small lettering, beside a tick.
-    // A building's code (P) stays at the small lettering; only a line's code shrinks beside its tick.
+    // Measured on a practising surveyor's plan (ADR 0269): wall codes about 0.6 of the small lettering.
+    // A building's code (P) stays at the small lettering; only a line's code shrinks.
     const size = ticked ? (f.closed ? ctx.sizes.small : ctx.sizes.small * 0.6) : ctx.sizes.label;
     // A line shorter on paper than its word isn't lettered (stage 326, ADR 0329): a post shot twice 12 cm apart, with a stroke and WF
     // drawn between the shots, put the word on the lot's corner at 1:500. The line is still drawn, and its code is still the line's, in
@@ -204,7 +204,6 @@ export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): voi
         .sort((a, b) => b.len - a.len)
         .slice(0, 3);
       const tries: { x: number; y: number; theta: number }[] = [];
-      const at: { i: number; along: number }[] = [];
       // The places keep their numbers (a dragged code's saved place counts in them); which is preferred is said apart.
       const order: number[] = [];
       for (const { i } of legs) {
@@ -215,7 +214,6 @@ export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): voi
         for (const side of [toward, [-toward[0], -toward[1]] as [number, number]])
           for (const along of [0.5, 0.3, 0.7]) {
             tries.push(besideSegment(x1, y1, x2, y2, side, size, along));
-            at.push({ i, along });
           }
         // Along a lot's boundary the code goes outside the lot first (stage 261), as plans letter a boundary wall's code; elsewhere on
         // the lot label's side first, as before. Outside is found from the boundary's own line and the lots' outlines, not the lot
@@ -226,30 +224,9 @@ export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): voi
         const flip = out !== null && Math.sign(out[0] * nx + out[1] * ny) !== Math.sign(toward[0] * nx + toward[1] * ny);
         order.push(...(flip ? [3, 4, 5, 0, 1, 2] : [0, 1, 2, 3, 4, 5]).map((k) => base + k));
       }
-      const t = placeText(ctx, f.layer, `feature:${f.id}`, f.code, size, tries, order);
-      // The tick: an S across the wall, just before its code along the line, where a wall's code is written with one.
-      if (ticked && entry && /\bwall\b/i.test(entry.meaning) && t.slot !== undefined && at[t.slot]) {
-        const { i, along: placed } = at[t.slot]!;
-        const [x1, y1] = page[i]!;
-        const [x2, y2] = page[i + 1]!;
-        const len = Math.hypot(x2 - x1, y2 - y1) || 1;
-        const [ux, uy] = [(x2 - x1) / len, (y2 - y1) / len];
-        // Just before the code along the line, or just after it when that's too near the leg's end (where another line meets it).
-        const back = textWidth(f.code, size) / 2 + 0.7;
-        const mid = len * placed;
-        const room = (c: number) => Math.min(c, len - c);
-        const c = room(mid - back) >= TICK_CLEAR_MM || room(mid + back) < room(mid - back) ? mid - back : mid + back;
-        // A code the surveyor dragged takes its tick along the line with it.
-        const o = ctx.doc.labelOffsets[`feature:${f.id}`];
-        const shift = o ? o.dx * ux + o.dy * uy : 0;
-        let [cx, cy] = [x1 + ux * (c + shift), y1 + uy * (c + shift)];
-        // On a leg drawn as the boundary, the tick crosses the boundary's line, where the wall is drawn.
-        const s = sideOnPage(i);
-        if (s) [cx, cy] = footOnPage([cx, cy], s);
-        const tick = wallTick(cx, cy, ux, uy, size);
-        ctx.out.push({ kind: "path", points: tick, closed: false, width: ctx.lines.thin, color: "ink", layer: f.layer, entity: `feature:${f.id}` });
-        ctx.placer.segment(tick[0]!, tick.at(-1)!);
-      }
+      // No S is drawn beside the code by itself (stage 332, ADR 0335): the S is a clitch, which says whose the wall is, and only the
+      // surveyor says that (sheet/clitches.ts). Stage 261 drew one beside every wall's code while walls were lettered small.
+      placeText(ctx, f.layer, `feature:${f.id}`, f.code, size, tries, order);
     }
   }
 }
@@ -291,9 +268,6 @@ export function adjoiningLines(value: string, size: number): string[] {
 
 /** How near a line's points must lie to a lot's side to be drawn as it: a 225 mm wall's thickness, and a little over (stage 261). */
 export const ALONG_BOUNDARY_M = 0.25;
-
-/** How far from a leg's end a wall's tick stays, in millimetres of paper, so it never sits where another line meets it. */
-const TICK_CLEAR_MM = 1.2;
 
 type Ground = { e: number; n: number };
 
@@ -505,20 +479,6 @@ export function continuedAt(doc: SurveyDocument, byId: ReadonlyMap<string, Surve
     }
   }
   return false;
-}
-
-/** An S across a line at (cx, cy) running along (ux, uy): the tick some surveyors draw beside a wall's code. */
-export function wallTick(cx: number, cy: number, ux: number, uy: number, size: number): [number, number][] {
-  const [nx, ny] = [-uy, ux];
-  // About a fifth taller than the code's capitals, as measured on a practising surveyor's plan.
-  const h = size * 0.5;
-  const w = size * 0.18;
-  return Array.from({ length: 9 }, (_, k) => {
-    const s = k / 8 - 0.5;
-    const across = s * 2 * h;
-    const alongOff = Math.sin(s * 2 * Math.PI) * w;
-    return [cx + nx * across + ux * alongOff, cy + ny * across + uy * alongOff] as [number, number];
-  });
 }
 
 /** Signed page-space area of a ring: positive means the inside is to the left of each leg in page coordinates. */
@@ -1002,6 +962,9 @@ function drawnAsMark(doc: SurveyDocument, p: SurveyPoint): boolean {
   return Boolean(entry && (entry.kind === "mark" || entry.kind === "symbol"));
 }
 
+/** A symbol's radius at a point (a well's circle), mm of paper: a well's full clitch crosses its rim (stage 332). */
+export const SYMBOL_R_MM = 1.3;
+
 /**
  * Points that aren't lot corners but carry a mark or symbol code: an electric
  * post, a culvert, a well. Marks get a small circle and their code; a well
@@ -1021,7 +984,7 @@ export function drawLoosePoints(ctx: DrawCtx, points: readonly SurveyPoint[], lo
     const [x, y] = atPage(ctx, p);
     if (x < ctx.v.x - 5 || x > ctx.v.x + ctx.v.w + 5 || y < ctx.v.y - 5 || y > ctx.v.y + ctx.v.h + 5) continue;
     const symbol = entry.kind === "symbol";
-    const r = symbol ? 1.3 : 0.5;
+    const r = symbol ? SYMBOL_R_MM : 0.5;
     // A mark drawn as a dot alone (a boundary stone, stage 329) is filled, and drawn last, below; any other is a small open circle.
     if (dotAlone(entry)) dots.push({ p, x, y, r });
     else ctx.out.push({ kind: "circle", cx: x, cy: y, r, width: ctx.lines.thin, color: "ink", fill: "paper", layer: "BOUNDARY_MARKS", entity: `pt:${p.id}` });

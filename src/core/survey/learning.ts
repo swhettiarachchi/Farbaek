@@ -17,7 +17,7 @@ export type DraftingSetting = (typeof DRAFTING_SETTINGS)[number];
 
 /** Each as the profile form and its summary name it. */
 export const DRAFTING_LABELS: Record<DraftingSetting, string> = {
-  wallTicks: "Walls' codes lettered small, with a tick across the wall",
+  wallTicks: "Walls' codes lettered small",
   thinBoundary: "Lot boundaries at the weight of the other lines",
   noCornerCircles: "Corners drawn without their circles",
   noLotLetters: "Lots' letters left off the drawing",
@@ -26,7 +26,7 @@ export const DRAFTING_LABELS: Record<DraftingSetting, string> = {
 };
 
 const DRAFTING_WORDS: Record<DraftingSetting, string> = {
-  wallTicks: "letter walls' codes small, with a tick across the wall",
+  wallTicks: "letter walls' codes small",
   thinBoundary: "draw lot boundaries at the weight of the other lines",
   noCornerCircles: "draw corners without their circles",
   noLotLetters: "leave the lots' letters off the drawing",

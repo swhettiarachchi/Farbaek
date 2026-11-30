@@ -39,7 +39,7 @@ describe("drafting choices learned from the surveyor's plans from the profile", 
     const recent = [plan("Plan C", ticks), plan("Plan B", ticks), plan("Plan A", ticks)];
     const s = suggestionsFor(profile(), recent);
     expect(s.map((x) => x.key)).toEqual(["setting:wallTicks=on"]);
-    expect(s[0]!.sentence).toBe("Your last three plans from this profile all letter walls' codes small, with a tick across the wall. Start new plans from it that way.");
+    expect(s[0]!.sentence).toBe("Your last three plans from this profile all letter walls' codes small. Start new plans from it that way.");
     expect(s[0]!.from).toEqual(["Plan C", "Plan B", "Plan A"]);
     const applied = applySuggestion(profile(), recent, "setting:wallTicks=on")!;
     expect(applied.sheet!.wallTicks).toBe(true);
@@ -65,7 +65,7 @@ describe("drafting choices learned from the surveyor's plans from the profile", 
     const withTicks = profile({ sheet: { ...sheet, wallTicks: true } });
     const s = suggestionsFor(withTicks, [plan("B"), plan("A")]);
     expect(s.map((x) => x.key)).toEqual(["setting:wallTicks=off"]);
-    expect(s[0]!.sentence).toBe("This profile starts plans to letter walls' codes small, with a tick across the wall, and your last two plans from it don't. Stop starting them that way.");
+    expect(s[0]!.sentence).toBe("This profile starts plans to letter walls' codes small, and your last two plans from it don't. Stop starting them that way.");
     expect(applySuggestion(withTicks, [plan("B"), plan("A")], "setting:wallTicks=off")!.sheet!.wallTicks).toBeUndefined();
   });
 
