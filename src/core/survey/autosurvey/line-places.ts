@@ -24,7 +24,7 @@ import { indexPoints, matchPoint } from "../sketchintel/match";
 import { photoPlaces, type PlacedNumber } from "../sketchintel/placement";
 import type { SurveyPoint } from "../parcel";
 import { rivalDoubt } from "./sketch-merge";
-import { photoPlace, sidesOf, type SketchOutputReading, type SketchReadOutput } from "./sketch";
+import { photoPlace, sidesOf, withinsOf, type SketchOutputReading, type SketchReadOutput } from "./sketch";
 
 /** The limits, in the photo's pixels (a sent photo is about 1,000 across). */
 export const SETTLE = {
@@ -361,7 +361,8 @@ export function settleRivals(output: SketchReadOutput, points: readonly SurveyPo
     const k = all[keep]!;
     // One writing read two ways: every read's side for it stays with the reading kept (stage 323), so reads that disagree on it still do.
     const sides = group.flatMap((j) => sidesOf(all[j]!));
-    kept.set(keep, { ...k, certain: false, doubt: `read as ${[k.text.trim(), ...others].join(" and as ")}; written where ${k.text.trim()} is`, ...(sides.length > 0 ? { sides } : {}) });
+    const withins = group.flatMap((j) => withinsOf(all[j]!));
+    kept.set(keep, { ...k, certain: false, doubt: `read as ${[k.text.trim(), ...others].join(" and as ")}; written where ${k.text.trim()} is`, ...(sides.length > 0 ? { sides } : {}), ...(withins.length > 0 ? { withins } : {}) });
     for (const o of others) settled.push({ image: a.image, ...at, read: o, to: k.text.trim(), how: "rival" });
   }
   if (drop.size === 0) return { output, settled };

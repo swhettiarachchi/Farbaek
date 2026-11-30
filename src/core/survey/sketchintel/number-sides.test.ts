@@ -136,9 +136,9 @@ describe("the side as the reader gives it", () => {
     const rec = acceptSketch({ readings: merged, unreadable: [] }, ["s.jpg"], "claude-opus-5-5", new Date("2026-11-30T09:00:00Z"));
     // On is kept too: a read that couldn't tell counts against a side.
     expect(rec.readings[0]!.sides).toEqual(["below", "below left", "on"]);
-    // Only on from every read: nothing to keep.
+    // Only on from every read is kept too (stage 324): it counts against a side another reading of the same point gives.
     const none = acceptSketch({ readings: mergeReadings([out({ side: "on" })], [out({ side: "on", photoX: 104 })]), unreadable: [] }, ["s.jpg"], "claude-opus-5-5", new Date("2026-11-30T09:00:00Z"));
-    expect(none.readings[0]!.sides).toBeUndefined();
+    expect(none.readings[0]!.sides).toEqual(["on", "on"]);
   });
 
   it("counts a read that couldn't tell against the side: above, on, on is no side; above, above, on is above, 2 of 3", () => {
@@ -181,7 +181,7 @@ describe("the side as the reader gives it", () => {
     expect(numberSides(both, POINTS).get(pid("6"))).toMatchObject({ agree: 2, of: 2, words: "above" });
   });
 
-  it("keeps no side for anything but a point number, nor for none, on or a word it doesn't know", () => {
+  it("keeps no side for anything but a point number, nor for none or a word it doesn't know; on is kept", () => {
     const rec = acceptSketch(
       {
         readings: [out({ kind: "distance", text: "12.45", side: "below" as SketchOutputReading["side"] }), out({ side: "none" }), out({ text: "5", side: "on" }), out({ text: "6", side: "sideways" as unknown as SketchOutputReading["side"] }), out({ text: "7" })],
@@ -191,6 +191,6 @@ describe("the side as the reader gives it", () => {
       "claude-opus-5-5",
       new Date("2026-11-30T09:00:00Z"),
     );
-    expect(rec.readings.map((r) => r.sides)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+    expect(rec.readings.map((r) => r.sides)).toEqual([undefined, undefined, ["on"], undefined, undefined]);
   });
 });

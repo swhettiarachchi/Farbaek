@@ -15,7 +15,7 @@
 import { numberKey } from "../sketchintel/corrected";
 import type { DrawingAnswer } from "../sketchintel/drawing";
 import { DRAWING_LIMITS } from "../sketchintel/drawing";
-import { sidesOf, type SketchOutputReading, type SketchReadOutput } from "./sketch";
+import { sidesOf, withinsOf, type SketchOutputReading, type SketchReadOutput } from "./sketch";
 
 type Line = DrawingAnswer["lines"][number];
 
@@ -179,6 +179,8 @@ export function mergeReadings(first: readonly SketchOutputReading[], second: rea
     // Each read's side for this writing is kept (stage 323): which side the number is on is settled by what most of them say.
     const sides = [...sidesOf(twin), ...sidesOf(r)];
     if (sides.length > 0) twin.sides = sides;
+    const withins = [...withinsOf(twin), ...withinsOf(r)];
+    if (withins.length > 0) twin.withins = withins;
     if (twin.certain !== false && r.certain === false) {
       twin.certain = false;
       if (!twin.doubt && r.doubt) twin.doubt = r.doubt;
