@@ -53,6 +53,10 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
     .map(([k]) => ({ key: k, label: itemOf(doc, k).label }));
   const open = list.fix.length + list.confirm.length;
   const groups = groupConfirm(list.confirm, doc);
+  // A note whose card offers the surveyor's habit (stage 330: a plain box is one post) is shown above the folded notes: one answer settles
+  // it and every one like it, so the others stay folded.
+  const habitNote = list.note.find((e) => e.habit);
+  const notes = habitNote ? list.note.filter((e) => e !== habitNote) : list.note;
   const card = (e: SurveyException) => (
     <li key={e.id} className="grid gap-2 rounded-md bg-surface p-4 ring-1 ring-line">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -138,7 +142,12 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
             Go to approval
             <ArrowRightIcon size={16} weight="bold" aria-hidden />
           </Link>
-          <Notes notes={list.note} card={card} />
+          {habitNote ? (
+            <section aria-label="A sketch habit to say" className="grid gap-2">
+              <ul className="grid gap-3">{card(habitNote)}</ul>
+            </section>
+          ) : null}
+          <Notes notes={notes} card={card} />
           <Habits doc={doc} projectId={projectId} baseVersion={baseVersion} readOnly={readOnly} />
           <Confirmed items={confirmed} projectId={projectId} baseVersion={baseVersion} readOnly={readOnly} />
         </div>
@@ -164,7 +173,12 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
             <Group items={groups.differs} card={card} summary={`${groups.differs.length} ${groups.differs.length === 1 ? "measurement" : "measurements"} on the sketch ${groups.differs.length === 1 ? "differs" : "differ"} from the coordinates`} hint="Keep each as surveyed, or check the point in the field." />
             <Group items={groups.doubted} card={card} summary={`${groups.doubted.length} ${groups.doubted.length === 1 ? "item" : "items"} the second reading of the sketch doesn't find drawn so`} hint="An independent reading of the photo, as a check. Keep each as drawn, or correct it." />
             {alsoLine}
-            <Notes notes={list.note} card={card} />
+            {habitNote ? (
+              <section aria-label="A sketch habit to say" className="grid gap-2">
+                <ul className="grid gap-3">{card(habitNote)}</ul>
+              </section>
+            ) : null}
+            <Notes notes={notes} card={card} />
             <Habits doc={doc} projectId={projectId} baseVersion={baseVersion} readOnly={readOnly} />
             <Confirmed items={confirmed} projectId={projectId} baseVersion={baseVersion} readOnly={readOnly} />
           </div>
@@ -207,7 +221,7 @@ function Habits({ doc, projectId, baseVersion, readOnly }: { doc: SurveyDocument
         {habits.map((h) => (
           <li key={h.style} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm text-ink-2">
             <span>
-              On your sketches, {h.said}. Farbaek doesn&apos;t ask about these lines, and your next plans start with it.
+              On your sketches, {h.said}. Farbaek doesn&apos;t ask about it again, and your next plans start with it.
             </span>
             <ForgetHabit projectId={projectId} baseVersion={baseVersion} style={h.style} said={h.said} readOnly={readOnly} />
           </li>

@@ -790,7 +790,7 @@ export function AutoSurveyStart({
         ) : null}
         {carried.habits ? (
           <p className="text-sm text-ink-2">
-            Your sketch habits: {carried.habits.said.join("; ")}, as you said on <span className="font-medium text-ink">&ldquo;{carried.habits.from}&rdquo;</span>. Farbaek won&apos;t ask about those lines.
+            Your sketch habits: {carried.habits.said.join("; ")}, as you said on <span className="font-medium text-ink">&ldquo;{carried.habits.from}&rdquo;</span>. Farbaek won&apos;t ask about those.
           </p>
         ) : null}
         {profile?.body.sheet ? (

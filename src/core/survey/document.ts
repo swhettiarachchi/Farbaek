@@ -301,10 +301,10 @@ export const surveyDocumentSchema = z.object({
   symbols: z.array(z.object({ id: entityId, code: text(12).pipe(z.string().min(1)), point: pointRef })).max(200).optional(),
   /**
    * The surveyor's own sketch habits (stage 298, ADR 0304): on their sketches, a line drawn double, or with x marks, with nothing written
-   * along it, is this code. Set only by the surveyor's press, never by Farbaek or a model; carried to their next plans. Absent until the
+   * along it, is this code; or a small box at a point with nothing written at it is this post (stage 330, ADR 0333). Set only by the surveyor's press, never by Farbaek or a model; carried to their next plans. Absent until the
    * first, so earlier approvals stand.
    */
-  sketchHabits: z.array(z.object({ style: z.enum(["double", "crossed", "hatched"]), code: text(12).pipe(z.string().min(1)) })).max(3).optional(),
+  sketchHabits: z.array(z.object({ style: z.enum(["double", "crossed", "hatched", "box"]), code: text(12).pipe(z.string().min(1)) })).max(4).optional(),
   /**
    * When the surveyor last said or forgot a sketch habit (stage 298), carried with them: the newest decision is the one a new plan starts
    * from, whichever plan was saved last.

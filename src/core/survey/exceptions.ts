@@ -172,6 +172,19 @@ function habitOffer(doc: SurveyDocument, sketch: ReturnType<typeof interpretDocu
   return choices.length > 0 ? { habit: { style, choices } } : {};
 }
 
+/**
+ * What a sketch question's card offers as the surveyor's habit (stage 330): for a post drawn as a plain box with nothing written at it,
+ * while no habit for a box is set, the plan's marks that name a post.
+ */
+function questionHabitOffer(doc: SurveyDocument, f: Finding): { habit?: SurveyException["habit"] } {
+  if (!f.habit || f.code !== "SKETCH_QUESTION") return {};
+  const style = f.habit.style;
+  if ((doc.sketchHabits ?? []).some((h) => h.style === style && habitEntry(h, doc.codes))) return {};
+  // Every post the list has, up to six: nothing on a sketch ranks them, and the one he means must be offered.
+  const choices = habitChoices(style, doc.codes, [], 6).map((c) => ({ code: c.code, thing: lineThing(c) }));
+  return choices.length > 0 ? { habit: { style, choices } } : {};
+}
+
 /** Fewer than this many quiet items keep their own cards: grouping one or two saves nothing. */
 export const QUIET_GROUP_MIN = 3;
 
@@ -350,6 +363,8 @@ export function exceptionsFor(doc: SurveyDocument, points: readonly SurveyPoint[
       ...((f.code === "SKETCH_LEFT_OUT" || f.code === "SKETCH_LEFT_OUT_KEPT") && f.keep?.key.startsWith("left:") ? { leftOut: { line: f.keep.key.slice("left:".length) } } : {}),
       // One lot without a label is labelled on the card itself; several are labelled together on the Lots step.
       ...(f.code === "LOT_LABEL_MISSING" && unlabelled.length === 1 ? { lotLabel: { lotId: unlabelled[0]!.id } } : {}),
+      // A plain box the sketch draws at a point: said once as the surveyor's habit (stage 330).
+      ...questionHabitOffer(doc, f),
     });
   }
   return out;
