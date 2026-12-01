@@ -19,6 +19,7 @@ import type { SurveyPoint } from "../parcel";
 import type { Finding } from "../qc";
 import { CHECK_CLITCH_KINDS, CHECK_CLITCH_SIDES, CHECK_LIMITS, CHECK_MARKS, type SketchCheck } from "./check-record";
 import { landRings, neighbourCut } from "./neighbours";
+import { otherShotTwins } from "./other-shot";
 
 export { CHECK_LIMITS, sketchCheckSchema, type SketchCheck } from "./check-record";
 
@@ -276,9 +277,18 @@ function checkFindings(doc: SurveyDocument, points: readonly SurveyPoint[], chec
   });
   // A line Farbaek left out (stage 302, ADR 0308): said, with what the check said, until the surveyor agrees to leave it out or puts it
   // back. It holds approval as a doubt does: the lot may be drawn round a different line because of it.
-  for (const l of !o.primary ? [] : (doc.sketch as { leftOut?: { line: string; points: string[]; note: string }[] } | null)?.leftOut ?? []) {
+  const twins = otherShotTwins(doc.sketch, points);
+  for (const l of !o.primary ? [] : (doc.sketch?.leftOut ?? [])) {
     const key = `left:${l.line}`;
-    const said = `Farbaek left out the line through ${l.points.join(", ")}: the sketch was read with it once, with doubt, and an independent check of the sketch doesn't find it drawn.`;
+    // Left out for the other shot of the same post (stage 343): the line the check finds instead is named by its numbers as corrected,
+    // and its reads are said to count only where they do (review of stage 343). One whose twin is no longer its twin is said plainly.
+    const twin = twins.get(l.line);
+    const through = (twin?.leftOut ?? l.points).join(", ");
+    const said = twin
+      ? `Farbaek left out the line through ${through}: an independent check of the sketch finds the line through ${twin.twinPoints.join(", ")} drawn instead, ending at the other shot of the same post, and doesn't find this one.${twin.counts ? " The reads that drew it count for that line." : ""}`
+      : l.instead?.length
+        ? `Farbaek left out the line through ${through}: an independent check of the sketch doesn't find it drawn.`
+        : `Farbaek left out the line through ${through}: the sketch was read with it once, with doubt, and an independent check of the sketch doesn't find it drawn.`;
     if (kept.has(key)) out.push({ code: "SKETCH_LEFT_OUT_KEPT", severity: "information", message: `Left out, as you agreed: ${said}`, target: { kind: "project" }, action: "Nothing to do, unless the sketch shows it after all: then put it back.", blocks: [], keep: { key, kept: true } });
     else
       out.push({

@@ -179,6 +179,38 @@ export function carriedDrawing(drawing: SketchDrawing, carried: readonly Carried
   return { drawing: applied.length > 0 ? { ...drawing, lines } : drawing, applied };
 }
 
+/**
+ * Where each point a line was carried to is on a photo (stage 343): straight on along the line's last stroke as the sketch draws it, as far
+ * past its end as the ground's distances say, from where the stroke's two numbers are placed (`placeOf`). The point has no number written
+ * at it, so the fit of the other numbers may put it well off the stroke: on the sketch it's where the stroke carries on to. A picture's
+ * place only: nothing on the plan comes from it. By point id.
+ */
+export function carriedOnPhoto(doc: SurveyDocument, points: readonly SurveyPoint[], file: string, placeOf: (p: SurveyPoint) => { x: number; y: number } | null): Map<string, { x: number; y: number }> {
+  const out = new Map<string, { x: number; y: number }>();
+  const sketch = doc.sketch;
+  if (!sketch?.drawing || !sketch.carried?.length) return out;
+  // The drawing as the plan reads it: without the lines left out, corrected, with the strokes the surveyor joined.
+  const left = new Set((sketch.leftOut ?? []).map((l) => l.line));
+  const kept = { ...sketch.drawing, lines: sketch.drawing.lines.filter((l) => !left.has(l.id)) };
+  const joins = (sketch.joins ?? []).map((j) => ({ points: [j.from, j.to] }));
+  const { drawing, applied } = carriedDrawing(correctedDrawing(kept, sketch.corrections ?? []), sketch.carried, joins);
+  const index = indexPoints(points);
+  const pointOf = (label: string | undefined) => (label ? (matchPoint(label, index).point ?? null) : null);
+  for (const c of applied) {
+    const line = drawing.lines.find((l) => l.id === c.line);
+    if (!line || line.file !== file) continue;
+    const ordered = c.end === "end" ? line.points : [...line.points].reverse();
+    const [before, from, to] = [pointOf(ordered.at(-3)), pointOf(ordered.at(-2)), pointOf(ordered.at(-1))];
+    if (!before || !from || !to || to.id === from.id) continue;
+    const stroke = distance(before, from);
+    const [b, f] = [placeOf(before), placeOf(from)];
+    if (stroke < CARRY.strokeM || !b || !f) continue;
+    const k = distance(from, to) / stroke;
+    out.set(to.id, { x: f.x + (f.x - b.x) * k, y: f.y + (f.y - b.y) * k });
+  }
+  return out;
+}
+
 /** What saw a carried line drawn to its point when it was carried, in words: the checks by the models that made them, then a mark. */
 export function carrySeenWords(c: Pick<Carried, "from" | "to" | "seen" | "by">): string {
   const named = (k: number, fallback: string) => (c.by?.[k] ? modelName(c.by[k]) : fallback);

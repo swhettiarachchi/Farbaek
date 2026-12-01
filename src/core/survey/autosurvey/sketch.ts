@@ -195,7 +195,23 @@ export const sketchRecordSchema = z.object({
    * a press. Absent until the first.
    */
   leftOut: z
-    .array(z.object({ line: z.string().regex(/^l\d{1,3}$/), points: z.array(short(32)).max(60), note: short(200), at: short(40) }))
+    .array(
+      z.object({
+        line: z.string().regex(/^l\d{1,3}$/),
+        points: z.array(short(32)).max(60),
+        note: short(200),
+        at: short(40),
+        /**
+         * Left out for the other shot of the same post (stage 343, ADR 0345): the sketch's lines the check finds drawn there instead, which
+         * the reads that drew this one count for.
+         */
+        instead: z
+          .array(z.string().regex(/^l\d{1,3}$/))
+          .min(1)
+          .max(4)
+          .optional(),
+      }),
+    )
     .max(30)
     .optional(),
   /**

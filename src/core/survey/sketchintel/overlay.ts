@@ -8,15 +8,20 @@
  * settled here.
  */
 import { withConstructed } from "../construct";
+import { carriedOnPhoto } from "./carry";
 import type { SurveyDocument } from "../document";
 import type { SurveyPoint } from "../parcel";
 import { correctedReadings, numberKey } from "./corrected";
 import { placedNumbers } from "./findings";
 import { photoPlaces } from "./placement";
+import { checkPlaces } from "./places";
 import { checkItems } from "./verify";
 import { seenFrame } from "./frame";
 
 type Place = [number, number];
+
+/** A check's verdict on a point counts only when it looked this close to where it would be asked to look now, in the photo's pixels (stage 343). */
+const LOOKED_HERE_PX = 40;
 
 export interface OverlayPoint {
   label: string;
@@ -64,13 +69,32 @@ export function planOnSketch(doc: SurveyDocument, points: readonly SurveyPoint[]
   // the sketch's own place for it, nearer than the fit for a sketch that isn't drawn to scale.
   const settledAt = new Map<string, Place>();
   for (const v of sketch.settled ?? []) if (v.file === file && !settledAt.has(numberKey(v.to))) settledAt.set(numberKey(v.to), [Math.round(v.x), Math.round(v.y)]);
+  const ownOrFit = (p: SurveyPoint): Place => {
+    const own = surveyed.has(p.id) ? settledAt.get(numberKey(p.pointId)) : undefined;
+    if (own) return own;
+    const q = place(p);
+    return [Math.round(q.x), Math.round(q.y)];
+  };
+  // A point a line was carried to (stage 342) has no number written at it, so the fit may put it well off the line: it's drawn where the
+  // sketch's stroke carries on to (stage 343), as straight as the sketch draws it.
+  const carried = carriedOnPhoto(doc, points, file, (p) => {
+    const [x, y] = ownOrFit(p);
+    return { x, y };
+  });
   const at = (id: string): Place | null => {
     const p = byId.get(id);
     if (!p) return null;
     const own = surveyed.has(id) ? settledAt.get(numberKey(p.pointId)) : undefined;
-    if (own) return own;
-    const q = place(p);
-    return [Math.round(q.x), Math.round(q.y)];
+    const c = carried.get(id);
+    return own ?? (c ? [Math.round(c.x), Math.round(c.y)] : ownOrFit(p));
+  };
+  // A check's verdict on a point counts where the check would be asked to look at it now (`checkPlaces`), as the findings take it: a
+  // verdict from elsewhere (a point placed again since, as one a line was carried to) says nothing about it. Compared with where the check
+  // is asked, not where the point is drawn, so a point drawn at its settled place keeps the doubt the findings raise (review of stage 343).
+  const asked = new Map(checkPlaces(doc, points, [file]).map((v) => [numberKey(v.point), [v.x, v.y] as const]));
+  const lookedHere = (v: { point: string; x: number; y: number }) => {
+    const q = asked.get(numberKey(v.point));
+    return !q || Math.hypot(q[0] - v.x, q[1] - v.y) <= LOOKED_HERE_PX;
   };
   // Both checks' verdicts (ADR 0342), by item where its numbers haven't changed since, and by point as the findings take them: only another
   // number or nothing at a point's place, never where its own number shows on a photo, and none from a check whose places mostly missed
@@ -86,7 +110,7 @@ export function planOnSketch(doc: SurveyDocument, points: readonly SurveyPoint[]
     const usable = new Set(decisive.map((v) => numberKey(v.point)));
     if (usable.size >= 3 && shown.size * 3 < usable.size) continue;
     for (const v of places)
-      if (v.file === file && (v.seen === "other_number" || v.seen === "nothing") && !shown.has(numberKey(v.point)) && !seenAt.has(numberKey(v.point))) seenAt.set(numberKey(v.point), { what: v.seen, written: v.written });
+      if (v.file === file && (v.seen === "other_number" || v.seen === "nothing") && !shown.has(numberKey(v.point)) && !seenAt.has(numberKey(v.point)) && lookedHere(v)) seenAt.set(numberKey(v.point), { what: v.seen, written: v.written });
   }
 
   const lines: OverlayLine[] = [];
