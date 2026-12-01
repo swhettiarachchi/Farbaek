@@ -55,7 +55,21 @@ A fresh review found six faults and two smaller ones, each fixed and tested:
 - **A point beside the way** (4 to 3 to 5 drawn straight on, read 4 to 5) now means the ends aren't alone.
 - **Smaller:** what to measure is worked out inside the fail-soft guard, and the report counts only lines still on the plan as measured.
 
+## Checked on production
+
+PR #406 merged on 2026-12-01 and went live as build b6bfeb1455b0, the merge's own. On the live-19 test copy of plan 2936, the sketch photo was read again (Claude only), saved as version 6:
+
+- **The ink record was made with the read**, at 14:05 UTC. Every line drawn from the sketch was measured:
+  - 2 to 4: ink, 81%;
+  - 2 to 1: ink, 97%;
+  - 1 to 6: ink, 82%;
+  - 4 to 5: ink, 80%;
+  - 10 to 9: ink, 86%, its ends clear of other points;
+  - 6 to 5 (two shots of one post): unclear, too short to tell.
+- **Both numbers of every segment were read where they're written.** Only 10 to 9 is clear of other points, as on the local run.
+- **No line read "no_ink", so no note was raised.** Claude's check found every line drawn, so nothing was left out and no check card needed the measure. The two agree.
+- **Not seen on production:** the report's sentence (its PDF's text is in an embedded font; the sentence is tested in `ink.test.ts`), and the keep rule and the note, which this read gave no occasion for.
+
 ## Next
 
-- **After the merge:** read the live-19 test copy on production and look at its ink record and any note.
 - **Stage 348 (needs the owner's yes before anything is installed):** reading line codes on close-ups turned to the line's direction, with TrOCR small handwritten (MIT, int8 ONNX, about 64 MB) through `@huggingface/transformers`, pinned and run on the server, scored against the plan's code list. Offline test on both jobs first.
