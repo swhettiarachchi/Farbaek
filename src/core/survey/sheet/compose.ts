@@ -29,6 +29,8 @@ import { SURVEY_ENGINE_VERSION } from "../version";
 import { composeClassic } from "./classic";
 import { LabelSession, solveLabels } from "./labels";
 import { drawTexts } from "./texts";
+import { drawPlacedSymbols, drawPlacedWords, legendGlyph, legendPictureWidth, placedAt, reservePlaced, shownPlaced } from "./placed";
+import { librarySymbol } from "../symbols/library";
 import { sketchNumbers } from "../sketchintel/number-sides";
 import { Placer, atPage, textQuad, cornerCode, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawRoads, drawScaleBar, drawSketchNumbers, drawSimpleNorth, overlappingEntities, overlappingLabels, suggestScale, type DrawCtx } from "./draw";
 import { textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
@@ -384,9 +386,11 @@ export class Column {
 /**
  * The legend: the codes the plan shows, as the library defines them: marks at
  * lot corners, lines and outlines drawn, and loose marks and symbols within
- * the drawing (an electric post on a road verge).
+ * the drawing (an electric post on a road verge). Then the symbols the
+ * surveyor placed (stage 346): a coded one by its code, a drawn one by its
+ * picture (`picture`, the symbol library's id) and name.
  */
-export function usedCodes(doc: SurveyDocument, lots: PlanLots, points: readonly SurveyPoint[] = []): { code: string; meaning: string }[] {
+export function usedCodes(doc: SurveyDocument, lots: PlanLots, points: readonly SurveyPoint[] = []): { code: string; meaning: string; picture?: string }[] {
   const codes = new Set<string>();
   // What each corner is lettered with: its own mark, or a mark the sketch gives it (stage 329). A numbered code is its list's code (St1 is
   // St, a stake), so the Reference explains it.
@@ -406,18 +410,30 @@ export function usedCodes(doc: SurveyDocument, lots: PlanLots, points: readonly 
     if (!box || !e || (e.kind !== "mark" && e.kind !== "symbol")) continue;
     if (p.e >= box.minE && p.e <= box.maxE && p.n >= box.minN && p.n <= box.maxN) codes.add(e.code);
   }
-  const out: { code: string; meaning: string }[] = [];
+  // Placed symbols that draw: a coded one explained by the plan's own code list (it decides), else by the symbol library's name for it.
+  const placedNames = new Map<string, string>();
+  const pictures: { code: string; meaning: string; picture: string }[] = [];
+  const byId = new Map(points.map((p) => [p.id, p]));
+  for (const s of shownPlaced(doc)) {
+    const entry = librarySymbol(s.symbol);
+    if (!entry || !placedAt(s, byId)) continue;
+    if (entry.legend === "code" && entry.code) {
+      codes.add(entryFor(doc.codes, entry.code)?.code ?? entry.code);
+      placedNames.set(entry.code, entry.name);
+    } else if (entry.legend === "picture" && !pictures.some((x) => x.picture === entry.id)) pictures.push({ code: "", meaning: entry.name, picture: entry.id });
+  }
+  const out: { code: string; meaning: string; picture?: string }[] = [];
   for (const c of codes) {
     const e = lookupCode(doc.codes, c);
     if (e && !e.legend) continue;
-    out.push({ code: e?.code ?? c, meaning: e?.meaning ?? "" });
+    out.push({ code: e?.code ?? c, meaning: e?.meaning ?? placedNames.get(c) ?? "" });
   }
   // In the library's order, unknown codes last.
   const order = (c: string) => {
     const i = doc.codes.findIndex((e) => e.code === c);
     return i < 0 ? 999 : i;
   };
-  return out.sort((a, b) => order(a.code) - order(b.code));
+  return [...out.sort((a, b) => order(a.code) - order(b.code)), ...pictures];
 }
 
 /** A drawing context on a page. */
@@ -468,12 +484,16 @@ function composePanel(input: ComposeInput): ComposedSheet {
   const drawPlan = (out: SceneItem[], v: Viewport, bounds: [number, number, number, number], reserve: (ctx: DrawCtx) => void = () => {}): DrawCtx => {
     const ctx = drawCtx(out, v, input, sizes, strokes, slant, bounds);
     reserve(ctx);
+    // The symbols the surveyor placed (stage 346): their room first, so every word the plan writes keeps clear of them.
+    reservePlaced(ctx);
     const first = input.lots.lots.find((r) => r.parcel && r.parcel.vertices.length >= 3)?.parcel ?? null;
     drawRoads(ctx, doc.roads);
     // The clitches' room first (stage 332), so the lines' codes are written beside them, never over them.
     reserveClitches(ctx);
     drawFeatures(ctx, first ? atPage(ctx, first.labelAt) : null);
     drawLots(ctx, input.lots, { legLabels: doc.settings.faceDimensions, highlight: doc.sheet.extractOf || null, secondDecimals: doc.settings.secondDecimals, distanceDecimals: doc.settings.distanceDecimals, scheduled: input.scheduledLegs?.keys });
+    // The symbols the surveyor placed (stage 346), over the lines they open (a gate in a wall), under the corners and marks.
+    drawPlacedSymbols(ctx);
     drawCorners(ctx, input.lots, { numbers: true, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);
     // Reservation strips (stage 336, ADR 0339): the posts' line inside each, and its words outside.
@@ -486,6 +506,7 @@ function composePanel(input: ComposeInput): ComposedSheet {
     // The surveyor's dimension lines (stage 265, ADR 0273), before the words, which keep clear of them.
     drawDimensions(ctx, doc.dimensions ?? [], doc.settings.distanceDecimals);
     drawTexts(ctx, first ? atPage(ctx, first.labelAt) : null);
+    drawPlacedWords(ctx);
     drawSimpleNorth(ctx, v.x + v.w - 10, v.y + 12, input.crs?.kind === "local");
     drawScaleBar(ctx, v.x + 4, v.y + v.h - 6, true);
     if (v.w >= 104) drawCheckLine(ctx, v.x + 2, v.y + 6);
@@ -652,8 +673,17 @@ function buildPanels(input: ComposeInput, notes: string[], several: { self: Shee
     c.text(cap.legend, T.heading, { weight: "bold" });
     const used = usedCodes(doc, input.lots, input.points);
     if (used.length === 0) c.text("No codes used yet.", T.body, { color: "muted" });
-    for (const e of used) c.text(`${e.code}  ${e.meaning || "(not in the code library)"}`, T.body);
-    if (codesAreCommonList(doc.codes) && used.length > 0) c.text("Common usage, not yet reviewed by the surveyor.", T.small, { color: "red" });
+    for (const e of used) {
+      // A placed symbol's picture (stage 346), where a code would be, its name beside it.
+      if (e.picture) {
+        const top = c.y;
+        c.text(e.meaning, T.body, { indent: legendPictureWidth(T.body) });
+        if (c.y > top) c.items.push(...legendGlyph(e.picture, c.x + 1 + legendPictureWidth(T.body) / 2, top + (T.body * 1.32) / 2, T.body * 0.55, t.lines.thin));
+        continue;
+      }
+      c.text(`${e.code}  ${e.meaning || "(not in the code library)"}`, T.body);
+    }
+    if (codesAreCommonList(doc.codes) && used.some((u) => !u.picture)) c.text("Common usage, not yet reviewed by the surveyor.", T.small, { color: "red" });
     c.rule(t.lines.panel);
   });
 

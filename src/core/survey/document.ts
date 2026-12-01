@@ -54,6 +54,30 @@ const entityId = z.string().min(1).max(40).regex(/^[A-Za-z0-9_-]+$/);
 export const PAPER_SIZES = { A4: [210, 297], A3: [297, 420], A2: [420, 594] } as const;
 export type PaperSize = keyof typeof PAPER_SIZES;
 
+/** Symbols placed on one plan, at most (stage 346): a plan's document is kept whole in each version, within 512 KB. */
+export const PLACED_SYMBOLS_MAX = 500;
+/** How large a placed symbol may be drawn, times the library's size on paper. */
+export const PLACED_SIZE_MIN = 0.5;
+export const PLACED_SIZE_MAX = 3;
+/** The same limit on grid coordinates as a surveyed point's (v93). */
+const GRID_LIMIT = 100_000_000;
+
+/**
+ * A symbol placed on the plan (stage 346, ADR 0348): where it stands (a surveyed point, or grid metres), its turn in degrees clockwise
+ * from grid north (the sheet is drawn north-up, so it's the turn on paper too), its size times the library's, the words beside it.
+ */
+export const placedSymbolSchema = z.strictObject({
+  id: entityId,
+  /** The library's id for it (symbols/library.ts). One this version doesn't know is drawn as a box with its id, and said. */
+  symbol: z.string().min(1).max(40).regex(/^[a-z0-9-]+$/),
+  at: z.union([z.strictObject({ point: pointRef }), z.strictObject({ e: z.number().gt(-GRID_LIMIT).lt(GRID_LIMIT), n: z.number().gt(-GRID_LIMIT).lt(GRID_LIMIT) })]),
+  rotate: z.number().min(-360).max(360),
+  size: z.number().min(PLACED_SIZE_MIN).max(PLACED_SIZE_MAX),
+  words: text(24).optional(),
+  hidden: z.boolean().optional(),
+});
+export type PlacedSymbol = z.infer<typeof placedSymbolSchema>;
+
 /** Standard drawing scales offered, as the denominator of 1:N. */
 export const STANDARD_SCALES = [100, 200, 250, 500, 1000, 1250, 2000, 2500, 4000, 5000, 10000] as const;
 
@@ -409,6 +433,22 @@ export const surveyDocumentSchema = z.object({
         .refine((l) => new Set(l).size === l.length, "Each hidden point once."),
     })
     .optional(),
+  /**
+   * Symbols the surveyor places on the plan from the symbol library (stage 346, ADR 0348): at a surveyed point, which they follow, or at
+   * grid coordinates; turned, sized on paper, with words beside them, each hidden or shown, and all of them shown or not. What's drawn
+   * only: a point, a line or a measurement never changes, and a symbol never moves the plan's extent. A new kind of symbol takes a row in
+   * the Reference, as a new code does, which takes its room from the drawing. Absent until the first, so earlier plans and approvals are
+   * unchanged.
+   */
+  placedSymbols: z
+    .strictObject({
+      shown: z.boolean(),
+      items: z
+        .array(placedSymbolSchema)
+        .max(PLACED_SYMBOLS_MAX)
+        .refine((l) => new Set(l.map((s) => s.id)).size === l.length, "Each placed symbol has its own id."),
+    })
+    .optional(),
   /** How the crew writes line codes (grammar.ts, ADR 0243). Left out of the approval hash while Farbaek's, so earlier approvals stand. */
   grammar: z.enum(GRAMMARS).default("farbaek"),
   /** Which member's surveyor profile fills the surveyor block. */
@@ -512,7 +552,12 @@ export function usedPointIds(doc: SurveyDocument): Set<string> {
     const c = made.get(id);
     return c ? recipeInputs(c) : [id];
   });
-  return new Set([...lotCorners, ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...lines, ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to])]);
+  return new Set([...lotCorners, ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...lines, ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...placedPointIds(doc)]);
+}
+
+/** The surveyed points placed symbols stand at (stage 346), hidden ones too: the approval covers them, and a save checks they're here. */
+export function placedPointIds(doc: SurveyDocument): string[] {
+  return (doc.placedSymbols?.items ?? []).flatMap((s) => ("point" in s.at ? [s.at.point] : []));
 }
 
 /** Every point the drawing draws, constructed corners too, but not the points a corner is only squared to: for its extent. */

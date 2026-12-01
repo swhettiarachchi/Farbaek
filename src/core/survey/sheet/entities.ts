@@ -28,8 +28,8 @@ export function pointOf(entity: string): string | null {
   return m ? m[2]! : null;
 }
 
-/** What selecting an entity selects: a field point's words select the point (stage 344). */
-export const selectable = (entity: string): string => (entity.startsWith("fp:") ? `pt:${entity.slice(3)}` : entity);
+/** What selecting an entity selects: a field point's words select the point (stage 344), a placed symbol's words the symbol (stage 346). */
+export const selectable = (entity: string): string => (entity.startsWith("fp:") ? `pt:${entity.slice(3)}` : entity.startsWith("symw:") ? `sym:${entity.slice(5)}` : entity);
 
 /** Sheet parts that always print where the layout puts them: they never move. */
 const FIXED = new Set(["north", "scalebar", "checkline"]);

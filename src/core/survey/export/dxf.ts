@@ -29,6 +29,8 @@ import { TOUCH_TOLERANCE_M } from "../geometry";
 import { clearOfLines, landAt } from "../sheet/number-place";
 import { fmt, formatArp, roundTo, toArp } from "../units";
 import { SURVEY_ENGINE_VERSION } from "../version";
+import { placedAt, placedWords, shownPlaced } from "../sheet/placed";
+import { glyphParts, librarySymbol, UNKNOWN_PARTS } from "../symbols/library";
 
 /** AutoCAD colour index and line type per layer. */
 const LAYER_STYLE: Record<LayerId, { color: number; ltype: "CONTINUOUS" | "DASHED" }> = {
@@ -62,6 +64,105 @@ export interface DxfInput {
   projectName: string;
   /** One line saying whether the plan is a draft or approved, and whether the grid was confirmed. Written into the drawing, so it survives a renamed file. */
   status: string;
+}
+
+/** A placed symbol's block name: the library's id in capitals, as DXF names are written. */
+export const blockName = (id: string) => `FB_${id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
+
+/**
+ * One placed symbol's block (stage 346): its library drawing in mm, y up, on layer 0 so it takes the INSERT's layer. A filled dot is R12's
+ * donut (a closed polyline of two half circles as wide as its radius); a dashed stroke is its dashes; a paper mask (a gate's opening) has
+ * no R12 entity that hides what's under it, so the block leaves it out and the wall's line stays in the DXF.
+ */
+function writeBlock(w: Writer, id: string): void {
+  const entry = librarySymbol(id);
+  const parts = entry ? glyphParts(entry) : UNKNOWN_PARTS;
+  const name = blockName(entry ? entry.id : "unknown");
+  w.pair(0, "BLOCK");
+  w.pair(8, "0");
+  w.pair(2, name);
+  w.pair(70, 0);
+  w.pair(10, "0.0");
+  w.pair(20, "0.0");
+  w.pair(30, "0.0");
+  w.pair(3, name);
+  const poly = (pts: readonly [number, number][], closed: boolean, width = 0) => {
+    w.pair(0, "POLYLINE");
+    w.pair(8, "0");
+    w.pair(66, 1);
+    w.pair(10, "0.0");
+    w.pair(20, "0.0");
+    w.pair(30, "0.0");
+    w.pair(70, closed ? 1 : 0);
+    if (width > 0) {
+      w.pair(40, num(width));
+      w.pair(41, num(width));
+    }
+    for (const [x, y] of pts) {
+      w.pair(0, "VERTEX");
+      w.pair(8, "0");
+      w.pair(10, num(x));
+      w.pair(20, num(-y));
+      w.pair(30, "0.0");
+      if (width > 0) {
+        w.pair(40, num(width));
+        w.pair(41, num(width));
+        w.pair(42, "1.0");
+      }
+    }
+    w.pair(0, "SEQEND");
+    w.pair(8, "0");
+  };
+  for (const p of parts) {
+    if (p.kind === "circle") {
+      if (p.fill === "ink") poly([[p.cx - p.r / 2, p.cy], [p.cx + p.r / 2, p.cy]], true, p.r);
+      else {
+        w.pair(0, "CIRCLE");
+        w.pair(8, "0");
+        w.pair(10, num(p.cx));
+        w.pair(20, num(-p.cy));
+        w.pair(30, "0.0");
+        w.pair(40, num(p.r));
+      }
+      continue;
+    }
+    if (p.noStroke) continue;
+    if (p.dash && p.dash.length >= 2) {
+      for (const seg of dashes(p.points, p.dash[0]!, p.dash[1]!)) poly(seg, false);
+      continue;
+    }
+    poly(p.points, p.closed === true);
+  }
+  w.pair(0, "ENDBLK");
+  w.pair(8, "0");
+}
+
+/** A path cut into its dashes, `on` mm drawn and `off` mm left, as the sheet draws a dashed stroke. */
+function dashes(points: readonly [number, number][], on: number, off: number): [number, number][][] {
+  const out: [number, number][][] = [];
+  let drawing = true;
+  let left = on;
+  let cur: [number, number][] = [points[0]!];
+  for (let i = 1; i < points.length; i++) {
+    let [ax, ay] = points[i - 1]!;
+    const [bx, by] = points[i]!;
+    let len = Math.hypot(bx - ax, by - ay);
+    while (len > 1e-9) {
+      const step = Math.min(left, len);
+      const t = step / len;
+      const [nx, ny] = [ax + (bx - ax) * t, ay + (by - ay) * t];
+      if (drawing) cur.push([nx, ny]);
+      [ax, ay, len, left] = [nx, ny, len - step, left - step];
+      if (left <= 1e-9) {
+        if (drawing && cur.length > 1) out.push(cur);
+        drawing = !drawing;
+        left = drawing ? on : off;
+        cur = [[ax, ay]];
+      }
+    }
+  }
+  if (drawing && cur.length > 1) out.push(cur);
+  return out;
 }
 
 /** ASCII-only DXF text: degree signs as %%d, primes as ' and ", anything else non-ASCII as \U+XXXX. */
@@ -317,6 +418,42 @@ export function writeDxf(input: DxfInput): string {
   // asked) on FIELD_LABELS, up and to the right of it, as CAD point imports write them. In the file whether shown or hidden, the layers off
   // while hidden, so the points always travel with the drawing. Not counted in the extents: the drawing stays the plan's. Only on plans with
   // the setting, so earlier exports are unchanged.
+  // Placed symbols (stage 346, ADR 0348): each an INSERT of its block at its grid place, turned and sized to plot as the sheet prints it,
+  // and its words beside it. Only while they're shown, and never the hidden ones, as the drawing shows them.
+  const placed = shownPlaced(doc).flatMap((s) => {
+    const at = placedAt(s, byId);
+    return at ? [{ s, at }] : [];
+  });
+  for (const { s, at } of placed) {
+    const entry = librarySymbol(s.symbol);
+    const k = (s.size * input.scale) / 1000;
+    entities.push((w) => {
+      w.pair(0, "INSERT");
+      w.pair(8, "SYMBOLS");
+      w.pair(2, blockName(entry ? entry.id : "unknown"));
+      w.pair(10, num(at.e));
+      w.pair(20, num(at.n));
+      w.pair(30, "0.0");
+      w.pair(41, num(k, 6));
+      w.pair(42, num(k, 6));
+      w.pair(43, num(k, 6));
+      // DXF turns counterclockwise; a placed symbol's turn is clockwise.
+      w.pair(50, num(-s.rotate, 4));
+    });
+    const words = placedWords(s, byId);
+    if (words)
+      entities.push((w) => {
+        w.pair(0, "TEXT");
+        w.pair(8, "SYMBOL_WORDS");
+        w.pair(10, num(at.e + h((entry ? entry.r : 1.5) * s.size + 0.8)));
+        w.pair(20, num(at.n - h(1.9) * 0.35));
+        w.pair(30, "0.0");
+        w.pair(40, num(h(1.9), 3));
+        w.pair(1, dxfText(words));
+      });
+  }
+  const blocks = [...new Set(placed.map(({ s }) => (librarySymbol(s.symbol) ? s.symbol : "unknown")))];
+
   // Only while they're shown, and never those hidden or left unmarked, as the drawing shows them: an export holds nothing its approval
   // doesn't cover (review of stage 344).
   const fieldPoints = doc.fieldPoints?.shown ? doc.fieldPoints : null;
@@ -552,7 +689,9 @@ export function writeDxf(input: DxfInput): string {
         { name: "FIELD_LABELS", on: fieldPoints.label !== "none" },
       ]
     : [];
-  w.pair(70, layers.length + 1 + fieldLayers.length);
+  // The placed symbols' two layers (stage 346), while any is drawn.
+  const symbolLayers = placed.length > 0 ? ["SYMBOLS", "SYMBOL_WORDS"] : [];
+  w.pair(70, layers.length + 1 + fieldLayers.length + symbolLayers.length);
   w.pair(0, "LAYER");
   w.pair(2, "0");
   w.pair(70, 0);
@@ -574,6 +713,13 @@ export function writeDxf(input: DxfInput): string {
     w.pair(62, l.on ? 8 : -8);
     w.pair(6, "CONTINUOUS");
   }
+  for (const l of symbolLayers) {
+    w.pair(0, "LAYER");
+    w.pair(2, l);
+    w.pair(70, 0);
+    w.pair(62, 7);
+    w.pair(6, "CONTINUOUS");
+  }
   w.pair(0, "ENDTAB");
   w.pair(0, "TABLE");
   w.pair(2, "STYLE");
@@ -590,6 +736,14 @@ export function writeDxf(input: DxfInput): string {
   w.pair(4, "");
   w.pair(0, "ENDTAB");
   w.pair(0, "ENDSEC");
+
+  // One block per placed symbol used (stage 346), drawn in millimetres of paper, y up as the model is: the INSERTs size and turn them.
+  if (blocks.length > 0) {
+    w.pair(0, "SECTION");
+    w.pair(2, "BLOCKS");
+    for (const id of blocks) writeBlock(w, id);
+    w.pair(0, "ENDSEC");
+  }
 
   w.pair(0, "SECTION");
   w.pair(2, "ENTITIES");

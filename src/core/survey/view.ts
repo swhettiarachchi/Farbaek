@@ -9,6 +9,7 @@ import { canonicalize, sha256Hex } from "../trust/canonical-json";
 import { crsById, type CrsRecord } from "./crs";
 import { withConstructed } from "./construct";
 import { correctionFindings, type PointCorrection } from "./corrections";
+import { placedFindings } from "./symbols/placed";
 import { drawnPointIds, usedPointIds, type SurveyDocument } from "./document";
 import { fieldPointsFinding, onPlanIds, planPartOf, printsFieldPoints } from "./field-points";
 import { computeLots, type PlanLots } from "./lots";
@@ -70,12 +71,17 @@ export function buildPlan(input: PlanInput): PlanView {
   const field = shown.fieldPoints ? withFieldPoints(composed, shown, input.points, onPlanIds(doc, input.points)) : null;
   const sheet = field ? field.sheet : composed;
   const said = field ? fieldPointsFinding(shown, field.drawn, field.tooMany) : null;
-  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null }), ...composed.findings, ...(said ? [said] : []), ...correctionFindings(input.points, input.corrections ?? [])].sort(
+  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null }), ...composed.findings, ...(said ? [said] : []), ...correctionFindings(input.points, input.corrections ?? []), ...placedFindings(doc, input.points, drawnSymbols(composed))].sort(
     (x, y) => SEVERITY_ORDER.indexOf(x.severity) - SEVERITY_ORDER.indexOf(y.severity),
   );
   const blocksExport = blocked(findings, "export");
   const blocksData = blocksExport.filter((f) => f.target.kind !== "sheet" && f.target.kind !== "field" && f.code !== "BOUNDARY_NOT_SET");
   return { crs, lots, parcel, findings, sheet, blocksExport, blocksData, blocksApproval: blocked(findings, "approval"), ...(field ? { fieldPoints: { drawn: field.drawn, tooMany: field.tooMany, labelsLeftOff: field.labelsLeftOff } } : {}) };
+}
+
+/** The placed symbols a composed sheet drew, on any of its pages (stage 346): the others are outside every drawing. */
+function drawnSymbols(sheet: ComposedSheet): Set<string> {
+  return new Set(sheet.pages.flatMap((p) => p.items.flatMap((i) => (i.layer === "SYMBOLS" && i.entity?.startsWith("sym:") ? [i.entity.slice(4)] : []))));
 }
 
 /** The SHA-256 of what a surveyor approves: canonical JSON (RFC 8785) of the document, the CRS and every point it uses. */

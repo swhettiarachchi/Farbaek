@@ -6,7 +6,8 @@
  * Points are named by their numbers; nothing is computed here.
  */
 import { clitchName, onWell, type Clitch } from "./clitch";
-import { lotName, type DrawingSettings, type SheetFields, type SurveyDocument } from "./document";
+import { lotName, type DrawingSettings, type PlacedSymbol, type SheetFields, type SurveyDocument } from "./document";
+import { librarySymbol } from "./symbols/library";
 import type { SurveyPoint } from "./parcel";
 import { minimumText } from "./rules";
 import { runIds } from "./lotcurves";
@@ -250,6 +251,25 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   const sa = symbolsOf(after);
   for (const [point, code] of sa) if (sb.get(point) !== code) add("Words and symbols", `Point ${ring([point])} is drawn as ${code}${sb.has(point) ? ` (was ${sb.get(point)})` : ""}.`);
   for (const [point, code] of sb) if (!sa.has(point)) add("Words and symbols", `Point ${ring([point])} is no longer drawn as ${code}.`);
+
+  // Symbols placed from the library (stage 346, ADR 0348).
+  const placedWas = new Map((before.placedSymbols?.items ?? []).map((s) => [s.id, s]));
+  const placedNow = new Map((after.placedSymbols?.items ?? []).map((s) => [s.id, s]));
+  const symbolName = (s: PlacedSymbol) => librarySymbol(s.symbol)?.name ?? `Symbol ${s.symbol}`;
+  const symbolAt = (s: PlacedSymbol) => ("point" in s.at ? `at point ${ring([s.at.point])}` : `at E ${s.at.e.toFixed(3)}, N ${s.at.n.toFixed(3)}`);
+  for (const [id, s] of placedNow) {
+    const was = placedWas.get(id);
+    if (!was) {
+      add("Words and symbols", `${symbolName(s)} placed ${symbolAt(s)}.`);
+      continue;
+    }
+    if (symbolAt(was) !== symbolAt(s)) add("Words and symbols", `${symbolName(s)} moved from ${symbolAt(was).slice(3)} to ${symbolAt(s).slice(3)}.`);
+    if (was.rotate !== s.rotate || was.size !== s.size) add("Words and symbols", `${symbolName(s)} ${symbolAt(s)} is turned or sized differently.`);
+    if ((was.words ?? null) !== (s.words ?? null)) add("Words and symbols", s.words === undefined ? `${symbolName(s)} ${symbolAt(s)} has its usual words again.` : s.words.trim() ? `${symbolName(s)} ${symbolAt(s)} now says "${short(s.words)}".` : `${symbolName(s)} ${symbolAt(s)} has no words now.`);
+    if ((was.hidden ?? false) !== (s.hidden ?? false)) add("Words and symbols", `${symbolName(s)} ${symbolAt(s)} is ${s.hidden ? "hidden" : "shown again"}.`);
+  }
+  for (const [id, s] of placedWas) if (!placedNow.has(id)) add("Words and symbols", `${symbolName(s)} ${symbolAt(s)} removed.`);
+  if (before.placedSymbols && after.placedSymbols && before.placedSymbols.shown !== after.placedSymbols.shown) add("Sheet", after.placedSymbols.shown ? "The placed symbols are shown." : "The placed symbols are hidden: they stay in the plan, and don't print.");
 
   // The title.
   for (const key of Object.keys(FIELD_LABELS) as (keyof typeof FIELD_LABELS)[]) {

@@ -27,6 +27,7 @@ import { fmt, toArp } from "../units";
 import { SURVEY_ENGINE_VERSION } from "../version";
 import { BLANK, commonFindings, drawCtx, entireAreaM2, overleafPages, plotStamp, sheetExtent, usedCodes, type ComposeInput, type ComposedSheet } from "./compose";
 import { drawTexts } from "./texts";
+import { drawPlacedSymbols, drawPlacedWords, legendGlyph, legendPictureWidth, reservePlaced } from "./placed";
 import { atPage, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawNeedleNorth, drawRoads, drawSketchNumbers, quadsOverlap, textQuad, type DrawCtx } from "./draw";
 import { advanceWidth, textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
 import { drawingLines, SRI_LANKA_CLASSIC_V1 as T } from "./template";
@@ -251,7 +252,7 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     const titleTop = y;
 
     // The drawing band, between the header and the title block, less a strip for the legend and notes.
-    const legendRows = used.length > 0 ? used.length + (codesAreCommonList(doc.codes) && !doc.provenance["codes"]?.reviewed ? 1 : 0) : 0;
+    const legendRows = used.length > 0 ? used.length + (used.some((u) => !u.picture) && codesAreCommonList(doc.codes) && !doc.provenance["codes"]?.reviewed ? 1 : 0) : 0;
     const notes = [...doc.notes, ...(input.scheduledLegs ? [input.scheduledLegs.note] : [])].flatMap((n) => wrap(`${cap.note} ${n}`, z.label, f.fw * 0.4));
     const legendH = legendRows > 0 || notes.length ? (legendRows > 0 ? z.label * 2.2 + legendRows * z.label * 1.3 : 0) + notes.length * z.label * 1.3 + z.label : 0;
     const bandTop = headerBottom + f.fh * 0.01;
@@ -338,12 +339,16 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     // The north arrow and the check line are drawn later, outside this context: reserve their room first.
     ctx.placer.add([[needle.x - needle.h * 0.2, needle.top], [needle.x + needle.h * 0.2, needle.top], [needle.x + needle.h * 0.2, needle.top + needle.h], [needle.x - needle.h * 0.2, needle.top + needle.h]]);
     if (checkLine) ctx.placer.add([[checkLine.x, checkLine.y - z.small * 2], [checkLine.x + 100, checkLine.y - z.small * 2], [checkLine.x + 100, checkLine.y + 1], [checkLine.x, checkLine.y + 1]]);
+    // The symbols the surveyor placed (stage 346): their room first, so every word the plan writes keeps clear of them.
+    reservePlaced(ctx);
     drawRoads(ctx, doc.roads);
     drawLots(ctx, input.lots, { legLabels: doc.settings.faceDimensions, highlight: extract?.id ?? null, secondDecimals: doc.settings.secondDecimals, distanceDecimals: doc.settings.distanceDecimals, scheduled: input.scheduledLegs?.keys });
     const first = input.lots.lots.find((r) => r.parcel && r.parcel.vertices.length >= 3)?.parcel;
     // The clitches' room first (stage 332), so the lines' codes are written beside them, never over them.
     reserveClitches(ctx);
     drawFeatures(ctx, first ? atPage(ctx, first.labelAt) : null);
+    // The symbols the surveyor placed (stage 346), over the lines they open (a gate in a wall), under the corners and marks.
+    drawPlacedSymbols(ctx);
     drawCorners(ctx, input.lots, { numbers: doc.settings.faceDimensions, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);
     // Reservation strips (stage 336, ADR 0339): the posts' line inside each, and its words outside.
@@ -358,6 +363,7 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     // The surveyor's dimension lines (stage 265, ADR 0273), before the words, which keep clear of them.
     drawDimensions(ctx, doc.dimensions ?? [], doc.settings.distanceDecimals);
     drawTexts(ctx, first ? atPage(ctx, first.labelAt) : null);
+    drawPlacedWords(ctx);
     return ctx;
   };
   if (b && scale) {
@@ -418,15 +424,17 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     const rw = textWidth(T.captions.reference, z.label);
     front.push({ kind: "path", points: [[lx + f.fw * 0.03, ly + z.label * 0.3], [lx + f.fw * 0.03 + rw, ly + z.label * 0.3]], closed: false, width: drawingLines(doc.settings, T.lines).thin, color: "ink", layer: "TITLE" });
     ly += z.label * 0.6;
-    const codeW = Math.max(...used.map((u) => textWidth(u.code, z.label)));
+    const codeW = Math.max(...used.map((u) => (u.picture ? legendPictureWidth(z.label) : textWidth(u.code, z.label))));
     for (const u of used) {
       ly += z.label * 1.3;
-      front.push({ kind: "text", x: lx, y: ly, text: u.code, size: z.label, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", entity: "legend", ...(slant ? { slant } : {}) });
+      // A placed symbol's picture (stage 346), where a code would be.
+      if (u.picture) front.push(...legendGlyph(u.picture, lx + legendPictureWidth(z.label) / 2, ly - z.label * 0.35, z.label * 0.55, drawingLines(doc.settings, T.lines).thin));
+      else front.push({ kind: "text", x: lx, y: ly, text: u.code, size: z.label, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", entity: "legend", ...(slant ? { slant } : {}) });
       front.push({ kind: "text", x: lx + codeW + z.label * 2.5, y: ly, text: u.meaning || "(not in the code library)", size: z.label, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: u.meaning ? "ink" : "red", layer: "TITLE", entity: "legend", ...(slant ? { slant } : {}) });
     }
   }
   // The common code list isn't an official one: until the surveyor checks it, the sheet says so.
-  if (used.length > 0 && codesAreCommonList(doc.codes) && !doc.provenance["codes"]?.reviewed) {
+  if (used.some((u) => !u.picture) && codesAreCommonList(doc.codes) && !doc.provenance["codes"]?.reviewed) {
     ly += z.label * 1.3;
     front.push({ kind: "text", x: lx, y: ly, text: "Codes from the common list, not yet checked by the surveyor.", size: z.small, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: "red", layer: "TITLE", entity: "legend", ...(slant ? { slant } : {}) });
   }
