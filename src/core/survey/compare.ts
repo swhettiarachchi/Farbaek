@@ -207,6 +207,18 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   if (dimsGone > 0) add("Lines and outlines", dimsGone === 1 ? "A dimension line was taken out." : `${dimsGone} dimension lines were taken out.`);
   if (dimsMoved > 0) add("Lines and outlines", dimsMoved === 1 ? "A dimension line is drawn differently now." : `${dimsMoved} dimension lines are drawn differently now.`);
   if (rerun > 0) add("Lines and outlines", `${rerun} ${rerun === 1 ? "line is" : "lines are"} drawn on past ${rerun === 1 ? "its" : "their"} ends differently.`);
+  // Reservation strips (stage 336): each by its side, its width and where the width is from.
+  const stripsOf = (d: SurveyDocument) => new Map((d.strips ?? []).map((x) => [x.id, x]));
+  const [stBefore, stAfter] = [stripsOf(before), stripsOf(after)];
+  const stripName = (x: NonNullable<SurveyDocument["strips"]>[number]) => `reservation strip along ${numbers.get(x.from) ?? "?"} to ${numbers.get(x.to) ?? "?"}`;
+  for (const [id, x] of stAfter) if (!stBefore.has(id)) add("Lots", `A ${stripName(x)} was added, ${x.m.toFixed(2)} m wide, from ${x.source}: the lot runs to its outer edge.`);
+  for (const [id, x] of stBefore) if (!stAfter.has(id)) add("Lots", `The ${stripName(x)} was taken out: the lot runs to its posts again.`);
+  for (const [id, x] of stAfter) {
+    const was = stBefore.get(id);
+    if (!was) continue;
+    if (was.m !== x.m) add("Lots", `The ${stripName(x)} is ${x.m.toFixed(2)} m wide now, not ${was.m.toFixed(2)} m.`);
+    else if (was.label !== x.label || was.source !== x.source) add("Lots", `The ${stripName(x)}'s words or source changed.`);
+  }
   // Clitches (stage 332, ADR 0335): each one by name, since each says whose a boundary is; a change of owner apart from a change of look.
   const clitchesOf = (d: SurveyDocument) => new Map((d.clitches ?? []).map((c) => [c.id, c]));
   const [clBefore, clAfter] = [clitchesOf(before), clitchesOf(after)];

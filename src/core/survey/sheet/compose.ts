@@ -11,6 +11,7 @@
  */
 import { BEARING_CONVENTION, formatDms, toDms } from "../angles";
 import { drawClitches, reserveClitches } from "./clitches";
+import { drawStrips } from "./strips";
 import { drawDimensions } from "./dimensions";
 import { codeOf, codesAreCommonList, entryFor, lookupCode } from "../codes";
 import type { CrsRecord } from "../crs";
@@ -464,6 +465,8 @@ function composePanel(input: ComposeInput): ComposedSheet {
     drawLots(ctx, input.lots, { legLabels: doc.settings.faceDimensions, highlight: doc.sheet.extractOf || null, secondDecimals: doc.settings.secondDecimals, distanceDecimals: doc.settings.distanceDecimals, scheduled: input.scheduledLegs?.keys });
     drawCorners(ctx, input.lots, { numbers: true, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);
+    // Reservation strips (stage 336, ADR 0339): the posts' line inside each, and its words outside.
+    drawStrips(ctx);
     // The surveyor's clitches (stage 332, ADR 0335), across their lines and wells, before the numbers and words, which keep clear of them.
     drawClitches(ctx);
     drawSketchNumbers(ctx, input.lots, { corners: false });

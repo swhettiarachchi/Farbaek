@@ -14,6 +14,7 @@
  */
 import { BEARING_CONVENTION } from "../angles";
 import { drawClitches, reserveClitches } from "./clitches";
+import { drawStrips } from "./strips";
 import { drawDimensions } from "./dimensions";
 import { codesAreCommonList } from "../codes";
 import { lotName, PAPER_SIZES, type PaperSize } from "../document";
@@ -345,6 +346,8 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     drawFeatures(ctx, first ? atPage(ctx, first.labelAt) : null);
     drawCorners(ctx, input.lots, { numbers: doc.settings.faceDimensions, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);
+    // Reservation strips (stage 336, ADR 0339): the posts' line inside each, and its words outside.
+    drawStrips(ctx);
     // The surveyor's clitches (stage 332, ADR 0335), across their lines and wells, before the numbers and words, which keep clear of them.
     drawClitches(ctx);
     // The numbers the sketch writes, once its sides are read (stage 323, ADR 0326): a corner's too, apart from its mark, when bearings and

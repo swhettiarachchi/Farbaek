@@ -45,6 +45,7 @@ import { alignTo, type Guides } from "./align-guides";
 import { setPlanUnsaved } from "./unsaved-plan";
 import { DrawLineBar, SelectionEditor, cannotFinish, nextDrawing, type Drawing } from "./selection-editor";
 import { AddClitch } from "./clitch-editor";
+import { AddStrip } from "./strip-editor";
 import { AddDimension } from "./dimension-editor";
 import { FindPoint } from "./point-editor";
 import { remapRuns } from "@/core/survey/lotcurves";
@@ -856,6 +857,7 @@ export function PlanEditor(props: PlanEditorProps) {
               <FindPoint points={props.points} onFound={(id) => (setPicked([]), setSelected(`pt:${id}`))} />
               <AddDimension doc={doc} points={props.points} update={update} readOnly={Boolean(props.readOnly)} onAdded={(id) => (setPicked([]), setSelected(`dim:${id}`))} />
               <AddClitch doc={doc} points={props.points} update={update} readOnly={Boolean(props.readOnly)} onAdded={(id) => (setPicked([]), setSelected(`clitch:${id}`))} />
+              <AddStrip doc={doc} points={props.points} update={update} readOnly={Boolean(props.readOnly)} onAdded={(id) => (setPicked([]), setSelected(`strip:${id}`))} />
               {props.readOnly || drawing ? null : (
                 <button type="button" onClick={() => startDrawing(true)} className={buttonClasses("secondary", "sm", "w-fit")}>
                   <LineSegmentsIcon size={16} weight="bold" aria-hidden /> Draw a line

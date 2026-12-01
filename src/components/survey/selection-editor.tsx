@@ -11,6 +11,7 @@ import { buttonClasses } from "@/components/ui/button";
 import { LABEL_CLASSES, inputClasses } from "@/components/ui/field";
 import { ConstructPoint } from "./construct-point";
 import { ClitchEditor } from "./clitch-editor";
+import { StripEditor } from "./strip-editor";
 import { landsBeside } from "@/core/survey/clitch";
 import { DimensionEditor } from "./dimension-editor";
 import { PointEditor, TextEditor } from "./point-editor";
@@ -442,6 +443,8 @@ export function SelectionEditor(props: {
   if (entity.startsWith("dim:")) return <DimensionEditor key={id} id={id} doc={doc} points={points} update={update} readOnly={props.readOnly} onRemoved={props.onRemoved} />;
   // A clitch (stage 332, ADR 0335).
   if (entity.startsWith("clitch:")) return <ClitchEditor key={id} id={id} doc={doc} points={points} update={update} readOnly={props.readOnly} onRemoved={props.onRemoved} />;
+  // A reservation strip (stage 336, ADR 0339).
+  if (entity.startsWith("strip:")) return <StripEditor key={id} id={id} doc={doc} points={points} update={update} readOnly={props.readOnly} onRemoved={props.onRemoved} />;
 
   return null;
 }

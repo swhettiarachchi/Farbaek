@@ -353,6 +353,27 @@ export const surveyDocumentSchema = z.object({
     .refine((list) => list.every((c) => onWell(c) || c.from !== c.to), "A clitch stands on a line between two different points.")
     .optional(),
   /**
+   * Reservation strips along lots' sides (stage 336, ADR 0339), such as "Res. for Drain" beside a road: the lot runs to the strip's outer
+   * edge, `m` metres outside its side through the surveyed posts (`from`, `to`), the width given by the surveyor from the old plan or the
+   * deed (`source`). The lot's two corners there are `corners`, worked out (constructed, kind strip) and in its ring in place of the posts;
+   * the posts' line is drawn as the strip's inner edge. Absent until the first, so earlier approvals stand.
+   */
+  strips: z
+    .array(
+      z.strictObject({
+        id: entityId,
+        lot: entityId,
+        from: pointRef,
+        to: pointRef,
+        corners: z.tuple([pointRef, pointRef]),
+        m: z.number().min(0.01).max(20),
+        label: text(40),
+        source: text(120),
+      }),
+    )
+    .max(40)
+    .optional(),
+  /**
    * Corners a sketch draws square that nobody surveyed (stage 262, ADR 0270), as recipes from surveyed points (construct.ts), never
    * coordinates. Only lines and outlines use them; a lot's corner is always surveyed. Absent until the first, so earlier approvals stand.
    */
@@ -451,7 +472,12 @@ export function usedPointIds(doc: SurveyDocument): Set<string> {
     const c = made.get(id);
     return c ? recipeInputs(c) : [id];
   });
-  return new Set([...doc.lots.flatMap((l) => l.points), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...doc.adjoining.flatMap((a) => [a.from, a.to]), ...lines, ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to])]);
+  // A lot's corner at a reservation strip's edge (stage 336) counts as the surveyed points it's worked out from, as a line's does.
+  const lotCorners = doc.lots.flatMap((l) => l.points).flatMap((id) => {
+    const c = made.get(id);
+    return c ? recipeInputs(c) : [id];
+  });
+  return new Set([...lotCorners, ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...doc.adjoining.flatMap((a) => [a.from, a.to]), ...lines, ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to])]);
 }
 
 /** Every point the drawing draws, constructed corners too, but not the points a corner is only squared to: for its extent. */
@@ -466,7 +492,7 @@ export const clitchPoints = (c: Clitch): string[] => (onWell(c) ? [c.point] : [c
 export function pruneConstructed(doc: SurveyDocument): SurveyDocument {
   if (doc.constructed === undefined) return doc;
   // A clitch on a building's side may stand on one: kept while it does, so the clitch is said to have lost its line, not refused on save.
-  const used = new Set([...doc.features.flatMap((f) => f.points), ...(doc.clitches ?? []).flatMap(clitchPoints)]);
+  const used = new Set([...doc.features.flatMap((f) => f.points), ...(doc.clitches ?? []).flatMap(clitchPoints), ...doc.lots.flatMap((l) => l.points), ...(doc.strips ?? []).flatMap((s) => s.corners)]);
   const kept = doc.constructed.filter((c) => used.has(c.id));
   if (kept.length === doc.constructed.length && kept.length > 0) return doc;
   const { constructed: _, ...rest } = doc;

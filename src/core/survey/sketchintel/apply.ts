@@ -137,7 +137,79 @@ export function applySketch(doc: SurveyDocument, interpretation: SketchInterpret
     });
     if (used && !kept) next.constructed = [...(next.constructed ?? []), { id: c.id, kind: c.kind, from: c.from, to: c.to, ref: c.ref }];
   }
+  // Neighbours' details aren't drawn (the surveyor's answer, 2026-12-01, stage 336): only the boundary between our land and theirs.
+  withoutNeighbours(next, interpretation, added, skipped);
   return { document: pruneConstructed(next), added, skipped };
+}
+
+/** How near a lot's corner a line's end must be to be at it, metres: two shots of one post count as the corner. */
+export const AT_CORNER_M = 0.5;
+
+/**
+ * Leaves the neighbours' details off what this read added (stage 336, ADR 0339), as a practising surveyor's answer says: "we only need to
+ * indicate the boundary line separating our land from the neighbouring properties".
+ * - A line carried on past one of our lots' corners stops at the corner: the stub beyond is a neighbour's wall or fence.
+ * - A line that starts at our corner and runs away outside every lot, not along a lot's side, is a neighbour's wall continuing our
+ *   boundary: it isn't added.
+ * Lines elsewhere outside the lots stay, such as the far side of a road, whose reservation strips are drawn. Only what this read added
+ * is touched: anything the surveyor confirmed or drew is theirs.
+ */
+function withoutNeighbours(next: SurveyDocument, interpretation: SketchInterpretation, added: Applied["added"], skipped: string[]): void {
+  const at = new Map<string, { e: number; n: number }>();
+  for (const p of interpretation.proposals) {
+    const pts = p.kind === "lot" ? [...p.corners, ...p.onSides] : p.kind === "line" || p.kind === "building" ? p.points : p.kind === "road" ? [...p.edgeA, ...p.edgeB] : [p.point];
+    for (const q of pts) at.set(q.id, q);
+  }
+  const rings = next.lots.map((l) => l.points.map((id) => at.get(id))).filter((r): r is { e: number; n: number }[] => r.length >= 3 && r.every(Boolean));
+  if (rings.length === 0) return;
+  const corners = rings.flat();
+  const dist = (x: { e: number; n: number }, y: { e: number; n: number }) => Math.hypot(y.e - x.e, y.n - x.n);
+  const atCorner = (q: { e: number; n: number }) => corners.some((c) => dist(c, q) <= AT_CORNER_M);
+  const inside = (q: { e: number; n: number }) =>
+    rings.some((r) => {
+      let hit = false;
+      for (let i = 0, j = r.length - 1; i < r.length; j = i++) if (r[i]!.n > q.n !== r[j]!.n > q.n && q.e < ((r[j]!.e - r[i]!.e) * (q.n - r[i]!.n)) / (r[j]!.n - r[i]!.n) + r[i]!.e) hit = !hit;
+      return hit;
+    });
+  // Within a wall's thickness of a lot's side, between its corners: on our boundary.
+  const onSide = (q: { e: number; n: number }) =>
+    rings.some((r) =>
+      r.some((u, i) => {
+        const v = r[(i + 1) % r.length]!;
+        const len = dist(u, v);
+        if (len < 0.01) return false;
+        const t = ((q.e - u.e) * (v.e - u.e) + (q.n - u.n) * (v.n - u.n)) / (len * len);
+        return t >= -0.01 && t <= 1.01 && Math.abs((v.e - u.e) * (q.n - u.n) - (v.n - u.n) * (q.e - u.e)) / len <= 0.25;
+      }),
+    );
+  const fresh = new Set(added.filter((x) => x.key.startsWith("feature:")).map((x) => x.key.slice("feature:".length)));
+  const gone = new Set<string>();
+  for (const f of next.features) {
+    if (!fresh.has(f.id) || f.closed) continue;
+    const pts = f.points.map((id) => at.get(id)).filter((q): q is { e: number; n: number } => Boolean(q));
+    if (pts.length !== f.points.length || pts.length < 2) continue;
+    const ends = [pts[0]!, pts.at(-1)!];
+    // A neighbour's wall continuing our boundary: from our corner, every other point outside the lots and off their sides.
+    const fromCorner = ends.some(atCorner);
+    const away = pts.filter((q) => !atCorner(q));
+    if (fromCorner && away.length > 0 && away.every((q) => !inside(q) && !onSide(q))) {
+      gone.add(f.id);
+      continue;
+    }
+    // A stub carried on past our corner stops there.
+    if (f.runsOn) {
+      const start = (f.runsOn === "start" || f.runsOn === "both") && !atCorner(ends[0]!);
+      const end = (f.runsOn === "end" || f.runsOn === "both") && !atCorner(ends[1]!);
+      const runsOn = start && end ? "both" : start ? "start" : end ? "end" : null;
+      if (runsOn) f.runsOn = runsOn;
+      else delete f.runsOn;
+    }
+  }
+  if (gone.size === 0) return;
+  next.features = next.features.filter((f) => !gone.has(f.id));
+  for (const id of gone) delete next.provenance[`feature:${id}`];
+  for (let i = added.length - 1; i >= 0; i--) if (gone.has(added[i]!.key.slice("feature:".length)) && added[i]!.key.startsWith("feature:")) added.splice(i, 1);
+  skipped.push(gone.size === 1 ? "A neighbour's line carrying on from a corner of the land wasn't drawn: only the boundary is." : `${gone.size} neighbours' lines carrying on from corners of the land weren't drawn: only the boundary is.`);
 }
 
 /**

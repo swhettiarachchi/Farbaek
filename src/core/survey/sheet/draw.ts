@@ -352,7 +352,10 @@ function lotSides(ctx: DrawCtx): [SurveyPoint, SurveyPoint][] {
     .flatMap((l) => {
       const ring = l.points.map((id) => ctx.byId.get(id)).filter((p): p is SurveyPoint => Boolean(p));
       // A lot missing a point isn't drawn (the checks stop it), so none of its sides stands for a line.
-      return ring.length >= 3 && ring.length === l.points.length ? ring.map((p, i) => [p, ring[(i + 1) % ring.length]!] as [SurveyPoint, SurveyPoint]) : [];
+      if (ring.length < 3 || ring.length !== l.points.length) return [];
+      // A reservation strip's outer edge (stage 336) stands for no line: the posts' line beside it is the strip's inner edge, drawn as itself.
+      const edges = new Set((ctx.doc.strips ?? []).filter((s) => s.lot === l.id).map((s) => [...s.corners].sort().join("|")));
+      return ring.map((p, i) => [p, ring[(i + 1) % ring.length]!] as [SurveyPoint, SurveyPoint]).filter(([p, q]) => !edges.has([p.id, q.id].sort().join("|")));
     });
 }
 
@@ -931,7 +934,10 @@ export function drawSketchNumbers(ctx: DrawCtx, lots: PlanLots, opts: { corners:
     for (const v of r.parcel.vertices) corners.set(v.id, [...(corners.get(v.id) ?? []), c]);
   }
   const drawn = pointsOnLines(doc, true);
+  // A corner worked out from surveyed points (a reservation strip's edge, stage 336) has no number of its own, and isn't numbered.
+  const madeIds = new Set((doc.constructed ?? []).map((c) => c.id));
   for (const id of [...new Set([...ctx.written, ...(opts.corners ? corners.keys() : [])])].sort()) {
+    if (madeIds.has(id)) continue;
     const p = ctx.byId.get(id);
     // A point the plan draws: on a line, a road's edge or a symbol, or a mark drawn by its code (drawLoosePoints).
     if (!p || (corners.has(id) ? !opts.corners : !(drawn.has(id) || (visible(doc, "BOUNDARY_MARKS") && drawnAsMark(doc, p))))) continue;

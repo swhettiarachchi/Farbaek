@@ -347,6 +347,23 @@ export function writeDxf(input: DxfInput): string {
     text("DIMENSIONS", (a2.e + b2.e) / 2 + lx * out, (a2.n + b2.n) / 2 + ly * out, fmt(len, doc.settings.distanceDecimals), h(1.9), turn);
   }
 
+  // Reservation strips (stage 336, ADR 0339): the posts' line, the strip's inner edge, on the Boundary layer (the lot's ring already runs
+  // to its outer edge), and its words along it just outside, as on the sheet.
+  for (const st of doc.strips ?? []) {
+    const [a, b, oa, ob] = [byId.get(st.from), byId.get(st.to), byId.get(st.corners[0]), byId.get(st.corners[1])];
+    if (!a || !b || !oa || !ob) continue;
+    polyline("BOUNDARY", [a, b], false);
+    if (!st.label.trim()) continue;
+    const [mi, mo] = [{ e: (a.e + b.e) / 2, n: (a.n + b.n) / 2 }, { e: (oa.e + ob.e) / 2, n: (oa.n + ob.n) / 2 }];
+    const [dx, dy] = [mo.e - mi.e, mo.n - mi.n];
+    const dl = Math.hypot(dx, dy) || 1;
+    let turn = (Math.atan2(ob.n - oa.n, ob.e - oa.e) * 180) / Math.PI;
+    if (turn > 90) turn -= 180;
+    if (turn <= -90) turn += 180;
+    const off = h(1.1) + h(DXF_SMALL_MM) / 2;
+    text("BOUNDARY", mo.e + (dx / dl) * off, mo.n + (dy / dl) * off, st.label.trim(), h(DXF_SMALL_MM), turn);
+  }
+
   // The surveyor's clitches (stage 332, ADR 0335): the same S, or its half on the side said, across its line or its well's rim, at the
   // sheet's size turned into ground units at the plan's scale, on its line's layer. Left is worked out on the ground, as on the sheet.
   const rims = new Set<string>();

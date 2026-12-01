@@ -4,7 +4,8 @@
  * - where two surveyed lines meet, each carried on as far as it needs (a house's side run on to the wall it stands against);
  * - a tape offset off a surveyed line, as a surveyor books one: so far along it, then so far square off it.
  * The plan keeps each one's recipe, never a coordinate. Tested code works the point out from the surveyed points every time the plan is
- * built, so it moves with them, and the checks say it wasn't surveyed. A lot's corner is never constructed: lots are surveyed.
+ * built, so it moves with them, and the checks say it wasn't surveyed. A lot's corner is constructed only at the outer edge of a reservation
+ * strip along its side (stage 336, ADR 0339): the surveyor's own answer, its width from the old plan or the deed.
  */
 import { z } from "zod";
 import type { Point } from "./geometry";
@@ -39,13 +40,23 @@ export type MeetPoint = z.infer<typeof meetPointSchema>;
 export const offsetPointSchema = z.object({ id: uuid, kind: z.literal("offset"), name: pointName, from: uuid, toward: uuid, along: z.number().min(-500).max(500), out: z.number().min(-500).max(500) });
 export type OffsetPoint = z.infer<typeof offsetPointSchema>;
 
-export const constructedPointSchema = z.discriminatedUnion("kind", [squareCornerSchema, meetPointSchema, offsetPointSchema]);
+/**
+ * A lot's corner at the outer edge of a reservation strip along its side (stage 336, ADR 0339): the side through the surveyed `corner`
+ * and `along`, carried `out` metres square off it (to its left looking from `corner` to `along`; negative: its right), meets the lot's
+ * other side through `corner` and `next` there. A practising surveyor's lot runs to its strip's outer edge, at the stakes, with the posts
+ * surveyed on its inner edge; the width is the old plan's or the deed's, given by the surveyor.
+ */
+export const stripCornerSchema = z.object({ id: uuid, kind: z.literal("strip"), name: pointName, corner: uuid, along: uuid, next: uuid, out: z.number().min(-20).max(20).refine((v) => Math.abs(v) >= 0.01, "A strip is at least a centimetre wide.") });
+export type StripCorner = z.infer<typeof stripCornerSchema>;
+
+export const constructedPointSchema = z.discriminatedUnion("kind", [squareCornerSchema, meetPointSchema, offsetPointSchema, stripCornerSchema]);
 export type ConstructedPoint = z.infer<typeof constructedPointSchema>;
 
 /** The surveyed points a constructed point is worked out from: what the approval covers for it. */
 export function recipeInputs(c: ConstructedPoint): string[] {
   if (c.kind === "square") return [c.from, c.to, ...c.ref];
   if (c.kind === "meet") return [...c.a, ...c.b];
+  if (c.kind === "strip") return [c.corner, c.along, c.next];
   return [c.from, c.toward];
 }
 
@@ -93,6 +104,14 @@ export function constructAt(c: ConstructedPoint, byId: ReadonlyMap<string, Point
   const p = ins as Point[];
   if (c.kind === "square") return squareCorner(p[0]!, p[1]!, p[2]!, p[3]!);
   const dist = (x: Point, y: Point) => Math.hypot(y.e - x.e, y.n - x.n);
+  if (c.kind === "strip") {
+    const [corner, along, next] = p as [Point, Point, Point];
+    const len = dist(corner, along);
+    if (len < WORKED_LINE_MIN_M || dist(corner, next) < WORKED_LINE_MIN_M) return null;
+    const [lx, ly] = [-(along.n - corner.n) / len, (along.e - corner.e) / len];
+    // The strip's outer edge, met by the lot's other side carried on past the corner.
+    return meetPoint({ e: corner.e + lx * c.out, n: corner.n + ly * c.out }, { e: along.e + lx * c.out, n: along.n + ly * c.out }, corner, next);
+  }
   const at = c.kind === "meet" ? meetPoint(p[0]!, p[1]!, p[2]!, p[3]!) : offsetPoint(p[0]!, p[1]!, c.along, c.out);
   if (!at) return null;
   const lines: [Point, Point][] = c.kind === "meet" ? [[p[0]!, p[1]!], [p[2]!, p[3]!]] : [[p[0]!, p[1]!]];

@@ -81,12 +81,13 @@ describe("constructed corners on the plan", () => {
     expect(path?.kind === "path" && path.points.length).toBe(4);
   });
 
-  it("stop the plan when one can't be worked out, and are never a lot's corner", () => {
+  it("stop the plan when one can't be worked out, and are never a lot's corner (but a reservation strip's edge, stage 336)", () => {
     const flat = doc({ constructed: [{ ...c, ref: [id("1"), id("1")] }] });
     expect(plan(flat).findings.some((x) => x.code === "FEATURE_MISSING_POINTS")).toBe(true);
     const asCorner = doc({ lots: [{ id: "lotX", label: "X", sup: "", points: [id("1"), id("2"), id("3"), c.id], note: "" }] });
-    expect(plan(asCorner).findings.some((x) => x.code === "BOUNDARY_MISSING_POINTS")).toBe(true);
-    expect(usedPointIds(asCorner).has(c.id)).toBe(true);
+    // Lots are computed with worked-out corners since stage 336 (a strip's edge); any other one in a lot stops the plan.
+    expect(plan(asCorner).findings.find((x) => x.code === "LOT_CORNER_NOT_SURVEYED")).toMatchObject({ severity: "error", blocks: ["export", "approval"] });
+    expect(usedPointIds(asCorner).has(c.id)).toBe(false);
   });
 
   it("count as the surveyed points they're worked out from, for the approval", async () => {

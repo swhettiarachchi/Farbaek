@@ -169,8 +169,12 @@ describe("the proposals on the plan", () => {
     expect(r.document.lots[0]!.label).toBe("X");
     const ids = interpretDocument(doc, SYNTH_POINTS)!.proposals;
     expect(r.document.symbols).toEqual([{ id: ids.find((p) => p.kind === "symbol")!.id, code: "Well", point: synthId("70") }]);
-    expect(r.document.features.map((f) => f.id).sort()).toEqual(ids.filter((p) => p.kind === "line").map((p) => p.id).sort());
-    expect(r.document.features).toHaveLength(9);
+    // The neighbours' walls (44 to 40, 32 to 64, from corners of the lot) aren't drawn since stage 336: only the boundary is.
+    const neighbours = ids.filter((p) => p.kind === "line" && p.points.some((q) => q.pointId === "44" || q.pointId === "64")).map((p) => p.id);
+    expect(neighbours).toHaveLength(2);
+    expect(r.document.features.map((f) => f.id).sort()).toEqual(ids.filter((p) => p.kind === "line" && !neighbours.includes(p.id)).map((p) => p.id).sort());
+    expect(r.document.features).toHaveLength(7);
+    expect(r.skipped).toContain("2 neighbours' lines carrying on from corners of the land weren't drawn: only the boundary is.");
     // Ids come from what each item is: its kind and its points, so they're short, valid and different.
     for (const p of ids) expect(p.id).toMatch(/^sk-(lot|l|s|b)-[0-9a-z]{14}$/);
     for (const a of r.added) expect(r.document.provenance[a.key]).toEqual({ source: "ai_photo", reviewed: false });
