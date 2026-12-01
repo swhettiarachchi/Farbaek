@@ -49,6 +49,20 @@ A fresh review found three faults and four smaller ones, each fixed and tested:
 
 The plan 2936 replay gives the same result after the fixes.
 
+## Checked on production
+
+PR #409 merged on 2026-12-01 and went live in build fc70d6433d98, with the stage 347 and 348 notes after it. On the live-19 test copy of plan 2936, the sketch photo was read again (Claude only), saved as version 7. The read and its check took about three minutes.
+
+- **Every writing the check answered for, it read the right way up and rightly** (against the father's print and the photo):
+  - west 2 to 1: WF;
+  - north 2 to 4: MW;
+  - east 4 to 5: WF;
+  - south 1 to 6: WF along its middle. For its second place, the MW near 6, it couldn't tell which way up: MW looks the same either way up. So it gave nothing there.
+  - It gave no reading for the road's far side.
+- **Nothing was settled by the check's word on this read.** The reads themselves gave the west side WF this time, as the check did. The south side had a place the check couldn't tell, so the rule rightly left it alone.
+- **The plan:** west WF, north MW, east WF, road WF, as printed. The south side is WF where the print has MW. That's the two-words side, decided by the reads and the stage 325 rule, not by this stage.
+- **Not seen on production yet:** a read where the reads doubt a word the check reads otherwise, which is what the rule changes. The replay on the earlier run (the west side read MW by every read) is the evidence for that.
+
 ## Next
 
-- **After the merge:** read live-19 on production, and see what the check reads on the west side, in which strip, and what the plan draws.
+- Watch the next production reads of both jobs for a line that takes the check's word, and for the south side of plan 2936.
