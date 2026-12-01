@@ -275,7 +275,9 @@ function mergeTwo(first: SketchReadOutput, second: SketchReadOutput): SketchRead
     if (k < 0) symbols.push(s);
     // One symbol read with writing at it and once without (stage 331): the writing is kept, whichever read came first. A box with a dot
     // is a boundary stone only by its writing, so which read is first must never decide whether BS is read.
-    else if (!symbols[k]!.label.trim() && s.label.trim()) symbols[k] = s;
+    else if (!symbols[k]!.label.trim() && s.label.trim()) symbols[k] = { ...s, ...(s.near ?? symbols[k]!.near ? { near: s.near ?? symbols[k]!.near } : {}) };
+    // Where two shots of one mark are, as either read saw them (review of stage 338).
+    else if (!symbols[k]!.near && s.near) symbols[k] = { ...symbols[k]!, near: s.near };
   }
   const areas = [...(first.areas ?? [])];
   // An area by its corners; one without numbered corners, by its name.

@@ -166,7 +166,25 @@ function photoFit(readingsOfAll: readonly SketchOutputReading[], image: number, 
     if (group.length < 2 || (rest && rest.d < SETTLE.clearly * Math.max(...group.map((x) => x.d), 1))) return null;
     return group.map((x) => x.p);
   };
-  return { clearlyAt, cornerAt, offOwn, oneMarkAt, pointOf, predicted, writtenAtOwn };
+  /**
+   * The surveyed point a mark with no number is drawn at (stage 338): as `clearlyAt`, except that a number written beside the mark is the
+   * mark's own (review of stage 338: a box with 8 read 45 px beside it was put at another point), so only a number written farther than
+   * `near` away rules its point out.
+   */
+  const markAt = (at: { x: number; y: number }) => {
+    // One point's number written right beside the mark, and no other's: that number is the mark's, read apart from it.
+    const beside = predicted.filter((x) => (ownPlaces.get(x.p.id) ?? []).some((w) => dist(w, at) <= SETTLE.sameWriting));
+    if (beside.length === 1 && dist(beside[0]!.at, at) <= SETTLE.near) return { p: beside[0]!.p, d: dist(beside[0]!.at, at) };
+    const free = predicted
+      .filter((x) => !(ownPlaces.get(x.p.id) ?? []).some((w) => dist(w, at) > SETTLE.near))
+      .map((x) => ({ p: x.p, d: dist(x.at, at) }))
+      .sort((a, b) => a.d - b.d);
+    const [first, second] = free;
+    if (!first || first.d > SETTLE.near) return null;
+    if (second && second.d < SETTLE.clearly * Math.max(first.d, 1)) return null;
+    return first;
+  };
+  return { clearlyAt, cornerAt, markAt, offOwn, oneMarkAt, pointOf, predicted, writtenAtOwn };
 }
 
 /**
@@ -266,20 +284,23 @@ export function settleRead(
   // where it's drawn, as a line's ? is, unless a symbol of its kind is already drawn at that point. Where the fit puts two shots of one mark
   // there (a corner and the post beside it), they're kept as the points it may be at, and asked. Otherwise it stays without a number, and
   // is asked.
-  const symbols = output.symbols?.map((s) => {
-    if (s.at.trim() && !isUnread(s.at)) return s;
+  // Only a mark drawn at a point (a post, a peg, a stone): a tree, a well or a gate drawn with no number may stand anywhere (review of
+  // stage 338). A box at a point where a read drew the same kind of mark with its number is that mark read twice, and goes.
+  const symbols = output.symbols?.flatMap((s) => {
+    if (s.at.trim() && !isUnread(s.at)) return [s];
     const blank = { ...s, at: "" };
     const at = photoPlace(s.place?.x, s.place?.y);
-    const fit = at ? fitOf(s.image) : null;
-    if (!fit || !at) return blank;
-    const there = fit.clearlyAt(at);
+    const fit = at && (s.kind === "post" || s.kind === "stone") ? fitOf(s.image) : null;
+    if (!fit || !at) return [blank];
+    const there = fit.markAt(at);
     const drawn = there && (output.symbols ?? []).some((o) => o !== s && o.kind === s.kind && numberKey(o.at) === numberKey(there.p.pointId));
-    if (there && !drawn) {
+    if (drawn) return [];
+    if (there) {
       settled.push({ image: s.image, ...at, read: "?", to: there.p.pointId, how: "mark" });
-      return { ...s, at: there.p.pointId };
+      return [{ ...s, at: there.p.pointId }];
     }
     const near = fit.oneMarkAt(at);
-    return near ? { ...blank, near: near.map((p) => p.pointId) } : blank;
+    return [near ? { ...blank, near: near.map((p) => p.pointId) } : blank];
   });
   if (symbols) output = { ...output, symbols };
   // Each line's numbers first; then its corners, which rest on what the read's other lines draw once their numbers are settled.

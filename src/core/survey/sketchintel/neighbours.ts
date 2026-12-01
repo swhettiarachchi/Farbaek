@@ -7,6 +7,8 @@
  * draw (verify.ts), and what the plan says it left off (`neighbourFindings`).
  */
 import { withConstructed } from "../construct";
+import { densifyRing } from "../lotcurves";
+import { computeLots } from "../lots";
 import type { SurveyDocument } from "../document";
 import type { SurveyPoint } from "../parcel";
 import type { Finding } from "../qc";
@@ -19,11 +21,25 @@ export const AT_CORNER_M = 0.5;
 /** Within this of a lot's side, between its corners, a point is on our boundary: a wall's thickness, metres. */
 export const ON_SIDE_M = 0.25;
 
-/** Our land, as rings of coordinates: each lot's corners, a reservation strip's worked-out ones included. Lots missing a point are left out. */
+/**
+ * Our land, as rings of coordinates: each lot's corners, a reservation strip's worked-out ones included, and a curved side traced along its
+ * arc (ADR 0276), so a fence's shots along a curve are on our boundary, never outside it (review of stage 338). Lots missing a point are
+ * left out.
+ */
 export function landRings(doc: Pick<SurveyDocument, "lots" | "constructed">, points: readonly SurveyPoint[]): XY[][] {
-  const byId = new Map(withConstructed(points, doc).map((p) => [p.id, p]));
-  return doc.lots.map((l) => l.points.map((id) => byId.get(id))).filter((r): r is SurveyPoint[] => r.length >= 3 && r.every(Boolean));
+  const all = withConstructed(points, doc);
+  const byId = new Map(all.map((p) => [p.id, p]));
+  return doc.lots.flatMap((l) => {
+    const ring = l.points.map((id) => byId.get(id));
+    if (ring.length < 3 || !ring.every(Boolean)) return [];
+    if (!l.arcs?.length) return [ring as SurveyPoint[]];
+    const parcel = computeLots(all, [l]).lots[0]?.parcel;
+    return [parcel && parcel.curves.length > 0 ? densifyRing(parcel.vertices, parcel.curves, CURVE_TRACE_M) : (ring as SurveyPoint[])];
+  });
 }
+
+/** How far a curved side traced as straight pieces may stray from its arc, metres. */
+const CURVE_TRACE_M = 0.02;
 
 const dist = (x: XY, y: XY) => Math.hypot(y.e - x.e, y.n - x.n);
 

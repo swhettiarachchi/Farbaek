@@ -21,9 +21,22 @@ The owner asked for every icon, corner and detail on the sketch to be checked, a
 - **The merge** keeps two unnumbered boxes at two places apart.
 - **A mark on a neighbour's line past our corner** is left off with it and said (`apply.ts`, `neighbours.ts`).
 
+## After review
+
+A fresh review of stages 337 and 338 found six faults, all fixed:
+
+- **A fence along a curved lot side** was taken for a neighbour's, with its posts: our land is now traced along its arcs.
+- **A question offered a clitch on a curved leg,** which can't be drawn there: never offered now.
+- **A clitch on the lot's side** didn't answer a fence read as one piece.
+- **A clitch on a piece of a strip's fence** didn't answer the strip's question.
+- **A gate, a drain or a utility line** along the boundary was asked about: only walls and fences are now.
+- **A mark with no number could be settled at the wrong point.** It's now only a post or a stone, and a number written right beside it is its own. A box read twice is one mark.
+
+Also: where two shots of one mark are is kept through the merge, and a mark settled by place keeps its record when the settled list is cut.
+
 ## Verified
 
-- `autosurvey/stage338.test.ts`, 5 cases. Survey, server, AI, app survey and design tests pass (1,862). `tsc` and `eslint` are clean.
+- `autosurvey/stage338.test.ts`, 7 cases, and 3 more in `stage337.test.ts` for the review. Survey, server, AI, app survey and design tests pass (1,867). `tsc` and `eslint` are clean.
 - **Plan 2936, simulated** (`sim-2936-marks.local.test.ts`, untracked):
   - CP at 4 and 7, and the far side 10-9-7;
   - CP at 8 left off with the fence past corner 1;
