@@ -16,6 +16,7 @@ import { bulges, densify } from "../arcs";
 import { curveOfLeg, densifyRing, ringBulges } from "../lotcurves";
 import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, clitchTwin, onWell, stripTwin } from "../clitch";
 import { codeOf, entryFor, lookupCode } from "../codes";
+import { onPlanIds } from "../field-points";
 import type { CrsRecord } from "../crs";
 import { legIndex, type LayerId, type SurveyDocument } from "../document";
 import type { PlanLots } from "../lots";
@@ -316,11 +317,15 @@ export function writeDxf(input: DxfInput): string {
   // asked) on FIELD_LABELS, up and to the right of it, as CAD point imports write them. In the file whether shown or hidden, the layers off
   // while hidden, so the points always travel with the drawing. Not counted in the extents: the drawing stays the plan's. Only on plans with
   // the setting, so earlier exports are unchanged.
-  const fieldPoints = doc.fieldPoints;
+  // Only while they're shown, and never those hidden or left unmarked, as the drawing shows them: an export holds nothing its approval
+  // doesn't cover (review of stage 344).
+  const fieldPoints = doc.fieldPoints?.shown ? doc.fieldPoints : null;
   if (fieldPoints) {
     const worked = new Set((doc.constructed ?? []).map((c) => c.id));
+    const hidden = new Set(fieldPoints.hidden);
+    const onPlan = fieldPoints.only === "unused" ? onPlanIds(doc, input.points) : null;
     for (const p of input.points) {
-      if (worked.has(p.id)) continue;
+      if (worked.has(p.id) || hidden.has(p.id) || onPlan?.has(p.id)) continue;
       entities.push((w) => {
         w.pair(0, "POINT");
         w.pair(8, "FIELD_POINTS");
@@ -540,11 +545,11 @@ export function writeDxf(input: DxfInput): string {
   w.pair(0, "TABLE");
   w.pair(2, "LAYER");
   const layers = Object.keys(LAYER_STYLE) as LayerId[];
-  // The field points' two layers (stage 344), grey, on while they're shown: only on plans with the setting.
+  // The field points' two layers (stage 344), grey, while they're shown.
   const fieldLayers: { name: string; on: boolean }[] = fieldPoints
     ? [
-        { name: "FIELD_POINTS", on: fieldPoints.shown },
-        { name: "FIELD_LABELS", on: fieldPoints.shown && fieldPoints.label !== "none" },
+        { name: "FIELD_POINTS", on: true },
+        { name: "FIELD_LABELS", on: fieldPoints.label !== "none" },
       ]
     : [];
   w.pair(70, layers.length + 1 + fieldLayers.length);

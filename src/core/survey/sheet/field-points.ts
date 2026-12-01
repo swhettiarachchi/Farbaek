@@ -32,6 +32,28 @@ export const fieldCross = (x: number, y: number, s = FIELD_X_MM): [number, numbe
 /** Where an X is centred. */
 export const crossCentre = (item: ScenePath): [number, number] => item.points[2]!;
 
+/**
+ * Which front page a surveyed point is on, and where (stage 344): where its X is drawn, else the page whose drawing its coordinates fall
+ * in. Never merely a page's paper: each sheet of several maps the whole ground, so a point drawn on sheet 3 also falls in sheet 1's margin.
+ */
+export function placeOnSheets(fronts: readonly SheetPage[], p: Pick<SurveyPoint, "id" | "e" | "n">): { sheet: number; x: number; y: number } | null {
+  for (let k = 0; k < fronts.length; k++) {
+    const x = fronts[k]!.items.find((it): it is ScenePath => it.kind === "path" && it.layer === "FIELD_POINTS" && it.entity === `pt:${p.id}`);
+    if (x) {
+      const [cx, cy] = crossCentre(x);
+      return { sheet: k, x: cx, y: cy };
+    }
+  }
+  for (let k = 0; k < fronts.length; k++) {
+    const d = fronts[k]!.drawing;
+    if (!d) continue;
+    const [x, y] = toPage(d.viewport, p.e, p.n);
+    const [x0, y0, x1, y1] = d.area;
+    if (x >= x0 && y >= y0 && x <= x1 && y <= y1) return { sheet: k, x, y };
+  }
+  return null;
+}
+
 /** The shape something on the page covers, for keeping labels clear of it. */
 function shapeOf(item: SceneItem): Quad {
   if (item.kind === "text") return textQuad(item);
@@ -53,25 +75,34 @@ function labelLines(p: SurveyPoint, label: NonNullable<SurveyDocument["fieldPoin
  * The composed sheet with the field points drawn over it, and what was drawn: how many marked, how many labelled, and the points that fell
  * outside every drawing area. Unchanged when the field points aren't shown. `onPlan` are the points the plan uses, for "only those not on it".
  */
-export function withFieldPoints(sheet: ComposedSheet, doc: SurveyDocument, points: readonly SurveyPoint[], onPlan: ReadonlySet<string>): { sheet: ComposedSheet; drawn: number; labelled: number; outside: string[]; tooMany: boolean } {
+export function withFieldPoints(sheet: ComposedSheet, doc: SurveyDocument, points: readonly SurveyPoint[], onPlan: ReadonlySet<string>): { sheet: ComposedSheet; drawn: number; labelled: number; outside: string[]; tooMany: boolean; labelsLeftOff: boolean } {
   const fp = doc.fieldPoints;
-  if (!fp?.shown) return { sheet, drawn: 0, labelled: 0, outside: [], tooMany: false };
+  if (!fp?.shown) return { sheet, drawn: 0, labelled: 0, outside: [], tooMany: false, labelsLeftOff: false };
   const hidden = new Set(fp.hidden);
   const wanted = points.filter((p) => !hidden.has(p.id) && !(fp.only === "unused" && onPlan.has(p.id)));
-  if (wanted.length > FIELD_MARKS_MAX) return { sheet, drawn: 0, labelled: 0, outside: [], tooMany: true };
+  if (wanted.length > FIELD_MARKS_MAX) return { sheet, drawn: 0, labelled: 0, outside: [], tooMany: true, labelsLeftOff: false };
   // Labels for the points not on the plan first: those are the ones to find.
   const order = [...wanted].sort((a, b) => Number(onPlan.has(a.id)) - Number(onPlan.has(b.id)) || naturalCompare(a.pointId, b.pointId));
   const seen = new Set<string>();
   let drawn = 0;
   const labelledIds = new Set<string>();
+  let labelsLeftOff = false;
   const pages = sheet.pages.map((page): SheetPage => {
     const d = page.drawing;
     if (page.role !== "front" || !d) return page;
     const [x0, y0, x1, y1] = d.area;
     const inside = (x: number, y: number, pad: number) => x >= x0 + pad && x <= x1 - pad && y >= y0 + pad && y <= y1 - pad;
-    // Everything already on the page, and the numbers and codes it already writes.
+    // Everything already on the page, and the numbers and codes it already writes. A line is kept clear of stroke by stroke: as one shape,
+    // the frame round the drawing (or any long line) would cover the whole drawing, and no label would find a free place (review of stage 344).
     const placer = new Placer(null, d.area);
-    for (const item of page.items) placer.add(shapeOf(item));
+    for (const item of page.items) {
+      if (item.kind !== "path") {
+        placer.add(shapeOf(item));
+        continue;
+      }
+      const pts = item.closed ? [...item.points, item.points[0]!] : item.points;
+      for (let k = 1; k < pts.length; k++) placer.segment(pts[k - 1]!, pts[k]!);
+    }
     const numbered = new Set(page.items.flatMap((i) => (i.kind === "text" && i.layer === "POINT_NUMBERS" && i.entity?.startsWith("pt:") ? [i.entity.slice(3)] : [])));
     const coded = new Set(page.items.flatMap((i) => (i.kind === "text" && i.entity?.startsWith("mark:") ? [i.entity.slice(5)] : [])));
     const field: SceneItem[] = [];
@@ -88,6 +119,7 @@ export function withFieldPoints(sheet: ComposedSheet, doc: SurveyDocument, point
       }
     }
     const labels = fp.label !== "none" && at.size <= FIELD_LABELS_MAX;
+    if (fp.label !== "none" && at.size > FIELD_LABELS_MAX) labelsLeftOff = true;
     for (const p of labels ? order : []) {
       const where = at.get(p.id);
       if (!where || numbered.has(p.id)) continue;
@@ -124,5 +156,5 @@ export function withFieldPoints(sheet: ComposedSheet, doc: SurveyDocument, point
     return { ...page, items: [...page.items.slice(0, d.end), ...field, ...page.items.slice(d.end)] };
   });
   const outside = wanted.filter((p) => !seen.has(p.id)).map((p) => p.id);
-  return { sheet: { ...sheet, pages }, drawn, labelled: labelledIds.size, outside, tooMany: false };
+  return { sheet: { ...sheet, pages }, drawn, labelled: labelledIds.size, outside, tooMany: false, labelsLeftOff };
 }

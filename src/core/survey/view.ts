@@ -45,6 +45,8 @@ export interface PlanView {
    */
   blocksData: Finding[];
   blocksApproval: Finding[];
+  /** What the field points drew (stage 344): how many marked, and whether there were too many to mark or to number. Absent without the setting. */
+  fieldPoints?: { drawn: number; tooMany: boolean; labelsLeftOff: boolean };
 }
 
 export function buildPlan(input: PlanInput): PlanView {
@@ -64,13 +66,13 @@ export function buildPlan(input: PlanInput): PlanView {
   const composed = composeSheet({ template: SRI_LANKA_CADASTRAL_V1, document: doc, points, lots, crs, crsConfirmation: input.crsConfirmation, surveyor: input.surveyor, approval: input.approval, version: input.version, ...(empty ? { extentWhenEmpty: input.points } : {}) });
   const field = shown.fieldPoints ? withFieldPoints(composed, shown, input.points, onPlanIds(doc, input.points)) : null;
   const sheet = field ? field.sheet : composed;
-  const said = field ? fieldPointsFinding(shown, field.drawn) : null;
+  const said = field ? fieldPointsFinding(shown, field.drawn, field.tooMany) : null;
   const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null }), ...composed.findings, ...(said ? [said] : [])].sort(
     (x, y) => SEVERITY_ORDER.indexOf(x.severity) - SEVERITY_ORDER.indexOf(y.severity),
   );
   const blocksExport = blocked(findings, "export");
   const blocksData = blocksExport.filter((f) => f.target.kind !== "sheet" && f.target.kind !== "field" && f.code !== "BOUNDARY_NOT_SET");
-  return { crs, lots, parcel, findings, sheet, blocksExport, blocksData, blocksApproval: blocked(findings, "approval") };
+  return { crs, lots, parcel, findings, sheet, blocksExport, blocksData, blocksApproval: blocked(findings, "approval"), ...(field ? { fieldPoints: { drawn: field.drawn, tooMany: field.tooMany, labelsLeftOff: field.labelsLeftOff } } : {}) };
 }
 
 /** The SHA-256 of what a surveyor approves: canonical JSON (RFC 8785) of the document, the CRS and every point it uses. */

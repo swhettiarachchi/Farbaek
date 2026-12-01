@@ -155,9 +155,12 @@ function nearPairs(points: readonly SurveyPoint[]): Map<string, { point: SurveyP
   const cell = FIELD_ONE_MARK_M;
   const grid = new Map<string, SurveyPoint[]>();
   const key = (i: number, j: number) => `${i}|${j}`;
+  // Lists grown in place, never copied: many points at one spot stay quick (review of stage 344).
   for (const p of points) {
     const k = key(Math.floor(p.e / cell), Math.floor(p.n / cell));
-    grid.set(k, [...(grid.get(k) ?? []), p]);
+    const cellPoints = grid.get(k);
+    if (cellPoints) cellPoints.push(p);
+    else grid.set(k, [p]);
   }
   for (const p of points) {
     const [i, j] = [Math.floor(p.e / cell), Math.floor(p.n / cell)];
@@ -166,7 +169,10 @@ function nearPairs(points: readonly SurveyPoint[]): Map<string, { point: SurveyP
         for (const q of grid.get(key(i + di, j + dj)) ?? []) {
           if (q.id === p.id) continue;
           const m = Math.hypot(q.e - p.e, q.n - p.n);
-          if (m <= FIELD_ONE_MARK_M) out.set(p.id, [...(out.get(p.id) ?? []), { point: q, m }]);
+          if (m > FIELD_ONE_MARK_M) continue;
+          const mine = out.get(p.id);
+          if (mine) mine.push({ point: q, m });
+          else out.set(p.id, [{ point: q, m }]);
         }
   }
   for (const v of out.values()) v.sort((a, b) => a.m - b.m);
@@ -277,7 +283,16 @@ export function unknownFieldPoints(doc: SurveyDocument, known: ReadonlySet<strin
  * While the field points are drawn, the plan says so on the Check and Export steps (stage 344): what's shown prints, and a final plan
  * leaves them off. Never in the way: a check copy can be printed and approved as it is, by the surveyor's choice.
  */
-export function fieldPointsFinding(doc: SurveyDocument, drawn: number): Finding | null {
+export function fieldPointsFinding(doc: SurveyDocument, drawn: number, tooMany = false): Finding | null {
+  if (printsFieldPoints(doc) && tooMany)
+    return {
+      code: "FIELD_POINTS_TOO_MANY",
+      severity: "information",
+      message: `More than ${FIELD_MARKS_MAX.toLocaleString("en")} points would be marked, so the field points aren't drawn: the drawing stays quick.`,
+      target: { kind: "sheet" },
+      action: "Mark only the points not on the plan, or hide some, on the Points tab beside the drawing. The field data keeps every point.",
+      blocks: [],
+    };
   if (!printsFieldPoints(doc) || drawn === 0) return null;
   return {
     code: "FIELD_POINTS_SHOWN",

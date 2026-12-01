@@ -38,6 +38,7 @@ import { entityBounds, pointOf, selectable, viewAround } from "@/core/survey/she
 import { setFieldPointsShown } from "@/core/survey/field-points";
 import { reconnectPoint, type ReconnectTarget } from "@/core/survey/reconnect";
 import { FieldPointsPanel } from "./field-points-panel";
+import { placeOnSheets } from "@/core/survey/sheet/field-points";
 import { drawingView, pinchView, scaleIn, sheetPoint, type Box, type View } from "@/core/survey/sheet/view-math";
 import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
 import { buttonClasses } from "@/components/ui/button";
@@ -172,16 +173,10 @@ export function PlanEditor(props: PlanEditorProps) {
       const drawn = fieldAt.get(id);
       if (drawn) return drawn;
       const p = props.points.find((x) => x.id === id);
-      if (!p) return null;
-      for (let k = 0; k < fronts.length; k++) {
-        const v = fronts[k]!.drawing?.viewport ?? fronts[k]!.viewport ?? (k === 0 ? plan.sheet.viewport : null);
-        if (!v) continue;
-        const [x, y] = toPage(v, p.e, p.n);
-        if (x >= 0 && y >= 0 && x <= fronts[k]!.widthMm && y <= fronts[k]!.heightMm) return { sheet: k, x, y };
-      }
-      return null;
+      // Inside a sheet's drawing, not merely on its paper: every sheet of several maps the whole ground (review of stage 344).
+      return p ? placeOnSheets(fronts, p) : null;
     },
-    [fieldAt, fronts, plan.sheet.viewport, props.points],
+    [fieldAt, fronts, props.points],
   );
   const ring = useMemo(() => {
     const at = hoverPoint ? placeOfPoint(hoverPoint) : null;
@@ -539,7 +534,7 @@ export function PlanEditor(props: PlanEditorProps) {
     // Choosing the point to use in a place on the plan (stage 344): a tapped surveyed point is it; anything else is left alone.
     if (picking) {
       if (tappedPoint && props.points.some((p) => p.id === tappedPoint)) {
-        takeOtherPoint(picking.target, tappedPoint);
+        takeOtherPoint(picking.target, tappedPoint, picking.from);
         setPicking(null);
       }
       return;
@@ -698,8 +693,8 @@ export function PlanEditor(props: PlanEditorProps) {
    * Another surveyed point used in a place on the plan (stage 344, the rules of stage 260 in core): a dragged handle, a tapped point while
    * choosing one, or a typed number. The square corner beside it is worked out again; what changed is said either way.
    */
-  const takeOtherPoint = (target: ReconnectTarget, to: string) => {
-    const r = reconnectPoint(docRef.current, props.points, target, to);
+  const takeOtherPoint = (target: ReconnectTarget, to: string, expected?: string) => {
+    const r = reconnectPoint(docRef.current, props.points, target, to, expected);
     if (!r.ok) return setMessage({ tone: "error", text: r.problem });
     pushDocument(r.doc);
     setMessage({ tone: "done", text: r.words });
@@ -892,6 +887,7 @@ export function PlanEditor(props: PlanEditorProps) {
           points={props.points}
           findings={plan.findings}
           drawnIds={drawnIds}
+          limits={plan.fieldPoints ? { tooMany: plan.fieldPoints.tooMany, labelsLeftOff: plan.fieldPoints.labelsLeftOff } : undefined}
           update={fieldUpdate}
           readOnly={Boolean(props.readOnly)}
           screenOnly={Boolean(props.readOnly)}
@@ -1001,7 +997,7 @@ export function PlanEditor(props: PlanEditorProps) {
           const want = pickNumber.trim().toLowerCase();
           const to = props.points.find((p) => p.pointId.toLowerCase() === want);
           if (!to) return setMessage({ tone: "error", text: want ? `No surveyed point is numbered ${pickNumber.trim()}.` : "Type a point's number, or tap the point." });
-          takeOtherPoint(picking.target, to.id);
+          takeOtherPoint(picking.target, to.id, picking.from);
           setPicking(null);
         }}
       >

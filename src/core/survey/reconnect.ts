@@ -42,6 +42,12 @@ export function pointAt(doc: SurveyDocument, t: ReconnectTarget): string | null 
   return l?.list[t.index] ?? null;
 }
 
+/** Whether the layer the place is drawn on is locked: a lot's boundary, a line's own layer, the roads, or the marks. */
+function layerLocked(doc: SurveyDocument, t: ReconnectTarget): boolean {
+  const layer = t.owner === "lot" ? "BOUNDARY" : t.owner === "road" ? "ROADS" : t.owner === "symbol" ? "BOUNDARY_MARKS" : doc.features.find((f) => f.id === t.id)?.layer;
+  return layer !== undefined && doc.layers[layer]?.locked === true;
+}
+
 /** What the place is called: "Corner", "Point" or "Mark". */
 const what = (t: ReconnectTarget) => (t.owner === "lot" ? "Corner" : t.owner === "symbol" ? "Mark" : "Point");
 
@@ -52,6 +58,8 @@ const what = (t: ReconnectTarget) => (t.owner === "lot" ? "Corner" : t.owner ===
 export function checkReconnect(doc: SurveyDocument, t: ReconnectTarget, to: string | null, name: (id: string) => string): string | null {
   const from = pointAt(doc, t);
   if (!from) return "That part of the plan isn't there any more.";
+  // A locked layer is the surveyor's word that it stays as it is (review of stage 344): the editor's handles and fields respect it, so does this.
+  if (layerLocked(doc, t)) return "Its layer is locked: unlock it on the Layers tab first.";
   if (!to) return `${what(t)} ${name(from)} wasn't changed: choose a surveyed point.`;
   if (to === from) return `${what(t)} ${name(from)} is already that point.`;
   const l = listOf(doc, t);
@@ -112,9 +120,12 @@ export function reconnectPoint(
   points: readonly SurveyPoint[],
   t: ReconnectTarget,
   to: string | null,
+  /** The point chosen to replace, when it was chosen before: refused if the place holds another now (an undo since, say). */
+  expected?: string,
 ): { ok: true; doc: SurveyDocument; words: string } | { ok: false; problem: string } {
   const byId = new Map(points.map((p) => [p.id, p]));
   const name = (id: string) => byId.get(id)?.pointId ?? "?";
+  if (expected !== undefined && pointAt(doc, t) !== expected) return { ok: false, problem: `That place doesn't hold ${name(expected)} any more: choose it again.` };
   const problem = checkReconnect(doc, t, to, name);
   if (problem || !to) return { ok: false, problem: problem ?? "Choose a surveyed point." };
   if (!byId.has(to)) return { ok: false, problem: "That isn't one of this plan's surveyed points." };
@@ -130,6 +141,7 @@ export function reconnectPoint(
 export function checkTakeOff(doc: SurveyDocument, featureId: string, index: number): string | null {
   const f = doc.features.find((x) => x.id === featureId);
   if (!f || index < 0 || index >= f.points.length) return "That line isn't there any more.";
+  if (doc.layers[f.layer]?.locked === true) return "Its layer is locked: unlock it on the Layers tab first.";
   if (f.points.length <= (f.closed ? 3 : 2)) return f.closed ? "An outline keeps three points at least: remove the outline instead." : "A line keeps two points at least: remove the line instead.";
   return null;
 }

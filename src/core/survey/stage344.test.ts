@@ -23,7 +23,8 @@ import {
 import { SAMPLE_POINTS, sampleDocument } from "./fixtures";
 import type { SurveyPoint } from "./parcel";
 import { applyTakeOff, checkTakeOff, reconnectPoint } from "./reconnect";
-import { crossCentre } from "./sheet/field-points";
+import { crossCentre, placeOnSheets } from "./sheet/field-points";
+import { quadsOverlap, textQuad } from "./sheet/draw";
 import { toPage, type ScenePath, type SceneText } from "./sheet/scene";
 import { approvalHash, buildPlan } from "./view";
 import { writeDxf } from "./export/dxf";
@@ -199,15 +200,14 @@ describe("the field points in the DXF, History and the checks", () => {
     return at < 0 ? null : Number(dxf.slice(at).split("\n")[6]);
   };
 
-  it("carries every surveyed point on its own layers, off while hidden, and nothing on plans made before", () => {
+  it("carries every surveyed point on its own layers while they're shown, and nothing on plans made before", () => {
     expect(dxfOf(sampleDocument())).not.toContain("FIELD_");
     const on = dxfOf(shown());
     expect(layer(on, "FIELD_POINTS")).toBe(8);
     expect(layer(on, "FIELD_LABELS")).toBe(8);
     expect(on.split("\n8\nFIELD_POINTS\n").length - 1).toBe(SAMPLE_POINTS.length);
-    const off = dxfOf(setFieldPointsShown(shown(), false));
-    expect(layer(off, "FIELD_POINTS")).toBe(-8);
-    expect(off.split("\n8\nFIELD_POINTS\n").length - 1).toBe(SAMPLE_POINTS.length);
+    // While hidden, none: the export holds only what the drawing shows.
+    expect(dxfOf(setFieldPointsShown(shown(), false))).not.toContain("FIELD_");
   });
 
   it("says in History when they were shown or hidden", () => {
@@ -225,6 +225,64 @@ describe("the field points in the DXF, History and the checks", () => {
     const pointFinding = { code: "TEST_POINT", severity: "warning" as const, message: "A point to look at.", target: { kind: "point" as const, id: id(5) }, action: "Look at it.", blocks: [] };
     const listed = Object.values(exceptionsFor(sampleDocument(), SAMPLE_POINTS, [pointFinding])).flat();
     expect(listed.find((e) => e.code === "TEST_POINT")?.point).toBe(id(5));
+  });
+});
+
+describe("review of stage 344", () => {
+  it("keeps field labels clear of the plan's words and of each other where there's room", () => {
+    const d = shown();
+    const page = plan(d).sheet.pages[0]!;
+    const own = page.items.filter((i): i is SceneText => i.kind === "text" && i.layer !== "FIELD_LABELS" && i.layer !== "SHEET" && i.layer !== "TITLE");
+    const words = page.items.filter((i): i is SceneText => i.kind === "text" && i.layer === "FIELD_LABELS");
+    expect(words.length).toBeGreaterThan(0);
+    const clashes = words.filter((w) => own.some((o) => quadsOverlap(textQuad(w), textQuad(o))));
+    expect(clashes).toEqual([]);
+    // Thirty shots 2 m apart in a grid with a lot round them: their numbers find places clear of each other and of the lot's words.
+    const row: SurveyPoint[] = Array.from({ length: 30 }, (_, k) => ({ id: `00000000-0000-4000-8000-${String(500 + k).padStart(12, "0")}`, pointId: String(500 + k), e: 500_005 + (k % 6) * 2, n: 600_005 + Math.floor(k / 6) * 2, z: null, code: null }));
+    const dense = plan(setFieldPointsShown(sampleDocument(), true), [...SAMPLE_POINTS, ...row]).sheet.pages[0]!.items.filter((i): i is SceneText => i.kind === "text" && i.layer === "FIELD_LABELS");
+    const pairs = dense.flatMap((a, i) => dense.slice(i + 1).filter((b) => quadsOverlap(textQuad(a), textQuad(b))));
+    expect(pairs).toEqual([]);
+  });
+
+  it("finds a point's own sheet on a plan over several, whether or not its X is drawn", () => {
+    const several: SurveyDocument = { ...sampleDocument(), settings: { ...sampleDocument().settings, severalSheets: true as const, scale: 200 } };
+    const fronts = plan(several).sheet.pages.filter((p) => p.role === "front");
+    expect(fronts.length).toBeGreaterThan(1);
+    for (const lot of several.lots)
+      for (const pid of lot.points) {
+        const p = SAMPLE_POINTS.find((x) => x.id === pid)!;
+        const at = placeOnSheets(fronts, p)!;
+        const [x0, y0, x1, y1] = fronts[at.sheet]!.drawing!.area;
+        expect(at.x >= x0 && at.x <= x1 && at.y >= y0 && at.y <= y1).toBe(true);
+      }
+  });
+
+  it("says when there are too many points to mark, instead of saying nothing", () => {
+    const many: SurveyPoint[] = Array.from({ length: 5_001 }, (_, k) => ({ id: `00000000-0000-4000-a000-${String(k).padStart(12, "0")}`, pointId: String(k + 1), e: 500_000 + (k % 100) * 2, n: 600_000 + Math.floor(k / 100) * 2, z: null, code: null }));
+    const v = plan(setFieldPointsShown(emptyDocument(), true), many);
+    expect(v.fieldPoints?.tooMany).toBe(true);
+    expect(v.findings.some((f) => f.code === "FIELD_POINTS_TOO_MANY")).toBe(true);
+  });
+
+  it("never changes a place on a locked layer, or one that no longer holds the point chosen", () => {
+    const d = sampleDocument();
+    const lot = d.lots[0]!;
+    const locked = { ...d, layers: { ...d.layers, BOUNDARY: { visible: true, locked: true } } };
+    const r = reconnectPoint(locked, SAMPLE_POINTS, { owner: "lot", id: lot.id, index: 0 }, id(8));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.problem).toBe("Its layer is locked: unlock it on the Layers tab first.");
+    const moved = reconnectPoint(d, SAMPLE_POINTS, { owner: "lot", id: lot.id, index: 0 }, id(8), lot.points[1]);
+    expect(moved.ok).toBe(false);
+    const line = d.features.find((f) => f.points.length > (f.closed ? 3 : 2));
+    if (line) expect(checkTakeOff({ ...d, layers: { ...d.layers, [line.layer]: { visible: true, locked: true } } }, line.id, 0)).toBe("Its layer is locked: unlock it on the Layers tab first.");
+  });
+
+  it("exports only the field points the drawing shows", () => {
+    const v = plan(shown());
+    const dxf = (doc: SurveyDocument) => writeDxf({ document: doc, points: SAMPLE_POINTS, lots: v.lots, crs: v.crs, scale: 500, projectName: "Sample", status: "Draft (synthetic test)" }).replace(/\r\n/g, "\n");
+    expect(dxf(setFieldPointsShown(shown(), false))).not.toContain("FIELD_");
+    const hid = (setFieldPointsHidden(shown(), [id(13)], true) as { doc: SurveyDocument }).doc;
+    expect(dxf(hid).split("\n8\nFIELD_POINTS\n").length - 1).toBe(SAMPLE_POINTS.length - 1);
   });
 });
 

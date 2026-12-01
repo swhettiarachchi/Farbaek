@@ -48,6 +48,8 @@ export function FieldPointsPanel(props: {
   findings: readonly Finding[];
   /** Points drawn on some sheet: the others are hidden, or fall outside every sheet's drawing. */
   drawnIds: ReadonlySet<string>;
+  /** Whether there were too many points to mark at all, or to number (stage 344): said, never left silent. */
+  limits?: { tooMany: boolean; labelsLeftOff: boolean };
   update: (change: (d: SurveyDocument) => void, key?: string) => void;
   readOnly: boolean;
   /** For someone who can't change this plan (stage 344): the field points shown or hidden on their screen only, never saved. */
@@ -110,6 +112,8 @@ export function FieldPointsPanel(props: {
             <EyeIcon size={16} weight="bold" aria-hidden /> Show the field points
           </button>
         )}
+        {on && props.limits?.tooMany ? <p className="text-sm text-ink">More than 5,000 points would be marked, so none are drawn: the drawing stays quick. Mark only the points not on the plan, or hide some.</p> : null}
+        {on && props.limits?.labelsLeftOff ? <p className="text-sm text-ink">More than 2,000 points are marked, so their numbers are left off the drawing: read them here.</p> : null}
         {said ? (
           <p role="status" className="text-sm text-ink-2">
             {said}
@@ -139,7 +143,7 @@ export function FieldPointsPanel(props: {
         </div>
       ) : null}
 
-      {selected ? <SelectedPoint fact={selected} doc={doc} update={update} readOnly={readOnly} canToggle={field} drawn={props.drawnIds.has(selected.point.id)} on={on} onToggle={(hide) => toggle([selected.point.id], hide)} onPick={props.onPick} onDrawFrom={props.onDrawFrom} onOpen={props.onOpen} /> : null}
+      {selected ? <SelectedPoint key={selected.point.id} marked={!props.limits?.tooMany && !(fp?.only === "unused" && selected.uses.length > 0)} fact={selected} doc={doc} update={update} readOnly={readOnly} canToggle={field} drawn={props.drawnIds.has(selected.point.id)} on={on} onToggle={(hide) => toggle([selected.point.id], hide)} onPick={props.onPick} onDrawFrom={props.onDrawFrom} onOpen={props.onOpen} /> : null}
 
       <div className="grid gap-2">
         <div role="group" aria-label="Which points" className="flex flex-wrap gap-1.5">
@@ -151,8 +155,8 @@ export function FieldPointsPanel(props: {
         </div>
         <label className="relative block">
           <span className="sr-only">Find a point by its number or code</span>
-          <MagnifyingGlassIcon size={16} weight="bold" aria-hidden className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
-          <input type="search" inputMode="search" value={query} onChange={(e) => (setQuery(e.target.value), setShownCount(PAGE))} placeholder="Find a point" className={inputClasses("pl-9")} />
+          <MagnifyingGlassIcon size={16} weight="bold" aria-hidden className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-3" />
+          <input type="search" inputMode="search" value={query} onChange={(e) => (setQuery(e.target.value), setShownCount(PAGE))} placeholder="Find a point" className={inputClasses("pl-10 lg:pointer-fine:pl-10")} />
         </label>
       </div>
 
@@ -220,6 +224,8 @@ function SelectedPoint(props: {
   update: (change: (d: SurveyDocument) => void, key?: string) => void;
   readOnly: boolean;
   canToggle: boolean;
+  /** Whether this point is one the setting marks at all: not when there are too many, or it's on the plan and only the others are marked. */
+  marked: boolean;
   drawn: boolean;
   on: boolean;
   onToggle: (hide: boolean) => void;
@@ -248,7 +254,7 @@ function SelectedPoint(props: {
         <dt className="text-ink-3">Height</dt>
         <dd className="font-mono text-ink tabular">{coord(f.point.z)}</dd>
       </dl>
-      {props.on && !props.drawn && !f.hidden ? <p className="text-sm text-ink-2">It falls outside the sheet&apos;s drawing, so its X isn&apos;t drawn.</p> : null}
+      {props.on && props.marked && !props.drawn && !f.hidden ? <p className="text-sm text-ink-2">It falls outside the sheet&apos;s drawing, so its X isn&apos;t drawn.</p> : null}
       {uses.length > 0 ? (
         <ul className="grid gap-2">
           {uses.map((u, k) => (
