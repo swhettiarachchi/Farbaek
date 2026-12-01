@@ -15,6 +15,7 @@ import type { SurveyPoint } from "./parcel";
 import type { Finding } from "./qc";
 import type { ReconnectTarget } from "./reconnect";
 import { drawnAsMark } from "./sheet/draw";
+import { librarySymbol } from "./symbols/library";
 
 /** Two surveyed points this close are one mark shot twice (a corner and the post beside it), metres: as the sketch reader's ONE_MARK_M. */
 export const FIELD_ONE_MARK_M = 0.15;
@@ -135,6 +136,9 @@ export function pointUses(doc: SurveyDocument, points: readonly SurveyPoint[]): 
     const e = entryFor(doc.codes, codeOf(p.code));
     add(p.id, { kind: "mark", entity: `pt:${p.id}`, words: `Mark ${e?.code ?? codeOf(p.code)}, by its code` });
   }
+  // Symbols placed at the point from the library (stage 346), drawn as marks are.
+  // One hidden, or all switched off, isn't drawn, so it isn't a use: the point then shows as not on the plan, and its X is drawn.
+  for (const s of doc.placedSymbols?.shown ? doc.placedSymbols.items : []) if ("point" in s.at && !s.hidden) add(s.at.point, { kind: "symbol", entity: `sym:${s.id}`, words: `${librarySymbol(s.symbol)?.name ?? "A symbol"} placed here` });
   for (const t of doc.texts ?? []) for (const id of t.along ? [t.at, t.along] : [t.at]) add(id, { kind: "text", entity: `text:${t.id}`, words: `Words "${t.text.trim()}" beside it` });
   for (const d of doc.dimensions ?? []) for (const id of [d.from, d.to]) add(id, { kind: "dimension", entity: `dim:${d.id}`, words: "An end of a dimension line" });
   for (const c of doc.clitches ?? []) for (const id of new Set(clitchPoints(c))) add(id, { kind: "clitch", entity: `clitch:${c.id}`, words: "Under a clitch" });

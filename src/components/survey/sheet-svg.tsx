@@ -52,9 +52,31 @@ export interface SheetSvgProps {
   guides?: { x: number | null; y: number | null } | null;
   /** A point the Points tab's pointer is over (stage 344): a soft ring round it, drawn outside the memoised drawing. */
   ring?: { x: number; y: number } | null;
+  /**
+   * The symbol being placed (stage 346), faint where it would go, with a ring where it snaps to a point or a line: drawn outside the
+   * memoised drawing, so it follows the pointer without redrawing the plan.
+   */
+  ghost?: { items: readonly SceneItem[]; at: { x: number; y: number }; snapped: boolean } | null;
 }
 
-type ItemsProps = Omit<SheetSvgProps, "viewBox" | "label" | "className" | "handles" | "onHandlePointerDown" | "guides" | "ring">;
+type ItemsProps = Omit<SheetSvgProps, "viewBox" | "label" | "className" | "handles" | "onHandlePointerDown" | "guides" | "ring" | "ghost">;
+
+/** Each placed symbol's box on the page (stage 346), by its entity: where a tap picks it, and the ring round it when it's selected. */
+function symbolBoxes(items: readonly SceneItem[]): Map<string, { item: SceneItem; x0: number; y0: number; x1: number; y1: number }> {
+  const out = new Map<string, { item: SceneItem; x0: number; y0: number; x1: number; y1: number }>();
+  const grow = (item: SceneItem, x: number, y: number) => {
+    const b = out.get(item.entity!) ?? { item, x0: x, y0: y, x1: x, y1: y };
+    out.set(item.entity!, { item: b.item, x0: Math.min(b.x0, x), y0: Math.min(b.y0, y), x1: Math.max(b.x1, x), y1: Math.max(b.y1, y) });
+  };
+  for (const item of items) {
+    if (item.layer !== "SYMBOLS" || !item.entity?.startsWith("sym:")) continue;
+    if (item.kind === "circle") {
+      grow(item, item.cx - item.r, item.cy - item.r);
+      grow(item, item.cx + item.r, item.cy + item.r);
+    } else if (item.kind === "path") for (const [x, y] of item.points) grow(item, x, y);
+  }
+  return out;
+}
 
 function itemProps(item: SceneItem, props: ItemsProps, picked: ReadonlySet<string>) {
   const entity = item.entity;
@@ -82,7 +104,7 @@ function textTransform(item: { x: number; y: number; rotate: number; slant?: num
 }
 
 export function SheetSvg(props: SheetSvgProps) {
-  const { page, viewBox, label, className, handles, onHandlePointerDown, guides, ring, ...items } = props;
+  const { page, viewBox, label, className, handles, onHandlePointerDown, guides, ring, ghost, ...items } = props;
   const [vx, vy, vw, vh] = viewBox ?? [0, 0, page.widthMm, page.heightMm];
   const dot = (x: number, y: number) => `M${x} ${y}h0.001`;
   return (
@@ -94,6 +116,20 @@ export function SheetSvg(props: SheetSvgProps) {
       {guides?.y != null ? <path d={`M0 ${guides.y}H${page.widthMm}`} fill="none" stroke="var(--color-accent)" strokeWidth={1} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none" data-guide="y" /> : null}
       {/* The point the Points tab's pointer is over (stage 344): its own opacity, not color-mix(), for Chrome before 111. */}
       {ring ? <path d={dot(ring.x, ring.y)} fill="none" stroke="var(--color-accent)" strokeOpacity={0.3} strokeWidth={26} strokeLinecap="round" vectorEffect="non-scaling-stroke" pointerEvents="none" data-ring="point" /> : null}
+      {ghost ? (
+        <g pointerEvents="none" data-ghost="symbol">
+          {ghost.snapped ? <path d={dot(ghost.at.x, ghost.at.y)} fill="none" stroke="var(--color-accent)" strokeOpacity={0.35} strokeWidth={22} strokeLinecap="round" vectorEffect="non-scaling-stroke" /> : null}
+          <g opacity={0.6}>
+            {ghost.items.map((item, i) =>
+              item.kind === "circle" ? (
+                <circle key={i} cx={item.cx} cy={item.cy} r={item.r} fill={item.fill === "ink" ? "var(--color-accent)" : "none"} stroke="var(--color-accent)" strokeWidth={item.width} />
+              ) : item.kind === "path" ? (
+                item.width > 0 ? <path key={i} d={pathOf(item)} fill={item.fill === "ink" ? "var(--color-accent)" : "none"} stroke="var(--color-accent)" strokeWidth={item.width} strokeDasharray={item.dash?.join(" ")} /> : null
+              ) : null,
+            )}
+          </g>
+        </g>
+      ) : null}
       {/* Outside the memoised drawing, so a handle that moves under a finger redraws only itself. */}
       {handles?.map((h) => (
         <g key={h.key} data-handle={h.key}>
@@ -123,6 +159,8 @@ const Items = memo(function Items(props: ItemsProps & { page: SheetPage; badge: 
     })
     .filter((o): o is { n: number; x: number; y: number; r: number } => o !== null);
   const pick = props.hitTargets ? props.onEntityPointerDown : undefined;
+  const symbols = symbolBoxes(page.items);
+  const ringed = props.selected?.startsWith("sym:") ? symbols.get(props.selected) : undefined;
   return (
     <>
       {pick ? (
@@ -134,6 +172,11 @@ const Items = memo(function Items(props: ItemsProps & { page: SheetPage; badge: 
               <path key={`hit-${i}`} d={pathOf(item)} fill="none" stroke="transparent" strokeWidth={14} vectorEffect="non-scaling-stroke" pointerEvents="stroke" onPointerDown={(e) => pick(item, e)} />
             ) : null,
           )}
+          {/* Placed symbols (stage 346), picked anywhere near their middle: under the drawing, so a point at the same place and the
+              symbol's own words, drawn over it, are still picked themselves. */}
+          {[...symbols].map(([entity, b]) => (
+            <path key={`hit-sym-${entity}`} d={`M${(b.x0 + b.x1) / 2} ${(b.y0 + b.y1) / 2}h0.001`} fill="none" stroke="transparent" strokeWidth={26} strokeLinecap="round" vectorEffect="non-scaling-stroke" pointerEvents="stroke" onPointerDown={(e) => pick(b.item, e)} />
+          ))}
         </g>
       ) : null}
       {page.items.map((item, i) => {
@@ -162,7 +205,8 @@ const Items = memo(function Items(props: ItemsProps & { page: SheetPage; badge: 
           );
         }
         if (item.kind === "circle") {
-          return <circle key={i} {...p} className={props.draw ? "survey-fade" : undefined} cx={item.cx} cy={item.cy} r={selected ? item.r * 1.8 : item.r} fill={item.fill ? COLOR[item.fill] : "none"} stroke={selected || marked ? "var(--color-accent)" : COLOR[item.color]} strokeWidth={item.width} />;
+          // A selected point's circle grows; a placed symbol keeps its drawing, and a ring round it says it's selected.
+          return <circle key={i} {...p} className={props.draw ? "survey-fade" : undefined} cx={item.cx} cy={item.cy} r={selected && item.layer !== "SYMBOLS" ? item.r * 1.8 : item.r} fill={item.fill ? COLOR[item.fill] : "none"} stroke={selected || marked ? "var(--color-accent)" : COLOR[item.color]} strokeWidth={item.width} />;
         }
         return (
           <text
@@ -191,13 +235,15 @@ const Items = memo(function Items(props: ItemsProps & { page: SheetPage; badge: 
             item.kind === "circle" && item.entity && item.layer !== "DIMENSIONS" && !props.hidden?.has(item.layer) ? (
               // A dot drawn as a path: browsers hit-test a path's screen-sized stroke, not a circle's.
               <path key={`hit-pt-${i}`} d={`M${item.cx} ${item.cy}h0.001`} fill="none" stroke="transparent" strokeWidth={22} strokeLinecap="round" vectorEffect="non-scaling-stroke" pointerEvents="stroke" onPointerDown={(e) => pick(item, e)} />
-            ) : item.kind === "path" && item.layer === "FIELD_POINTS" && item.entity ? (
+            ) : item.kind === "path" && item.layer === "SYMBOLS" ? null : item.kind === "path" && item.layer === "FIELD_POINTS" && item.entity ? (
               // A field point's X (stage 344), picked at its centre as a point is.
               <path key={`hit-fp-${i}`} d={`M${item.points[2]![0]} ${item.points[2]![1]}h0.001`} fill="none" stroke="transparent" strokeWidth={22} strokeLinecap="round" vectorEffect="non-scaling-stroke" pointerEvents="stroke" onPointerDown={(e) => pick(item, e)} />
             ) : null,
           )}
         </g>
       ) : null}
+      {/* The selected placed symbol (stage 346): a ring round it, its own drawing unchanged. */}
+      {ringed ? <circle cx={(ringed.x0 + ringed.x1) / 2} cy={(ringed.y0 + ringed.y1) / 2} r={Math.hypot(ringed.x1 - ringed.x0, ringed.y1 - ringed.y0) / 2 + 0.8} fill="none" stroke="var(--color-accent)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" pointerEvents="none" data-selected-symbol="" /> : null}
       {order.map((o) => (
         <g key={`order-${o.n}`} aria-hidden pointerEvents="none">
           <circle cx={o.x + o.r + badge * 0.9} cy={o.y - o.r - badge * 0.9} r={badge} fill="var(--color-accent)" />

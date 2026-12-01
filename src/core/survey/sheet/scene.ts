@@ -7,8 +7,11 @@
 import type { LayerId } from "../document";
 
 export type SceneColor = "ink" | "muted" | "faint" | "red" | "paper";
-/** The plan's layers, the sheet's own parts, and the field points drawn for checking (stage 344): their X marks and their labels. */
-export type SceneLayer = LayerId | "SHEET" | "FIELD_POINTS" | "FIELD_LABELS";
+/**
+ * The plan's layers, the sheet's own parts, the field points drawn for checking (stage 344): their X marks and their labels, and the
+ * symbols the surveyor placed (stage 346), which are drawn on their own layer, never one of the plan document's.
+ */
+export type SceneLayer = LayerId | "SHEET" | "FIELD_POINTS" | "FIELD_LABELS" | "SYMBOLS";
 
 interface Tagged {
   layer: SceneLayer;

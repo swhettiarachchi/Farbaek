@@ -6,7 +6,7 @@
  * here is an edit of the plan like any other (undone, redone, saved as a version), except a correction to a point's values (stage 345,
  * ADR 0347): that is saved at once, beside the point's field values, which are never changed.
  */
-import { EyeIcon, EyeSlashIcon, LineSegmentsIcon, LinkBreakIcon, MagnifyingGlassIcon, SwapIcon } from "@/components/icons";
+import { EyeIcon, EyeSlashIcon, LineSegmentsIcon, LinkBreakIcon, MagnifyingGlassIcon, MapPinSimpleIcon, SwapIcon } from "@/components/icons";
 import { useMemo, useState } from "react";
 import { correctionsByPoint, isCorrected, type PointCorrection } from "@/core/survey/corrections";
 import { FIELD_POINT_LABELS, usedPointIds, type FieldPointLabel, type SurveyDocument } from "@/core/survey/document";
@@ -67,6 +67,8 @@ export function FieldPointsPanel(props: {
   onOpen: (entity: string) => void;
   /** Correcting a point's values (stage 345): the project's corrections, who made them, the saved plan's approval, and why it can't be done here. */
   correction?: Correcting;
+  /** The symbol library aimed at a point (stage 346): the next symbol chosen is placed there. */
+  onPlaceSymbol?: (pointId: string) => void;
 }) {
   const { doc, update, readOnly } = props;
   // The plan is changed only by someone who can; the field points' setting also on a screen of its own.
@@ -152,7 +154,7 @@ export function FieldPointsPanel(props: {
         </div>
       ) : null}
 
-      {selected ? <SelectedPoint key={selected.point.id} marked={!props.limits?.tooMany && !(fp?.only === "unused" && selected.uses.length > 0)} fact={selected} doc={doc} update={update} readOnly={readOnly} canToggle={field} drawn={props.drawnIds.has(selected.point.id)} on={on} onToggle={(hide) => toggle([selected.point.id], hide)} onPick={props.onPick} onDrawFrom={props.onDrawFrom} onOpen={props.onOpen} correction={props.correction ? { ...props.correction, mine: byPoint.get(selected.point.id) ?? [], points: props.points } : undefined} /> : null}
+      {selected ? <SelectedPoint key={selected.point.id} marked={!props.limits?.tooMany && !(fp?.only === "unused" && selected.uses.length > 0)} fact={selected} doc={doc} update={update} readOnly={readOnly} canToggle={field} drawn={props.drawnIds.has(selected.point.id)} on={on} onToggle={(hide) => toggle([selected.point.id], hide)} onPick={props.onPick} onDrawFrom={props.onDrawFrom} onOpen={props.onOpen} onPlaceSymbol={props.onPlaceSymbol} correction={props.correction ? { ...props.correction, mine: byPoint.get(selected.point.id) ?? [], points: props.points } : undefined} /> : null}
 
       <div className="grid gap-2">
         <div role="group" aria-label="Which points" className="flex flex-wrap gap-1.5">
@@ -254,6 +256,7 @@ function SelectedPoint(props: {
   onDrawFrom: (id: string) => void;
   onOpen: (entity: string) => void;
   correction?: Correcting & { mine: readonly PointCorrection[]; points: readonly SurveyPoint[] };
+  onPlaceSymbol?: (pointId: string) => void;
 }) {
   const { fact: f, readOnly } = props;
   const c = props.correction;
@@ -333,6 +336,11 @@ function SelectedPoint(props: {
         {f.uses.length === 0 && !readOnly ? (
           <button type="button" onClick={() => props.onDrawFrom(f.point.id)} className={buttonClasses("secondary", "sm")}>
             <LineSegmentsIcon size={16} weight="bold" aria-hidden /> Draw a line from here
+          </button>
+        ) : null}
+        {!readOnly && props.onPlaceSymbol ? (
+          <button type="button" onClick={() => props.onPlaceSymbol!(f.point.id)} className={buttonClasses("secondary", "sm")}>
+            <MapPinSimpleIcon size={16} weight="bold" aria-hidden /> Place a symbol here
           </button>
         ) : null}
       </div>

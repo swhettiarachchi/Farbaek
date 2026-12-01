@@ -29,6 +29,7 @@ import { LAYER_NAMES } from "@/core/survey/assistant/describe";
 import { buttonClasses } from "@/components/ui/button";
 import { LABEL_CLASSES, inputClasses, textareaClasses } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { librarySymbol } from "@/core/survey/symbols/library";
 
 export interface SurveyorOption {
   userId: string;
@@ -41,6 +42,16 @@ export interface SurveyorOption {
 
 export function describeSelection(entity: string | null, plan: ReturnType<typeof buildPlan>, points: SurveyPoint[], doc: SurveyDocument): { title: string; rows: [string, string][]; note?: string } | null {
   if (!entity) return null;
+  // A symbol placed from the library (stage 346): its own editor shows the rest.
+  if (entity.startsWith("sym:")) {
+    const s = doc.placedSymbols?.items.find((x) => x.id === entity.slice(4));
+    if (!s) return null;
+    const at = "point" in s.at ? points.find((p) => p.id === (s.at as { point: string }).point) : null;
+    return {
+      title: librarySymbol(s.symbol)?.name ?? `Symbol ${s.symbol}`,
+      rows: [at ? ["At point", at.pointId] : "point" in s.at ? ["At point", "gone"] : ["E, N", `${s.at.e.toFixed(3)}, ${s.at.n.toFixed(3)}`]],
+    };
+  }
   if (entity.startsWith("leg:")) {
     const [, lotId, i] = entity.split(":");
     const parcel = plan.lots.lots.find((r) => r.lot.id === lotId)?.parcel;
