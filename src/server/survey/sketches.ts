@@ -13,6 +13,7 @@ import { SKETCH_CHECK_PROMPT, sketchCheckMessage, type SketchCheckOutcome, type 
 import { mergeSketchReads } from "@/core/survey/autosurvey/sketch-merge";
 import { mergeSettled, settleRead, settleRivals } from "@/core/survey/autosurvey/line-places";
 import type { CheckPlace } from "@/core/survey/sketchintel/places";
+import type { CloseUp } from "./close-ups";
 import { PHOTO_MAX } from "@/core/survey/sketchintel/check-record";
 import { imageSize } from "@/core/chat/files";
 import type { SurveyPoint } from "@/core/survey/parcel";
@@ -152,7 +153,7 @@ const CHECK_FAILURES = {
 export async function checkPlanAgainstSketch(
   deps: Deps,
   source: ModelSource<SketchChecker>,
-  input: { orgId: string; userId: string; projectId: string; images: readonly SketchImage[]; items: readonly CheckItem[]; now: Date; places?: readonly CheckPlace[] },
+  input: { orgId: string; userId: string; projectId: string; images: readonly SketchImage[]; items: readonly CheckItem[]; now: Date; places?: readonly CheckPlace[]; closeUps?: readonly CloseUp[] },
   /** A checker of its own (stage 339: OpenAI's second check), used as it is instead of the source's routed model. */
   opts: { checker?: SketchChecker } = {},
 ): Promise<WriteResult<SketchCheck>> {
@@ -167,10 +168,12 @@ export async function checkPlanAgainstSketch(
   const choice = routeModel({ plan: metering.value.plan, family: source.family, step: "review", effort: "deep" });
   const checker = opts.checker ?? source.create(TIERS.indexOf(choice.tier) < TIERS.indexOf("standard") ? { ...choice, model: tierModels(source.family, platformModels())["standard"] } : choice);
   const places = input.places ?? [];
-  const promptTokens = approxTokens(SKETCH_CHECK_PROMPT) + approxTokens(sketchCheckMessage(images, items, places)) + SKETCH_TOKENS_PER_IMAGE * images.length;
+  const closeUps = input.closeUps ?? [];
+  // A close-up is about a fifth of a photo as input (stage 340).
+  const promptTokens = approxTokens(SKETCH_CHECK_PROMPT) + approxTokens(sketchCheckMessage(images, items, places, closeUps)) + SKETCH_TOKENS_PER_IMAGE * images.length + Math.ceil((SKETCH_TOKENS_PER_IMAGE * closeUps.length) / 2);
   const reserved = await reserveMetered(deps, metering.value, { orgId: input.orgId, userId: input.userId, taskId: null, operation: "survey_read", units: reserveUnits(checker.model, promptTokens + 500, checker.maxOutputTokens), manual: MANUAL_SKETCH_READ });
   if (!reserved.ok) return reserved;
-  const outcome = await checker.check(images, items, undefined, places).catch((): SketchCheckOutcome => ({ ok: false, failure: "PROVIDER_ERROR", usage: null }));
+  const outcome = await checker.check(images, items, undefined, places, closeUps).catch((): SketchCheckOutcome => ({ ok: false, failure: "PROVIDER_ERROR", usage: null }));
   if (!outcome.ok) {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
     return fail(outcome.failure === "PROVIDER_BUSY" ? "AI_BUSY" : outcome.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", CHECK_FAILURES[outcome.failure]);
