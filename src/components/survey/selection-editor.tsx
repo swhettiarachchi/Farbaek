@@ -232,6 +232,9 @@ export function SelectionEditor(props: {
     const key = `lot:${lot.id}`;
     const readOnly = props.readOnly || Boolean(doc.layers.BOUNDARY?.locked);
     const set = (field: "label" | "sup" | "note", value: string) => update((d) => void (d.lots.find((l) => l.id === lot.id)![field] = value), `lot-${field}:${lot.id}`);
+    // Its reservation strips' worked-out corners (1', 2', stage 336) are its corners too, by those names.
+    const stripCorners = new Set((doc.strips ?? []).filter((s) => s.lot === lot.id).flatMap((s) => s.corners));
+    const lotPoints = stripCorners.size > 0 ? [...points, ...withConstructed(points, doc).filter((p) => stripCorners.has(p.id))] : points;
     return (
       <div className="mt-4 grid gap-3">
         {unchecked(key, readOnly)}
@@ -253,11 +256,11 @@ export function SelectionEditor(props: {
         <Corners
           key={lot.points.join()}
           label="Corners, in order"
-          hint="Surveyed point numbers. The area, the legs and the checks are worked out again from their coordinates."
-          initial={numbersOf(lot.points, points)}
+          hint={stripCorners.size > 0 ? "Surveyed point numbers, and a strip's corners by their names. The area, the legs and the checks are worked out again from their coordinates." : "Surveyed point numbers. The area, the legs and the checks are worked out again from their coordinates."}
+          initial={numbersOf(lot.points, points, doc)}
           readOnly={readOnly}
           onApply={(text) => {
-            const r = pointsFromNumbers(text, points, lot.points);
+            const r = pointsFromNumbers(text, lotPoints, lot.points);
             if ("problem" in r) return setProblem(r.problem);
             if (r.ids.length < 3) return setProblem("A lot needs at least three corners.");
             // Words beside a side the lot no longer has would lose their place: said, so they're moved or removed on purpose.
@@ -281,12 +284,12 @@ export function SelectionEditor(props: {
           key={`arcs:${lot.points.join()}:${JSON.stringify(lot.arcs ?? [])}`}
           label="Curves"
           hint="Each curve's first point, the points on it and its last, as surveyed; a slash between curves (4 5 6 / 9 10 11). The area is taken inside each curve. Empty for straight sides."
-          initial={(lot.arcs ?? []).map((a) => numbersOf(runIds(lot.points, a), points)).join(" / ")}
+          initial={(lot.arcs ?? []).map((a) => numbersOf(runIds(lot.points, a), points, doc)).join(" / ")}
           readOnly={readOnly}
           onApply={(text) => {
             const runs: { from: number; to: number }[] = [];
             for (const part of text.split("/").map((s) => s.trim()).filter(Boolean)) {
-              const r = pointsFromNumbers(part, points, lot.points);
+              const r = pointsFromNumbers(part, lotPoints, lot.points);
               if ("problem" in r) return setProblem(r.problem);
               const run = runOf(lot.points, r.ids);
               if (!run) return setProblem(`${part}: a curve's points are three or more of the lot's corners in a row, in order.`);
@@ -308,6 +311,13 @@ export function SelectionEditor(props: {
             // Everything that pointed at it goes with it: its adjoining lands' words, its extract, and where its labels were moved to.
             d.lots = d.lots.filter((l) => l.id !== lot.id);
             d.adjoining = d.adjoining.filter((a) => a.lot !== lot.id);
+            // Its reservation strips and their worked-out corners go with it.
+            if ((d.strips ?? []).some((s) => s.lot === lot.id)) {
+              d.strips = d.strips!.filter((s) => s.lot !== lot.id);
+              d.constructed = (d.constructed ?? []).filter((c) => !stripCorners.has(c.id));
+              if (d.strips.length === 0) delete d.strips;
+              if (d.constructed.length === 0) delete d.constructed;
+            }
             if (d.sheet.extractOf === lot.id) d.sheet.extractOf = "";
             delete d.labelOffsets[`lot:${lot.id}`];
             delete d.labelOffsets[`lot-extent:${lot.id}`];

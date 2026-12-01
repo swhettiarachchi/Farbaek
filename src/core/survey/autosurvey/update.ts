@@ -153,7 +153,7 @@ export function updateForNewPoints(doc: SurveyDocument, before: readonly SurveyP
 
   // What the sketch draws, with the new points: only what that changes.
   if (next.sketch) {
-    const r = redrawFromCorrection(next, interpretDocument(next, before), interpretDocument(next, after));
+    const r = redrawFromCorrection(next, interpretDocument(next, before), interpretDocument(next, after), after);
     // The sketch's clitches with the new points (stage 333): a clear one drawn as sketched, waiting for the surveyor.
     const c = withSketchClitches(r.document, after);
     next = c.document;

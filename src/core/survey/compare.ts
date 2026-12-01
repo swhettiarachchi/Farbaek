@@ -108,9 +108,10 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   const out: Change[] = [];
   const add = (area: ChangeArea, text: string) => out.push({ area, text });
   const numbers = new Map(points.map((p) => [p.id, p.pointId]));
-  // A constructed square corner (ADR 0270) reads as the word the editor and the sketch reader write for it.
-  const corners = new Set([...(before.constructed ?? []), ...(after.constructed ?? [])].map((c) => c.id));
-  const ring = (ids: readonly string[]) => ids.map((id) => numbers.get(id) ?? (corners.has(id) ? "corner" : "?")).join(" ");
+  // A constructed square corner (ADR 0270) reads as the word the editor and the sketch reader write for it; a point worked out by hand
+  // or a strip's corner (1') by its name.
+  const madeNames = new Map([...(before.constructed ?? []), ...(after.constructed ?? [])].map((c) => [c.id, c.kind === "square" ? "corner" : c.name]));
+  const ring = (ids: readonly string[]) => ids.map((id) => numbers.get(id) ?? madeNames.get(id) ?? "?").join(" ");
 
   // Lots, roads and adjoining lands are matched by id, then by name: a redraft that renumbers ids still reads as the same lot.
   const lotTitle = (l: SurveyDocument["lots"][number]) => lotName(l) || "without a label";
@@ -222,7 +223,7 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   // Clitches (stage 332, ADR 0335): each one by name, since each says whose a boundary is; a change of owner apart from a change of look.
   const clitchesOf = (d: SurveyDocument) => new Map((d.clitches ?? []).map((c) => [c.id, c]));
   const [clBefore, clAfter] = [clitchesOf(before), clitchesOf(after)];
-  const named = (c: Clitch) => clitchName(c, (id) => numbers.get(id) ?? (corners.has(id) ? "corner" : undefined)).replace(/^(Half|Full) on/, (_, k: string) => `${k.toLowerCase()} clitch on`);
+  const named = (c: Clitch) => clitchName(c, (id) => numbers.get(id) ?? madeNames.get(id)).replace(/^(Half|Full) on/, (_, k: string) => `${k.toLowerCase()} clitch on`);
   const owner = (c: Clitch) => (onWell(c) ? `well|${c.point}` : `${c.from}|${c.to}|${c.kind}|${c.kind === "half" ? c.side : ""}`);
   const look = (c: Clitch) => JSON.stringify([onWell(c) ? c.bearing : c.at, c.mirror ?? false, c.size ?? 1]);
   for (const [id, c] of clAfter) if (!clBefore.has(id)) add("Lines and outlines", `A ${named(c)} was added.`);

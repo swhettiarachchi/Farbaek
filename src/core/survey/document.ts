@@ -472,17 +472,18 @@ export function usedPointIds(doc: SurveyDocument): Set<string> {
     const c = made.get(id);
     return c ? recipeInputs(c) : [id];
   });
-  // A lot's corner at a reservation strip's edge (stage 336) counts as the surveyed points it's worked out from, as a line's does.
-  const lotCorners = doc.lots.flatMap((l) => l.points).flatMap((id) => {
+  // A lot's corner at a reservation strip's edge (stage 336) counts as the surveyed points it's worked out from, as a line's does, and so
+  // does a label for adjoining land beside that side.
+  const lotCorners = [...doc.lots.flatMap((l) => l.points), ...doc.adjoining.flatMap((a) => [a.from, a.to])].flatMap((id) => {
     const c = made.get(id);
     return c ? recipeInputs(c) : [id];
   });
-  return new Set([...lotCorners, ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...doc.adjoining.flatMap((a) => [a.from, a.to]), ...lines, ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to])]);
+  return new Set([...lotCorners, ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...lines, ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to])]);
 }
 
 /** Every point the drawing draws, constructed corners too, but not the points a corner is only squared to: for its extent. */
 export function drawnPointIds(doc: SurveyDocument): Set<string> {
-  return new Set([...doc.lots.flatMap((l) => l.points), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...doc.adjoining.flatMap((a) => [a.from, a.to]), ...doc.features.flatMap((f) => f.points), ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...(doc.clitches ?? []).flatMap(clitchPoints)]);
+  return new Set([...doc.lots.flatMap((l) => l.points), ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...doc.adjoining.flatMap((a) => [a.from, a.to]), ...doc.features.flatMap((f) => f.points), ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...(doc.clitches ?? []).flatMap(clitchPoints)]);
 }
 
 /** The surveyed points a clitch stands on: its line's two, or its well's. */

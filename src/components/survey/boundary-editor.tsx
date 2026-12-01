@@ -7,7 +7,9 @@ import { FEATURE_LAYERS, legIndex, lotName, pruneProvenance, type Adjoining, typ
 import { suggestFeatures } from "@/core/survey/fieldToFinish";
 import { GRAMMAR } from "@/core/survey/grammar";
 import { roadWidthText, arpClassic, hectares } from "@/core/survey/formats";
+import { withConstructed } from "@/core/survey/construct";
 import { computeLots } from "@/core/survey/lots";
+import { withoutOrphanStrips } from "@/core/survey/strips";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { roadWidth } from "@/core/survey/roads";
 import { fmt, toArp } from "@/core/survey/units";
@@ -94,7 +96,10 @@ export function LotsEditor({
   const router = useRouter();
   const ro = Boolean(readOnly);
   const byNumber = useMemo(() => new Map(points.map((p) => [p.pointId, p])), [points]);
-  const byId = useMemo(() => new Map(points.map((p) => [p.id, p])), [points]);
+  // A lot may run to a reservation strip's worked-out corners (1', 2', stage 336): they are named, read and measured with the rest.
+  const all = useMemo(() => withConstructed(points, document), [points, document]);
+  const lotNumber = useMemo(() => new Map([...all.filter((p) => !points.includes(p)).map((p) => [p.pointId, p] as const), ...points.map((p) => [p.pointId, p] as const)]), [all, points]);
+  const byId = useMemo(() => new Map(all.map((p) => [p.id, p])), [all]);
   const numbers = (ids: string[]) => ids.map((id) => byId.get(id)?.pointId ?? "?").join(" ");
 
   const [lots, setLots] = useState<LotRow[]>(document.lots.map((l) => ({ id: l.id, label: l.label, sup: l.sup, note: l.note, order: numbers(l.points) })));
@@ -110,7 +115,7 @@ export function LotsEditor({
   const reviewed = (k: string) => setProvenance((p) => (p[k] ? { ...p, [k]: { ...p[k]!, reviewed: true } } : p));
   const unknownAll: string[] = [];
   const lotDocs: Lot[] = lots.map((l) => {
-    const r = readOrder(l.order, byNumber);
+    const r = readOrder(l.order, lotNumber);
     unknownAll.push(...r.unknown);
     // Its curves (ADR 0276) kept, carried to its corners as they now stand; any whose points are no longer corners in a row drop.
     const was = document.lots.find((x) => x.id === l.id);
@@ -123,10 +128,11 @@ export function LotsEditor({
     unknownAll.push(...a.unknown, ...b.unknown);
     return { id: r.id, name: r.name.trim(), edgeA: a.ids, edgeB: b.ids, width: r.width, start: r.start.trim(), end: r.end.trim() };
   });
-  const plan = computeLots(points, lotDocs);
+  const plan = computeLots(all, lotDocs);
   const total = plan.outlineAreaM2 ?? (plan.sumAreaM2 > 0 ? plan.sumAreaM2 : null);
   // Marks for removed lots, roads, labels and lines go with them, so nothing is left waiting to be checked that isn't there.
-  const next: SurveyDocument = pruneProvenance({ ...document, lots: lotDocs, roads: roadDocs, adjoining, features, provenance });
+  // A removed lot's reservation strips go with it (stage 336).
+  const next: SurveyDocument = withoutOrphanStrips(pruneProvenance({ ...document, lots: lotDocs, roads: roadDocs, adjoining, features, provenance }));
   const shortRoads = roadDocs.filter((r) => r.edgeA.length < 2).map((r) => r.name || "A road without a name");
   const changed = JSON.stringify([next.lots, next.roads, next.adjoining, next.features, next.provenance]) !== JSON.stringify([document.lots, document.roads, document.adjoining, document.features, document.provenance]);
 

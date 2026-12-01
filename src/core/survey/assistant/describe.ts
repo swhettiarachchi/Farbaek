@@ -6,6 +6,7 @@
  */
 import { lotName, type LayerId, type Lot, type SurveyDocument } from "../document";
 import { arpClassic, dotDate, hectares } from "../formats";
+import { withConstructed } from "../construct";
 import { computeLots } from "../lots";
 import { toArp } from "../units";
 import type { SurveyPoint } from "../parcel";
@@ -92,7 +93,7 @@ export interface Described {
  * or its legs cross (computeLots, the same checks as the Check step). Never repaired, only reported.
  */
 export function lotFacts(candidate: Lot, ctx: { doc: SurveyDocument; points: readonly SurveyPoint[] }): { areaM2: number | null; overlaps: string[]; crossing: boolean } {
-  const plan = computeLots(ctx.points, [...ctx.doc.lots.filter((l) => l.id !== candidate.id), candidate]);
+  const plan = computeLots(withConstructed(ctx.points, ctx.doc), [...ctx.doc.lots.filter((l) => l.id !== candidate.id), candidate]);
   const last = plan.lots.length - 1;
   const mine = plan.lots[last]!;
   const crossing = Boolean(mine.parcel && mine.parcel.crossings.length > 0);

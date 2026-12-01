@@ -9,6 +9,7 @@ import type { HabitStyle } from "./sketchintel/classify";
 import { accountFinding } from "./sketchintel/account";
 import { fitArc } from "./arcs";
 import { sketchCheckFindings } from "./sketchintel/verify";
+import { neighbourFindings } from "./sketchintel/neighbours";
 import { cornerFits, neighbours } from "./construct";
 import { clitchFindings } from "./clitch-checks";
 import { stripFindings } from "./strips";
@@ -593,6 +594,8 @@ export function checkSurvey(input: QcInput): Finding[] {
   out.push(...sketchQuestionFindings(interpretDocument(doc, points), doc));
   // An independent check of the plan against the sketch (ADR 0271): its doubts and the lines it found missing, from the plan as it is now.
   out.push(...sketchCheckFindings(doc, points));
+  // Neighbours' lines the sketch draws that the plan leaves off, as a plan shows only the boundary (stage 336, ADR 0339): said.
+  out.push(...neighbourFindings(doc, points));
   // Farbaek's own audit of the lots it drew (stage 313, ADR 0317): a lot the evidence says can't be right is a must-fix.
   out.push(...auditFindings(doc, points));
   // Everything read on the sketch, accounted for (stage 315, ADR 0319): what each reading became, and what nothing used, named.

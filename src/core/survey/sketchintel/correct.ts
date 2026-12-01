@@ -93,7 +93,7 @@ const keyOf = (doc: SurveyDocument, id: string): string | null =>
  * corrected reading's proposals that `before` didn't make are applied as a fresh read's are. What `before` proposed too is never put back:
  * an item the surveyor took off stays off. A sketch lot taken off is replaced by the corrected one even beside a lot drawn by hand.
  */
-export function redrawFromCorrection(doc: SurveyDocument, before: SketchInterpretation | null, after: SketchInterpretation | null): Redrawn {
+export function redrawFromCorrection(doc: SurveyDocument, before: SketchInterpretation | null, after: SketchInterpretation | null, points?: readonly SurveyPoint[]): Redrawn {
   const now = new Set((after?.proposals ?? []).map(sketchItemId));
   const gone = (before?.proposals ?? []).map(sketchItemId).filter((id) => !now.has(id));
   // Lines and symbols an earlier version of the reader drew that the sketch as read now doesn't draw at all (three partial outlines inside a
@@ -120,6 +120,7 @@ export function redrawFromCorrection(doc: SurveyDocument, before: SketchInterpre
   if (!after) return { document: next, removed, added: [], kept };
   const made = new Set((before?.proposals ?? []).map(sketchItemId));
   const fresh = { ...after, proposals: after.proposals.filter((p) => !made.has(sketchItemId(p))) };
-  const applied = applySketch(next, fresh, { lotReplaces: removed.some((k) => k.startsWith("lot:")) });
+  // Where the land is comes from the whole reading and the project's points, not only what is redrawn (neighbours' lines, stage 336).
+  const applied = applySketch(next, fresh, { lotReplaces: removed.some((k) => k.startsWith("lot:")), context: after, ...(points ? { points } : {}) });
   return { document: applied.document, removed, added: applied.added.map((a) => a.key), kept };
 }

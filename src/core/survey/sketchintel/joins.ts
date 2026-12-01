@@ -24,7 +24,7 @@ export function withJoin(doc: SurveyDocument, points: readonly SurveyPoint[], pa
   const made = offered.pairs.map((p) => ({ file: offered.file, from: p.from, to: p.to, by, at: at.toISOString() }));
   const joined: SurveyDocument = { ...doc, sketch: { ...sketch, joins: [...(sketch.joins ?? []), ...made] }, kept: doc.kept.filter((k) => k !== key) };
   const after = interpretDocument(joined, points);
-  return { ...redrawFromCorrection(joined, before, after), outline: offered.outline };
+  return { ...redrawFromCorrection(joined, before, after, points), outline: offered.outline };
 }
 
 /** The plan with a join taken off, and what it drew redrawn: the surveyor's press. Null when there's no such join. */
@@ -35,5 +35,5 @@ export function withoutJoin(doc: SurveyDocument, points: readonly SurveyPoint[],
   const joins = sketch.joins.filter((j) => !(j.from === from && j.to === to));
   const apart: SurveyDocument = { ...doc, sketch: { ...sketch, joins } };
   const after = interpretDocument(apart, points);
-  return redrawFromCorrection(apart, before, after);
+  return redrawFromCorrection(apart, before, after, points);
 }

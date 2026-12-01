@@ -37,11 +37,15 @@ On his print, the double lines beside the road are the strips ("Res. for Drain")
   - each strip is said, as information, with its width and source and that its corners are worked out;
   - one that can't be drawn stops export and approval;
   - a strip added, taken out or widened is said in the comparison of versions.
-- **Neighbours' details left off,** when a sketch is applied to the plan, in everything it adds:
-  - a line carried on past one of our lots' corners stops at the corner;
-  - a line that starts at our corner (two shots of one post count) and runs away outside every lot, never along a lot's side, is a neighbour's wall continuing our boundary, and isn't drawn; the plan says so.
+- **Neighbours' details left off,** when a sketch is applied to the plan, in everything it adds, by one rule (`sketchintel/neighbours.ts`):
+  - a line that starts at our corner (two shots of one post count) and runs away outside every lot, never along a lot's side, is a neighbour's wall continuing our boundary, and isn't drawn;
+  - a line along our boundary that carries on past one of our corners stops there: only its part beyond the corner is left off;
+  - a stretch out and back in the middle of a line along ours is kept, and so is a line that never touches our corner, such as the road's far side.
 
-  Lines elsewhere outside the lots stay, such as the road's far side, whose strip is drawn. Nothing the surveyor confirmed or drew is touched.
+  Our land is found from the project's points, every lot's corners with a strip's worked-out ones, whether the lot came from this read or was drawn before (a correction redraws only part of a read).
+  - What was left off is kept with the reading (`sketch.neighbours`: point numbers and words) and said on the plan as information, until the surveyor draws it.
+  - An independent check of the sketch never asks for such a line back.
+  - Nothing the surveyor confirmed or drew is touched.
 - **Not automatic:** a strip's width isn't in the field data. Farbaek doesn't add strips by itself, and the far side's strip is drawn as a line drawn double (ADR 0338) at the width the surveyor gives.
 
 ## Consequences
@@ -54,9 +58,25 @@ On his print, the double lines beside the road are the strips ("Res. for Drain")
 - **The first real job's reads draw exactly as before:** the same lots, lines and houses.
 - **The synthetic sketch's two neighbours' walls** (labelled so in its fixture) are no longer drawn.
 
+## After review
+
+A fresh review of the stage found 16 faults, all fixed:
+
+- **The editor dropped a strip's worked-out corners on its next edit** (`refreshCorners` counted only lines). It now keeps a corner a lot, a strip or a clitch stands on.
+- **The Lots step and a lot's panel** read and measure the strip's corners by their names (1', 2'). A lot removed takes its strips with it.
+- **A label for the land beside a side** follows that side to the strip's edge, and back when the strip is taken off. The approval covers its posts.
+- **The assistant's areas** include the strip. A lot with a strip isn't divided into a block-out plan: that's said.
+- **The neighbour rule** trims instead of deleting a wall that runs along our side, and knows our land on every redraw.
+- **Numbering:** the posts are circled and numbered, never the worked-out corners, on the sheet and in the DXF. The schedule overleaf marks 1' and 2' "worked out" and says from what, and lists the posts.
+- **Names** are made only from what a name may hold (ST.1 gives ST1'; nothing usable gives S1).
+- **The posts' line** isn't drawn twice when a fence or wall is on the posts.
+- **Strips** may run along two opposite sides of a lot, and along two lots' sides that meet at one post.
+- **A strip needs its source:** it's never saved without one, and one without it stops export and approval.
+- **The comparison** names a strip's corners (1' 2' 3 4). The sketch check reads them as the posts the sketch numbers.
+
 ## Verified
 
-- **`sheet/stage336.test.ts`, 7 cases:**
+- **`sheet/stage336.test.ts`, 19 cases** (12 added after the review, one for each fault or group of faults). The first 7:
   - the lot to the strip's edge and its extent;
   - the strip said, the approval covering its posts;
   - the posts' line inside and the words outside;

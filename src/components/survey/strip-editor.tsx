@@ -103,6 +103,7 @@ export function AddStrip(props: { doc: SurveyDocument; points: readonly SurveyPo
 export function StripEditor(props: { id: string; doc: SurveyDocument; points: readonly SurveyPoint[]; update: Update; readOnly: boolean; onRemoved: () => void }) {
   const s = (props.doc.strips ?? []).find((x) => x.id === props.id);
   const [typing, setTyping] = useState<string | null>(null);
+  const [citing, setCiting] = useState<string | null>(null);
   if (!s) return null;
   const num = (id: string) => props.points.find((p) => p.id === id)?.pointId ?? "?";
   const readOnly = props.readOnly || Boolean(props.doc.layers.BOUNDARY?.locked);
@@ -143,7 +144,20 @@ export function StripEditor(props: { id: string; doc: SurveyDocument; points: re
       </label>
       <label className="grid gap-1">
         <span className={LABEL_CLASSES}>Where the width is from</span>
-        <input value={s.source} maxLength={120} disabled={readOnly} onChange={(e) => set((x) => void (x.source = e.target.value), `strip-source:${s.id}`)} className={inputClasses()} />
+        <input
+          value={citing ?? s.source}
+          maxLength={120}
+          disabled={readOnly}
+          onFocus={() => setCiting(s.source)}
+          onBlur={() => setCiting(null)}
+          onChange={(e) => {
+            setCiting(e.target.value);
+            // A strip's width is always from somewhere: an empty source is never saved.
+            if (e.target.value.trim()) set((x) => void (x.source = e.target.value), `strip-source:${s.id}`);
+          }}
+          className={inputClasses()}
+        />
+        {citing !== null && !citing.trim() ? <span className="text-sm text-failed">{`Say where the width is from: the old plan or the deed. The strip keeps "${s.source}" until then.`}</span> : null}
       </label>
       <button
         type="button"

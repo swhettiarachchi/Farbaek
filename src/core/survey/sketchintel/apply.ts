@@ -4,9 +4,11 @@
  * anything else the AI filled. Nothing already on the plan is replaced: a line the plan already draws through the same points isn't
  * added again, and the sketch's lot is added only to a plan without lots. Positions all come from the survey's points.
  */
-import { insertCorner } from "../construct";
+import { insertCorner, withConstructed } from "../construct";
 import { pruneConstructed, type SurveyDocument } from "../document";
+import type { SurveyPoint } from "../parcel";
 import type { Proposal, SketchInterpretation } from "./interpret";
+import { landRings, neighbourCut, placeOnLand, type NeighbourLine } from "./neighbours";
 
 /**
  * The id of what a proposal puts on the plan: from what it is (its kind and surveyed points, `itemId`), never from where the reader
@@ -36,8 +38,17 @@ export interface Applied {
 /** The same points in the same order, either way round: how a line already on the plan is recognised. */
 export const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && (a.every((x, i) => x === b[i]) || a.every((x, i) => x === b[b.length - 1 - i]));
 
-/** `lotReplaces`: the sketch's own lot was just taken off by a correction (ADR 0257), so its corrected lot goes on beside any other. */
-export function applySketch(doc: SurveyDocument, interpretation: SketchInterpretation, opts: { lotReplaces?: boolean } = {}): Applied {
+/** How a sketch is put on the plan. */
+export interface ApplyOptions {
+  /** The sketch's own lot was just taken off by a correction (ADR 0257), so its corrected lot goes on beside any other. */
+  lotReplaces?: boolean;
+  /** The project's points, for where our land is when a lot was drawn before this read (neighbours' lines, stage 336). */
+  points?: readonly SurveyPoint[];
+  /** The whole reading when only part of it is applied (a correction redraws only what changed): where its lots' corners are. */
+  context?: SketchInterpretation | null;
+}
+
+export function applySketch(doc: SurveyDocument, interpretation: SketchInterpretation, opts: ApplyOptions = {}): Applied {
   const next: SurveyDocument = structuredClone(doc);
   const added: Applied["added"] = [];
   const skipped: string[] = [];
@@ -138,79 +149,77 @@ export function applySketch(doc: SurveyDocument, interpretation: SketchInterpret
     if (used && !kept) next.constructed = [...(next.constructed ?? []), { id: c.id, kind: c.kind, from: c.from, to: c.to, ref: c.ref }];
   }
   // Neighbours' details aren't drawn (the surveyor's answer, 2026-12-01, stage 336): only the boundary between our land and theirs.
-  withoutNeighbours(next, interpretation, added, skipped);
+  withoutNeighbours(next, interpretation, added, skipped, opts);
   return { document: pruneConstructed(next), added, skipped };
 }
 
-/** How near a lot's corner a line's end must be to be at it, metres: two shots of one post count as the corner. */
-export const AT_CORNER_M = 0.5;
-
 /**
- * Leaves the neighbours' details off what this read added (stage 336, ADR 0339), as a practising surveyor's answer says: "we only need to
- * indicate the boundary line separating our land from the neighbouring properties".
- * - A line carried on past one of our lots' corners stops at the corner: the stub beyond is a neighbour's wall or fence.
- * - A line that starts at our corner and runs away outside every lot, not along a lot's side, is a neighbour's wall continuing our
- *   boundary: it isn't added.
- * Lines elsewhere outside the lots stay, such as the far side of a road, whose reservation strips are drawn. Only what this read added
- * is touched: anything the surveyor confirmed or drew is theirs.
+ * Leaves the neighbours' details off what this read added (stage 336, ADR 0339), by the one rule in neighbours.ts: a neighbour's line
+ * from one of our lots' corners isn't added, and a line along our boundary that carries on past a corner of ours stops there. Lines
+ * elsewhere outside the lots stay, such as the far side of a road. Only what this read added is touched: anything the surveyor confirmed
+ * or drew is theirs. What was left off is kept with the reading, by point numbers, so the plan says so and the independent check doesn't
+ * ask for it back.
  */
-function withoutNeighbours(next: SurveyDocument, interpretation: SketchInterpretation, added: Applied["added"], skipped: string[]): void {
-  const at = new Map<string, { e: number; n: number }>();
-  for (const p of interpretation.proposals) {
-    const pts = p.kind === "lot" ? [...p.corners, ...p.onSides] : p.kind === "line" || p.kind === "building" ? p.points : p.kind === "road" ? [...p.edgeA, ...p.edgeB] : [p.point];
-    for (const q of pts) at.set(q.id, q);
+function withoutNeighbours(next: SurveyDocument, interpretation: SketchInterpretation, added: Applied["added"], skipped: string[], opts: ApplyOptions): void {
+  // Every point's coordinates: the project's points when given, else (and also) those the readings name.
+  const known = new Map<string, SurveyPoint>((opts.points ?? []).map((p) => [p.id, p]));
+  for (const prop of [...interpretation.proposals, ...(opts.context?.proposals ?? [])]) {
+    const pts = prop.kind === "lot" ? [...prop.corners, ...prop.onSides] : prop.kind === "line" || prop.kind === "building" ? prop.points : prop.kind === "road" ? [...prop.edgeA, ...prop.edgeB] : [prop.point];
+    for (const q of pts) if (!known.has(q.id)) known.set(q.id, q);
   }
-  const rings = next.lots.map((l) => l.points.map((id) => at.get(id))).filter((r): r is { e: number; n: number }[] => r.length >= 3 && r.every(Boolean));
+  const rings = landRings(next, [...known.values()]);
   if (rings.length === 0) return;
-  const corners = rings.flat();
-  const dist = (x: { e: number; n: number }, y: { e: number; n: number }) => Math.hypot(y.e - x.e, y.n - x.n);
-  const atCorner = (q: { e: number; n: number }) => corners.some((c) => dist(c, q) <= AT_CORNER_M);
-  const inside = (q: { e: number; n: number }) =>
-    rings.some((r) => {
-      let hit = false;
-      for (let i = 0, j = r.length - 1; i < r.length; j = i++) if (r[i]!.n > q.n !== r[j]!.n > q.n && q.e < ((r[j]!.e - r[i]!.e) * (q.n - r[i]!.n)) / (r[j]!.n - r[i]!.n) + r[i]!.e) hit = !hit;
-      return hit;
-    });
-  // Within a wall's thickness of a lot's side, between its corners: on our boundary.
-  const onSide = (q: { e: number; n: number }) =>
-    rings.some((r) =>
-      r.some((u, i) => {
-        const v = r[(i + 1) % r.length]!;
-        const len = dist(u, v);
-        if (len < 0.01) return false;
-        const t = ((q.e - u.e) * (v.e - u.e) + (q.n - u.n) * (v.n - u.n)) / (len * len);
-        return t >= -0.01 && t <= 1.01 && Math.abs((v.e - u.e) * (q.n - u.n) - (v.n - u.n) * (q.e - u.e)) / len <= 0.25;
-      }),
-    );
+  const at = new Map(withConstructed([...known.values()], next).map((p) => [p.id, p]));
   const fresh = new Set(added.filter((x) => x.key.startsWith("feature:")).map((x) => x.key.slice("feature:".length)));
   const gone = new Set<string>();
+  const left: NeighbourLine[] = [];
+  let trimmed = 0;
   for (const f of next.features) {
     if (!fresh.has(f.id) || f.closed) continue;
-    const pts = f.points.map((id) => at.get(id)).filter((q): q is { e: number; n: number } => Boolean(q));
-    if (pts.length !== f.points.length || pts.length < 2) continue;
-    const ends = [pts[0]!, pts.at(-1)!];
-    // A neighbour's wall continuing our boundary: from our corner, every other point outside the lots and off their sides.
-    const fromCorner = ends.some(atCorner);
-    const away = pts.filter((q) => !atCorner(q));
-    if (fromCorner && away.length > 0 && away.every((q) => !inside(q) && !onSide(q))) {
+    const pts = f.points.map((id) => at.get(id));
+    if (pts.length < 2 || !pts.every((q): q is SurveyPoint => Boolean(q))) continue;
+    const cut = neighbourCut(pts, rings);
+    const label = f.code.trim().slice(0, 40);
+    if (cut?.drop) {
       gone.add(f.id);
+      left.push({ points: pts.map((q) => q.pointId).slice(0, 60), label });
       continue;
+    }
+    // A line with curves keeps its points as read: its curves are counted by them.
+    if (cut && !f.arcs?.length) {
+      const [a, b] = cut.keep;
+      if (a > 0) left.push({ points: pts.slice(0, a + 1).map((q) => q.pointId), label });
+      if (b < pts.length - 1) left.push({ points: pts.slice(b).map((q) => q.pointId), label });
+      f.points = f.points.slice(a, b + 1);
+      trimmed++;
     }
     // A stub carried on past our corner stops there.
     if (f.runsOn) {
-      const start = (f.runsOn === "start" || f.runsOn === "both") && !atCorner(ends[0]!);
-      const end = (f.runsOn === "end" || f.runsOn === "both") && !atCorner(ends[1]!);
+      const ends = [at.get(f.points[0]!)!, at.get(f.points.at(-1)!)!];
+      const start = (f.runsOn === "start" || f.runsOn === "both") && placeOnLand(ends[0]!, rings) !== "corner";
+      const end = (f.runsOn === "end" || f.runsOn === "both") && placeOnLand(ends[1]!, rings) !== "corner";
       const runsOn = start && end ? "both" : start ? "start" : end ? "end" : null;
       if (runsOn) f.runsOn = runsOn;
       else delete f.runsOn;
     }
   }
-  if (gone.size === 0) return;
-  next.features = next.features.filter((f) => !gone.has(f.id));
-  for (const id of gone) delete next.provenance[`feature:${id}`];
-  for (let i = added.length - 1; i >= 0; i--) if (gone.has(added[i]!.key.slice("feature:".length)) && added[i]!.key.startsWith("feature:")) added.splice(i, 1);
-  skipped.push(gone.size === 1 ? "A neighbour's line carrying on from a corner of the land wasn't drawn: only the boundary is." : `${gone.size} neighbours' lines carrying on from corners of the land weren't drawn: only the boundary is.`);
+  if (gone.size > 0) {
+    next.features = next.features.filter((f) => !gone.has(f.id));
+    for (const id of gone) delete next.provenance[`feature:${id}`];
+    for (let i = added.length - 1; i >= 0; i--) if (added[i]!.key.startsWith("feature:") && gone.has(added[i]!.key.slice("feature:".length))) added.splice(i, 1);
+    skipped.push(gone.size === 1 ? "A neighbour's line carrying on from a corner of the land wasn't drawn: only the boundary is." : `${gone.size} neighbours' lines carrying on from corners of the land weren't drawn: only the boundary is.`);
+  }
+  if (trimmed > 0) skipped.push(trimmed === 1 ? "A line along the boundary stops at the land's corner: its neighbour's part beyond wasn't drawn." : `${trimmed} lines along the boundary stop at the land's corners: their neighbours' parts beyond weren't drawn.`);
+  if (left.length > 0 && next.sketch) {
+    const was = next.sketch.neighbours ?? [];
+    const key = (l: NeighbourLine) => `${l.points.join(" ")}|${l.label}`;
+    const have = new Set(was.map(key));
+    next.sketch = { ...next.sketch, neighbours: [...was, ...left.filter((l) => !have.has(key(l)))].slice(0, NEIGHBOURS_KEPT) };
+  }
 }
+
+/** The most neighbours' lines a reading keeps as left off. */
+export const NEIGHBOURS_KEPT = 30;
 
 /**
  * The plan without what an earlier sketch read drew that nobody has confirmed or changed since (stage 256): what a new read replaces.

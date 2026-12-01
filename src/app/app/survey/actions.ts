@@ -1023,7 +1023,7 @@ export async function correctSketchNumberAction(input: z.input<typeof correction
   const before = interpretDocument(doc, data.points);
   const corrected: SurveyDocument = { ...doc, sketch: { ...sketch, corrections } };
   const after = interpretDocument(corrected, data.points);
-  const redrawn = redrawFromCorrection(corrected, before, after);
+  const redrawn = redrawFromCorrection(corrected, before, after, data.points);
   // The sketch's clitches read again with the corrected number (stage 333): a clear one drawn as sketched, waiting for the surveyor.
   const next = tidy(pruneProvenance(withSketchClitches(redrawn.document, data.points).document), data);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };

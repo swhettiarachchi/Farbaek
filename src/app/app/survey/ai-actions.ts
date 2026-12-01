@@ -294,7 +294,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     const base: SurveyDocument = auto.document;
     const interpretation = interpretDocument(base, points);
     if (!interpretation) return withSketchSurveyDate(base);
-    const sketched = applySketch(base, interpretation);
+    const sketched = applySketch(base, interpretation, { points });
     // The clitches the sketch draws plainly, drawn as it draws them, each waiting for the surveyor (stage 333): the rest are asked.
     const withClitches = withSketchClitches(sketched.document, points);
     const applied = { ...sketched, document: withClitches.document };

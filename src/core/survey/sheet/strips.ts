@@ -4,6 +4,7 @@
  * practising surveyor's plans; and the strip's words ("Res. for Drain") just outside its outer edge, along it. The PDF draws the same.
  */
 import type { SurveyPoint } from "../parcel";
+import { postsCovered } from "../strips";
 import { atPage, besideSegment, placeText, visible, type DrawCtx } from "./draw";
 
 export function drawStrips(ctx: DrawCtx): void {
@@ -14,8 +15,11 @@ export function drawStrips(ctx: DrawCtx): void {
     if (!a || !b || !oa || !ob) continue;
     const entity = `strip:${s.id}`;
     const [pa, pb] = [atPage(ctx, a), atPage(ctx, b)];
-    ctx.out.push({ kind: "path", points: [pa, pb], closed: false, width: ctx.lines.feature, color: "ink", layer: "BOUNDARY", entity });
-    ctx.placer.segment(pa, pb);
+    // A fence or wall on the posts is that line already: never drawn twice.
+    if (!postsCovered(ctx.doc, s, (layer) => visible(ctx.doc, layer))) {
+      ctx.out.push({ kind: "path", points: [pa, pb], closed: false, width: ctx.lines.feature, color: "ink", layer: "BOUNDARY", entity });
+      ctx.placer.segment(pa, pb);
+    }
     const words = s.label.trim();
     if (!words) continue;
     // Outside the outer edge: away from the posts' line, across the strip.

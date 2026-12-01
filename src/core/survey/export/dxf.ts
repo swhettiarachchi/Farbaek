@@ -21,7 +21,8 @@ import { legIndex, type LayerId, type SurveyDocument } from "../document";
 import type { PlanLots } from "../lots";
 import type { SurveyPoint } from "../parcel";
 import { roadCentreline } from "../roads";
-import { RUN_ON_MM, SYMBOL_R_MM, continuedAt, doubleLine, cornerCode, dotAlone, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
+import { postsCovered } from "../strips";
+import { RUN_ON_MM, SYMBOL_R_MM, continuedAt, doubleLine, cornerCode, dotAlone, lotOutlines, pointsOnLines, sketchGroundWay, stripPosts } from "../sheet/draw";
 import { sketchNumbers } from "../sketchintel/number-sides";
 import { TOUCH_TOLERANCE_M } from "../geometry";
 import { clearOfLines, landAt } from "../sheet/number-place";
@@ -218,6 +219,7 @@ export function writeDxf(input: DxfInput): string {
   // Every lot's boundary, its corners (once each), leg labels and its label with the raised part as its own text.
   const cornerSeen = new Set<string>();
   const legSeen = new Set<string>();
+  const post = stripPosts(doc);
   for (const r of input.lots.lots) {
     const parcel = r.parcel;
     if (!parcel || parcel.vertices.length < 2) continue;
@@ -225,8 +227,10 @@ export function writeDxf(input: DxfInput): string {
     const closed = parcel.vertices.length >= 3;
     polyline("BOUNDARY", parcel.vertices, closed, closed ? ringBulges(parcel.vertices, parcel.curves) : []);
     if (parcel.curves.length > 0) all.push(...densifyRing(parcel.vertices, parcel.curves, 0.05));
-    for (const p of parcel.vertices) {
-      if (cornerSeen.has(p.id)) continue;
+    // A reservation strip's corner (stage 336) has no number or mark of its own: its post is the point written there.
+    for (const p0 of parcel.vertices) {
+      const p = post.has(p0.id) ? byId.get(post.get(p0.id)!) : p0;
+      if (!p || cornerSeen.has(p.id)) continue;
       cornerSeen.add(p.id);
       entities.push((w) => {
         w.pair(0, "POINT");
@@ -352,7 +356,8 @@ export function writeDxf(input: DxfInput): string {
   for (const st of doc.strips ?? []) {
     const [a, b, oa, ob] = [byId.get(st.from), byId.get(st.to), byId.get(st.corners[0]), byId.get(st.corners[1])];
     if (!a || !b || !oa || !ob) continue;
-    polyline("BOUNDARY", [a, b], false);
+    // A fence or wall on the posts is that line already: never drawn twice.
+    if (!postsCovered(doc, st)) polyline("BOUNDARY", [a, b], false);
     if (!st.label.trim()) continue;
     const [mi, mo] = [{ e: (a.e + b.e) / 2, n: (a.n + b.n) / 2 }, { e: (oa.e + ob.e) / 2, n: (oa.n + ob.n) / 2 }];
     const [dx, dy] = [mo.e - mi.e, mo.n - mi.n];

@@ -286,7 +286,7 @@ export function cornerBetween(plan: CornerPlan, surveyed: readonly SurveyPoint[]
  * the points it's worked out from is worked out again between its new neighbours, or taken out (the line runs straight there) when
  * nothing says which way it's square. Corners no line uses are dropped. Returns what was taken out, by its neighbours' ids.
  */
-export function refreshCorners<T extends CornerPlan & { features: { points: string[]; closed: boolean }[] }>(plan: T, surveyed: readonly SurveyPoint[]): { plan: T; removed: [string, string][] } {
+export function refreshCorners<T extends CornerPlan & { features: { points: string[]; closed: boolean }[]; lots?: { points: string[] }[]; strips?: { corners: readonly string[] }[]; clitches?: { from?: string; to?: string; point?: string }[] }>(plan: T, surveyed: readonly SurveyPoint[]): { plan: T; removed: [string, string][] } {
   const made = new Map((plan.constructed ?? []).map((c) => [c.id, c]));
   const next: ConstructedPoint[] = [...made.values()];
   const removed: [string, string][] = [];
@@ -312,7 +312,13 @@ export function refreshCorners<T extends CornerPlan & { features: { points: stri
     }
     return points.length === f.points.length && points.every((p, i) => p === f.points[i]) ? f : { ...f, points };
   });
-  const used = new Set(features.flatMap((f) => f.points));
+  // A lot, a reservation strip or a clitch may stand on a worked-out corner too (stage 336): it is kept while one does.
+  const used = new Set([
+    ...features.flatMap((f) => f.points),
+    ...(plan.lots ?? []).flatMap((l) => l.points),
+    ...(plan.strips ?? []).flatMap((x) => x.corners),
+    ...(plan.clitches ?? []).flatMap((x) => [x.from, x.to, x.point].filter((v): v is string => typeof v === "string")),
+  ]);
   const kept = next.filter((c) => used.has(c.id));
   const { constructed: _, ...rest } = plan;
   void _;

@@ -20,17 +20,30 @@ The practising surveyor answered stage 335's questions about plan 2936. The deci
 - **The comparison of versions:** strips added, taken out or widened.
 - **`sketchintel/apply.ts`:** neighbours' details are left off what a sketch adds. That's a line carried past our corner, and a neighbour's wall continuing our boundary.
 
+## After review
+
+A fresh review found 16 faults; all are fixed (ADR 0339, "After review"):
+
+- the editor kept a strip's corners only until its next edit;
+- the Lots step, a lot's panel, its labels for adjoining land and the assistant didn't know the strip's corners;
+- the neighbour rule deleted a wall along our side, and lost our land on a redraw;
+- the worked-out corners were numbered and the posts weren't;
+- odd post numbers, the posts' line drawn twice, two strips on one lot, and an empty source.
+
+What a sketch leaves off as a neighbour's is now kept with the reading (`sketch.neighbours`) and said on the plan. The independent check never asks for it back.
+
 ## Verified
 
-- `sheet/stage336.test.ts`, 7 cases. `stage262`, `sketchintel` and `evaluate` tests updated to the new rules.
+- `sheet/stage336.test.ts`, 19 cases (12 for the review's faults). `stage262`, `sketchintel` and `evaluate` tests updated to the new rules.
 - **Job 2936, redrawn** with the strip along 1 to 2 at 0.306 m:
   - the lot is 252.93 m², exactly the 10.00 P on his print;
   - the road side reads as two lines, with "Res. for Drain";
-  - the neighbours' lines are gone.
+  - the neighbours' lines are gone, and the wall from 11 to 2 is kept as left off;
+  - after the review: the same lot, the same lines, the posts numbered.
 
   Picture: `reports/Plan 2936 evaluation/strips-336.png` (untracked).
 - **The first job's reads:** identical before and after.
-- **Checks:** survey, server, AI, app survey and design tests pass (1,857). `tsc` and `eslint` are clean.
+- **Checks:** survey, server, AI, app survey and design tests pass (1,853, 3 skipped). `tsc` and `eslint` are clean.
 
 ## Not yet verified
 
