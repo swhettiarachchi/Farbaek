@@ -180,7 +180,7 @@ export async function checkPlanAgainstSketch(
   }
   let check: SketchCheck;
   try {
-    check = sketchCheckSchema.parse(acceptCheck(outcome.output, items, images.map((i) => i.name), outcome.usage.model, input.now, cleanSketchText, hasInvisible, places));
+    check = sketchCheckSchema.parse(acceptCheck(outcome.output, items, images.map((i) => i.name), outcome.usage.model, input.now, cleanSketchText, hasInvisible, places, closeUps));
   } catch {
     // A failure in Farbaek's own checks is never charged.
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });

@@ -39,7 +39,7 @@ const str = { type: "string" } as const;
 const OUTPUT_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["items", "missing", "places"],
+  required: ["items", "missing", "places", "writings"],
   properties: {
     items: {
       type: "array",
@@ -62,6 +62,10 @@ const OUTPUT_SCHEMA = {
     missing: {
       type: "array",
       items: { type: "object", additionalProperties: false, required: ["image", "points", "label"], properties: { image: { type: "integer" }, points: { type: "array", items: str }, label: str } },
+    },
+    writings: {
+      type: "array",
+      items: { type: "object", additionalProperties: false, required: ["closeUp", "written"], properties: { closeUp: str, written: str } },
     },
     places: {
       type: "array",

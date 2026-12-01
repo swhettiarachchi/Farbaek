@@ -115,6 +115,15 @@ export const SketchCheckOutput = z.object({
       }),
     )
     .describe("For every place in the list: what the sketch has there"),
+  writings: z
+    .array(
+      z.object({
+        closeUp: z.string().describe("The close-up of the pair where the writing stands the right way up (C3)"),
+        written: z.string().describe("The writing there, read letter by letter by its strokes, exactly as written (MW, WF), or empty when it can't be read"),
+      }),
+    )
+    .optional()
+    .describe("For each pair of close-ups of writing along a line: the one where the writing stands the right way up, and what it says. Leave a pair out when you can't tell which way up it is"),
 });
 export type SketchCheckAnswer = z.infer<typeof SketchCheckOutput>;
 /** A check's answer as Farbaek takes it: one from before the places (stage 315) has none. */
@@ -125,7 +134,44 @@ export type SketchCheckReply = Omit<SketchCheckAnswer, "places"> & { places?: Sk
  * missing line on a photo that wasn't sent, with fewer than two numbers, or with invisible characters, is dropped. Notes and labels are
  * trimmed and cut to their limits. Nothing else is taken from it.
  */
-export function acceptCheck(answer: SketchCheckReply, items: readonly CheckItem[], files: readonly string[], model: string, at: Date, clean: (s: string, max: number) => string, invisible: (s: string) => boolean, places: readonly { point: string; image: number; x: number; y: number; used?: boolean }[] = []): SketchCheck {
+export function acceptCheck(
+  answer: SketchCheckReply,
+  items: readonly CheckItem[],
+  files: readonly string[],
+  model: string,
+  at: Date,
+  clean: (s: string, max: number) => string,
+  invisible: (s: string) => boolean,
+  places: readonly { point: string; image: number; x: number; y: number; used?: boolean }[] = [],
+  /**
+   * The close-ups as sent, in order (C1 first): writing read the right way up counts only in a strip turned along that item's own line,
+   * and each pair (one writing place) once (stage 349).
+   */
+  closeUps: readonly { key?: string; turned?: string; of?: number; x?: number; y?: number }[] = [],
+): SketchCheck {
+  // Each item's writing places, in the order sent, and what the check read the right way up at each: the first answer for a pair stands.
+  const placesOf = new Map<string, string[]>();
+  for (const c of closeUps) {
+    if (!c.key || !c.turned) continue;
+    const list = placesOf.get(c.key) ?? [];
+    const at = `${c.of}|${c.x}|${c.y}`;
+    if (!list.includes(at)) list.push(at);
+    placesOf.set(c.key, list);
+  }
+  const readAt = new Map<string, string>();
+  for (const w of answer.writings ?? []) {
+    const named = /^C([1-9]\d{0,2})$/.exec(w.closeUp.trim());
+    const strip = named ? closeUps[Number(named[1]) - 1] : undefined;
+    if (!strip?.key || !strip.turned) continue;
+    const slot = `${strip.key}#${strip.of}|${strip.x}|${strip.y}`;
+    const read = invisible(clean(w.written, 120)) ? "" : clean(w.written, 120);
+    // A pair answered two ways (one strip read one way, the other another) says neither (review of stage 349).
+    readAt.set(slot, readAt.has(slot) && readAt.get(slot) !== read ? "" : read);
+  }
+  const uprightsOf = (key: string): string[] | null => {
+    const list = (placesOf.get(key) ?? []).slice(0, 4).map((at) => readAt.get(`${key}#${at}`) ?? "");
+    return list.some(Boolean) ? list : null;
+  };
   const seen = new Set<number>();
   const verdicts: SketchCheck["items"] = [];
   for (const v of answer.items) {
@@ -136,7 +182,8 @@ export function acceptCheck(answer: SketchCheckReply, items: readonly CheckItem[
     const note = v.verdict === "drawn" || invisible(folded) ? "" : folded;
     const written = clean(v.written ?? "", 120);
     const clitches = (v.clitches ?? []).filter((c) => (CHECK_CLITCH_KINDS as readonly string[]).includes(c.kind) && (CHECK_CLITCH_SIDES as readonly string[]).includes(c.side)).slice(0, 6);
-    verdicts.push({ key: it.key, points: it.points, verdict: v.verdict, note, ...(v.written !== undefined && !invisible(written) ? { written } : {}), ...(v.clitches !== undefined ? { clitches } : {}) });
+    const uprights = uprightsOf(it.key);
+    verdicts.push({ key: it.key, points: it.points, verdict: v.verdict, note, ...(v.written !== undefined && !invisible(written) ? { written } : {}), ...(uprights ? { uprights } : {}), ...(v.clitches !== undefined ? { clitches } : {}) });
   }
   const missing: SketchCheck["missing"] = [];
   for (const m of answer.missing) {
@@ -328,6 +375,27 @@ export function sketchInkFindings(doc: SurveyDocument, points: readonly SurveyPo
   return out;
 }
 
+/** The words in a check's reading of the writing along a line: letters, digits and any other script, split at everything else. */
+export function writtenWords(w: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  for (const ch of w.normalize("NFC")) {
+    if ((ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch > "~") cur += ch;
+    else if (cur) {
+      out.push(cur);
+      cur = "";
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** A word as one of the plan's line or outline codes, as the list writes it, or null (review of stage 339: a distance or a name isn't one). */
+export function lineCodeOf(codes: SurveyDocument["codes"], word: string): string | null {
+  const e = lookupCode(codes, word);
+  return e && (e.kind === "line" || e.kind === "outline") ? e.code : null;
+}
+
 /** One check's findings, under its own keys; `said` holds what an earlier check already doubted, so it isn't asked twice. */
 function checkFindings(doc: SurveyDocument, points: readonly SurveyPoint[], check: SketchCheck, o: { prefix: "check" | "xcheck"; by: string; short: string; said: Set<string>; primary: boolean }): Finding[] {
   const By = o.by.charAt(0).toUpperCase() + o.by.slice(1);
@@ -474,29 +542,13 @@ function checkFindings(doc: SurveyDocument, points: readonly SurveyPoint[], chec
   // Only the words that are codes of the plan's list count (review of stage 339): a distance, a bearing or an owner's name written along a
   // line is never a doubt about its code, and nor is a word the list doesn't know. Only walls, fences and drains: a building's outline
   // carries its own words.
-  const tokens = (w: string) => {
-    const out: string[] = [];
-    let cur = "";
-    for (const ch of w.normalize("NFC")) {
-      if ((ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch > "~") cur += ch;
-      else if (cur) {
-        out.push(cur);
-        cur = "";
-      }
-    }
-    if (cur) out.push(cur);
-    return out;
-  };
-  const lineCode = (t: string) => {
-    const e = lookupCode(doc.codes, t);
-    return e && (e.kind === "line" || e.kind === "outline") ? e.code : null;
-  };
+  const lineCode = (t: string) => lineCodeOf(doc.codes, t);
   check.items.forEach((v, i) => {
     if (v.written === undefined || !live.includes(v) || !v.key.startsWith("feature:")) return;
     const f = doc.features.find((x) => `feature:${x.id}` === v.key);
     if (!f || (f.layer !== "WALLS" && f.layer !== "FENCES" && f.layer !== "DRAINS")) return;
     const it = now.get(v.key)!;
-    const read = tokens(v.written).flatMap((t) => lineCode(t) ?? []);
+    const read = writtenWords(v.written).flatMap((t) => lineCode(t) ?? []);
     const mine = lineCode(it.label) ?? it.label.trim();
     // A word other than the plan's is a doubt, and so is a second word beside the plan's (stage 341): a wall's word and a fence's along one
     // side are drawn as the wall and asked (ADR 0328), and on plan 2936 the check read "WF, MW" along the south side drawn as WF.
@@ -504,7 +556,10 @@ function checkFindings(doc: SurveyDocument, points: readonly SurveyPoint[], chec
     if (codes.length === 0 || codes.every((c) => c === mine.toUpperCase()) || !fresh(`word:${v.key}`)) return;
     const key = `${o.prefix}:w${i}`;
     const readSaid = codes.length === 1 ? `"${read[0]}"` : `${codes.slice(0, -1).map((c) => `"${c}"`).join(", ")} and "${codes.at(-1)}"`;
-    const said = `${named(v)}: ${o.short} reads ${readSaid} written along it on the sketch${it.label ? `, where the plan has ${it.label}` : ", where the plan has no word"}.`;
+    // "The right way up" only when what it read so is what's quoted (review of stage 349).
+    const ups = [...new Set((v.uprights ?? []).flatMap((u) => writtenWords(u).flatMap((t) => lineCode(t) ?? [])).map((c) => c.toUpperCase()))];
+    const way = ups.length > 0 && ups.length === codes.length && ups.every((c) => codes.includes(c)) ? " the right way up, on a close-up turned along the line" : "";
+    const said = `${named(v)}: ${o.short} reads ${readSaid} written along it on the sketch${way}${it.label ? `, where the plan has ${it.label}` : ", where the plan has no word"}.`;
     if (kept.has(key)) out.push({ code: "SKETCH_CHECK_KEPT", severity: "information", message: `Kept as drawn: ${said}`, target: target(v.key), action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });
     else
       out.push({

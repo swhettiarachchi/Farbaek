@@ -221,6 +221,15 @@ export const sketchRecordSchema = z.object({
     .max(30)
     .optional(),
   /**
+   * Words Farbaek settled by the independent check (stage 349, ADR 0351): a line whose word the reads weren't sure of, where the check read
+   * another of the plan's line codes along it the right way up, on a close-up turned along the line. The sketch's lines, the word, what the
+   * reads gave, and when. Only reading writes it; the line waits for the surveyor. Absent until the first.
+   */
+  checkedWords: z
+    .array(z.object({ lines: z.array(z.string().regex(/^l\d{1,3}$/)).min(1).max(20), word: short(32).pipe(z.string().min(1)), was: short(32), at: short(40) }))
+    .max(40)
+    .optional(),
+  /**
    * Strokes the surveyor joined in a press (stage 303, ADR 0309): two numbers on a photo the read didn't join, which close a house round its
    * label. The surveyor's word, with who and when, kept beside the reading; the engine reads the drawing with them. Absent until the first.
    */
