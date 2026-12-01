@@ -36,6 +36,7 @@ import { checkItems, type SketchCheck } from "@/core/survey/sketchintel/verify";
 import { withSecondReading } from "@/core/survey/sketchintel/second-reading";
 import { imageSize } from "@/core/chat/files";
 import { createAnthropicSketchChecker } from "@/server/ai/sketch-checker";
+import { SECOND_CHECK_OFF, createOpenAiSketchChecker, secondCheckKey } from "@/server/ai/openai-sketch-checker";
 import { loadSketchPhotos, readSketchPhoto } from "@/server/survey/sketch-photos";
 import { SURVEY_MESSAGES, surveyStore } from "@/server/survey/store";
 import { loadAppContext } from "@/server/workspace/context";
@@ -63,7 +64,8 @@ function recorder(admin: SupabaseClient): SurveyDraftDeps {
 type Prepared =
   | { error: string }
   | {
-      ai: { deps: ReturnType<typeof createSupabaseWriteDeps> & SurveyDraftDeps };
+      /** `own`: the workspace's own Anthropic key, not Farbaek's (ADR 0125): what runs on Farbaek's other keys depends on it. */
+      ai: { deps: ReturnType<typeof createSupabaseWriteDeps> & SurveyDraftDeps; own: boolean };
       source: { family: "anthropic"; create: (s: { model: string }) => ReturnType<typeof createAnthropicSurveyDrafter> };
       admin: SupabaseClient;
       user: SupabaseClient;
@@ -210,6 +212,8 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   const projectId = String(form.get("projectId") ?? "");
   const baseVersion = Number(form.get("baseVersion"));
   if (form.get("consent") !== "yes") return { status: "error", message: "Sketches are read only when you agree to send their photos to Anthropic for reading." };
+  // A second check by OpenAI's model only with the surveyor's own say-so on this request (stage 339).
+  const wantsSecond = form.get("consentOpenAi") === "yes";
   const files = form.getAll("photo").filter((f): f is File => typeof f === "object" && f !== null && "arrayBuffer" in f);
   if (files.length < 1 || files.length > SKETCH_PHOTOS.count) return { status: "error", message: `Choose one to ${SKETCH_PHOTOS.count} sketch photos.` };
   if (files.some((f) => f.size > SKETCH_PHOTOS.bytes) || files.reduce((s, f) => s + f.size, 0) > SKETCH_PHOTOS.total) {
@@ -286,7 +290,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     const corrections = again(earlierRecord?.corrections) as NonNullable<typeof record.corrections>;
     const joins = again(earlierRecord?.joins) as NonNullable<typeof record.joins>;
     const carried = { ...record, ...(corrections.length > 0 ? { corrections } : {}), ...(joins.length > 0 ? { joins } : {}) };
-    const read = pruneProvenance({ ...withoutWaitingSketchItems(document), sketch: carried, kept: document.kept.filter((k) => !k.startsWith("sketch:") && !k.startsWith("check:") && !k.startsWith("left:") && !(k.startsWith("join:") && !earlierRecord) && !(k.startsWith("clitch:") && !earlierRecord)) });
+    const read = pruneProvenance({ ...withoutWaitingSketchItems(document), sketch: carried, kept: document.kept.filter((k) => !k.startsWith("sketch:") && !k.startsWith("check:") && !k.startsWith("xcheck:") && !k.startsWith("left:") && !(k.startsWith("join:") && !earlierRecord) && !(k.startsWith("clitch:") && !earlierRecord)) });
     // The plain misreads the engine would offer to correct in one press are corrected now, as Farbaek's, before anything is drawn, when
     // that helps (ADR 0260): what they draw waits for the surveyor as everything from a sketch does, and each is put back in one press.
     const auto = withAutoCorrections(read, points, new Date());
@@ -309,15 +313,23 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   // An independent check of what was just drawn against the same photos (stage 263, ADR 0271): its verdicts go with the sketch's record,
   // which only reading writes. A check that doesn't run leaves the read as it is, and that's said.
   let check: SketchCheck | null = null;
+  let crossCheck: SketchCheck | null = null;
   let checkNote = "";
+  let crossNote = "";
+  const secondKey = wantsSecond ? secondCheckKey(p.ai) : null;
+  if (wantsSecond && !secondKey) crossNote = ` ${SECOND_CHECK_OFF}`;
   const items = checkItems(drafted, p.data.points);
   if (items.length > 0) {
     const checkSource = { family: "anthropic" as const, create: (s: { model: string }) => createAnthropicSketchChecker({ model: s.model, client: p.client }) };
     // Where Farbaek puts each surveyed point on the photos (stage 315): the check says what the sketch has at each place.
     const places = checkPlaces(drafted, p.data.points, images.map((im) => im.name));
-    const c = await checkPlanAgainstSketch(p.ai.deps, checkSource, { orgId: p.common.orgId, userId: p.common.userId, projectId, images, items, now: new Date(), places });
+    const input = { orgId: p.common.orgId, userId: p.common.userId, projectId, images, items, now: new Date(), places };
+    // The second check by another company's model (stage 339), alongside, when the surveyor agreed: one doesn't wait for the other.
+    const [c, x] = await Promise.all([checkPlanAgainstSketch(p.ai.deps, checkSource, input), secondKey ? checkPlanAgainstSketch(p.ai.deps, checkSource, input, { checker: createOpenAiSketchChecker({ key: secondKey }) }) : Promise.resolve(null)]);
     if (c.ok) check = c.value;
     else checkNote = ` ${c.message}`;
+    if (x?.ok) crossCheck = x.value;
+    else if (x) crossNote = ` The second check by OpenAI's model didn't run: ${x.message}`;
   }
   // The check's verdicts, and what they correct by themselves (stage 302, ADR 0308): a line drawn from one doubtful read that the check
   // doesn't find drawn is left out, and what it drew redrawn, each said on the plan with a press to put it back.
@@ -334,7 +346,9 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     return second.document;
   };
   // What adjoins each side, from the drawing as the check left it (stage 311): only empty descriptions, each waiting for the surveyor.
-  const next = withDrawnBoundaries(withCheck(drafted, p.data.points), p.data.points);
+  // The second check goes with the record as it is: it corrects nothing by itself, it only doubts.
+  const withCross = (d: SurveyDocument): SurveyDocument => (crossCheck && d.sketch ? { ...d, sketch: { ...d.sketch, crossCheck } } : d);
+  const next = withCross(withDrawnBoundaries(withCheck(drafted, p.data.points), p.data.points));
   // Said from the version actually saved: the retry below works the drawing out again on the newest version.
   const noteFor = () => `Read ${photos} with Claude: ${record.readings.length} things as written${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}${corrected.length > 0 ? `; Farbaek read ${corrected.join(" and ")}` : ""}${check ? "; checked against the sketch" : ""}${leftOut > 0 ? `; left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} the check doesn't find` : ""}`.slice(0, 200);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: "The readings didn't pass the plan's own checks, so nothing was saved." };
@@ -344,7 +358,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     // the newest version once, rather than being lost after the read was counted.
     const latest = await loadSurveyProject(p.user, p.common.orgId, projectId);
     if (latest && latest.drawing.readable && latest.drawing.version !== baseVersion) {
-      const again = withDrawnBoundaries(withCheck(withReadings(latest.drawing.document, latest.points), latest.points), latest.points);
+      const again = withCross(withDrawnBoundaries(withCheck(withReadings(latest.drawing.document, latest.points), latest.points), latest.points));
       if (surveyDocumentSchema.safeParse(again).success) saved = await surveyStore.saveDrawing(p.admin, actor, { projectId, baseVersion: latest.drawing.version, document: again, note: noteFor() });
     }
   }
@@ -364,7 +378,9 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   // A sketch that may be another job's (stage 303): said in the read's own answer, before anything else.
   const odd = strangeNumbers(interpretDocument(next, p.data.points));
   const otherJob = looksLikeAnotherJob(odd) ? ` ${odd.strange.length} of the ${odd.total} numbers on it aren't in your survey files: their points may still be to come (add them with Add to this plan), or it may be another job's sketch, or too unclear to read.` : "";
-  const checked = check ? ` ${checkSummary(check)}${leftOut > 0 ? ` Farbaek left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} read once with doubt that the check doesn't find drawn, and redrew the plan without ${leftOut === 1 ? "it" : "them"}: put ${leftOut === 1 ? "it" : "any"} back in one press.` : ""}` : checkNote;
+  const crossSaid = crossCheck ? ` ${check ? "Checked again" : "Checked"} by OpenAI's model: ${checkSummary(crossCheck)}` : crossNote;
+  const leftSaid = leftOut > 0 ? ` Farbaek left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} read once with doubt that the check doesn't find drawn, and redrew the plan without ${leftOut === 1 ? "it" : "them"}: put ${leftOut === 1 ? "it" : "any"} back in one press.` : "";
+  const checked = (check ? ` ${checkSummary(check)}` : checkNote) + crossSaid + (check ? leftSaid : "");
   await end("done", `${record.readings.length} things read${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}, saved as version ${saved.value}.${keptNote}`);
   revalidatePath(`/app/survey/${projectId}`);
   return { status: "done", message: `Read ${record.readings.length} things from the ${photos}, saved as version ${saved.value}.${otherJob}${fromDrawing}${fixed}${questions}${checked}${keptNote}`, version: saved.value, readings: record.readings.length, unreadable: record.unreadable.length, drawn, questions: asked };
@@ -391,8 +407,10 @@ export async function checkSketchAgainAction(form: FormData): Promise<SketchChec
   const projectId = String(form.get("projectId") ?? "");
   const baseVersion = Number(form.get("baseVersion"));
   if (form.get("consent") !== "yes") return { status: "error", message: "The plan is checked only when you agree to send the sketch photos to Anthropic again." };
+  const wantsSecond = form.get("consentOpenAi") === "yes";
   const p = await prepare(projectId, baseVersion, "Checking the plan against the sketch", "read");
   if ("error" in p) return { status: "error", message: p.error };
+  const secondKey = wantsSecond ? secondCheckKey(p.ai) : null;
   const doc = p.data.drawing.document;
   const record = doc.sketch;
   if (!record) return { status: "error", message: "The sketches haven't been read for this plan yet: read them first." };
@@ -409,10 +427,22 @@ export async function checkSketchAgainAction(form: FormData): Promise<SketchChec
   const items = checkItems(doc, p.data.points);
   const checkSource = { family: "anthropic" as const, create: (s: { model: string }) => createAnthropicSketchChecker({ model: s.model, client: p.client }) };
   const places = checkPlaces(doc, p.data.points, images.map((im) => im.name));
-  const c = await checkPlanAgainstSketch(p.ai.deps, checkSource, { orgId: p.common.orgId, userId: p.common.userId, projectId, images, items, now: new Date(), places });
-  if (!c.ok) return { status: "error", message: c.message };
-  // The new check answers for itself: answers to the last check's doubts go.
-  const withCheck = (d: SurveyDocument): SurveyDocument => ({ ...d, kept: d.kept.filter((k) => !k.startsWith("check:")), sketch: d.sketch ? { ...d.sketch, check: c.value } : d.sketch });
+  const input = { orgId: p.common.orgId, userId: p.common.userId, projectId, images, items, now: new Date(), places };
+  const [c, x] = await Promise.all([checkPlanAgainstSketch(p.ai.deps, checkSource, input), secondKey ? checkPlanAgainstSketch(p.ai.deps, checkSource, input, { checker: createOpenAiSketchChecker({ key: secondKey }) }) : Promise.resolve(null)]);
+  if (!c.ok && !x?.ok) return { status: "error", message: `${c.message}${x ? ` The second check by OpenAI's model didn't run either: ${x.message}` : ""}` };
+  // A new check answers for itself: answers to the last one's doubts go. The last second check goes with them whether or not one ran this
+  // time, since what it didn't repeat was measured against the last first check (review of stage 339). When only the second check ran,
+  // the first check's last answers stay, and it's kept as the first check's companion.
+  const withCheck = (d: SurveyDocument): SurveyDocument => {
+    if (!d.sketch) return d;
+    const { crossCheck: _old, ...rest } = d.sketch;
+    void _old;
+    return {
+      ...d,
+      kept: d.kept.filter((k) => !k.startsWith("xcheck:") && !(c.ok && k.startsWith("check:"))),
+      sketch: { ...rest, ...(c.ok ? { check: c.value } : {}), ...(x?.ok ? { crossCheck: x.value } : {}) },
+    };
+  };
   const next = withCheck(doc);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: "The check didn't pass the plan's own checks, so nothing was saved." };
   const actor = { orgId: p.common.orgId, userId: p.common.userId };
@@ -428,5 +458,6 @@ export async function checkSketchAgainAction(form: FormData): Promise<SketchChec
   }
   if (!saved.ok) return { status: "error", message: `The plan was checked, but the result couldn't be saved: ${saved.message}` };
   revalidatePath(`/app/survey/${projectId}`);
-  return { status: "done", message: `${checkSummary(c.value)} Saved as version ${saved.value}.`, version: saved.value };
+  const secondSaid = x?.ok ? ` ${c.ok ? "Checked again" : "Checked"} by OpenAI's model: ${checkSummary(x.value)}` : x ? ` The second check by OpenAI's model didn't run: ${x.message}` : wantsSecond ? ` ${SECOND_CHECK_OFF}` : "";
+  return { status: "done", message: `${c.ok ? checkSummary(c.value) : `Claude's check didn't run: ${c.message}`}${secondSaid} Saved as version ${saved.value}.`, version: saved.value };
 }

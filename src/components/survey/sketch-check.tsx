@@ -13,9 +13,10 @@ import { LocalTime } from "@/components/ui/local-time";
  * photos kept with the plan. The photos go to Anthropic again only when the surveyor ticks the box. What the check doubts is in the
  * plan's checks, beside the items, where it's answered.
  */
-export function SketchCheckAgain(props: { projectId: string; baseVersion: number; check: SketchCheck | null; off: string | null; aiCost: string }) {
+export function SketchCheckAgain(props: { projectId: string; baseVersion: number; check: SketchCheck | null; off: string | null; aiCost: string; secondCheck?: boolean }) {
   const router = useRouter();
   const [consent, setConsent] = useState(false);
+  const [second, setSecond] = useState(false);
   const [result, setResult] = useState<SketchCheckState>({ status: "idle" });
   const [pending, startTransition] = useTransition();
   const { check } = props;
@@ -28,11 +29,13 @@ export function SketchCheckAgain(props: { projectId: string; baseVersion: number
     form.set("projectId", props.projectId);
     form.set("baseVersion", String(props.baseVersion));
     form.set("consent", "yes");
+    if (second && props.secondCheck) form.set("consentOpenAi", "yes");
     startTransition(async () => {
       const r = await checkSketchAgainAction(form).catch((): SketchCheckState => ({ status: "error", message: "The connection dropped while the plan was checked. Try again." }));
       setResult(r);
       if (r.status === "done") {
         setConsent(false);
+        setSecond(false);
         router.refresh();
       }
     });
@@ -55,6 +58,12 @@ export function SketchCheckAgain(props: { projectId: string; baseVersion: number
         <input type="checkbox" checked={consent} disabled={pending || Boolean(props.off)} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" />
         <span>Send the kept sketch photos to Anthropic again, outside Sri Lanka, for Claude to compare them with the plan as it is now. {props.aiCost}</span>
       </label>
+      {props.secondCheck ? (
+        <label className="flex min-h-11 items-start gap-3 text-sm text-ink">
+          <input type="checkbox" checked={second} disabled={pending || Boolean(props.off) || !consent} onChange={(e) => setSecond(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" />
+          <span>Also send them to OpenAI, outside Sri Lanka, for a second check of the plan against the sketch by GPT-6.1 Terra, a model from another company, which misreads a hand sketch differently. Under OpenAI&apos;s API terms they aren&apos;t used to train its models, and may be kept for up to 30 days to look for abuse.</span>
+        </label>
+      ) : null}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <button type="button" onClick={run} disabled={Boolean(off) || pending} className={buttonClasses("secondary", "md")}>
           <MagnifyingGlassIcon size={16} weight="bold" aria-hidden />

@@ -65,6 +65,9 @@ import { loadAssistantHistory, loadSurveyDrawing, loadSurveyProject, type Survey
 import { SAMPLE_PROJECT_ID, sampleProject } from "@/server/survey/sample";
 import { loadAppContext } from "@/server/workspace/context";
 import { loadAiAvailability } from "@/server/workspace/usage-summary";
+import { planOnSketch } from "@/core/survey/sketchintel/overlay";
+import { openAiKey } from "@/server/ai/openai-second-checker";
+import { platformPause } from "@/server/platform/state";
 
 export const metadata: Metadata = { title: "Survey project" };
 
@@ -326,6 +329,8 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
           photos={sketchPhotos}
           orgId={ctx.current.id}
           userId={ctx.mode === "live" ? me : null}
+          overlays={doc.sketch && drawn ? doc.sketch.files.flatMap((f) => planOnSketch(doc, data.points, f) ?? []) : []}
+          secondCheck={openAiKey() !== null && !ownKey && !platformPause("ai_runs")}
         />
       ) : null}
 
