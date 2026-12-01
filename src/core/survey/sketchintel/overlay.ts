@@ -14,6 +14,7 @@ import { correctedReadings, numberKey } from "./corrected";
 import { placedNumbers } from "./findings";
 import { photoPlaces } from "./placement";
 import { checkItems } from "./verify";
+import { seenFrame } from "./frame";
 
 type Place = [number, number];
 
@@ -122,6 +123,8 @@ export function planOnSketch(doc: SurveyDocument, points: readonly SurveyPoint[]
     const [a, b] = [at(c.from), at(c.to)];
     if (a && b) marks.push({ at: [Math.round(a[0] + (b[0] - a[0]) * c.at), Math.round(a[1] + (b[1] - a[1]) * c.at)], code: c.kind === "half" ? "S half" : "S" });
   }
+  // In the frame the reader saw the photo in, as its places are (review of stage 340): a large photo is seen scaled down.
   const size = sketch.sizes?.find((s) => s.file === file);
-  return { file, size: size ? { width: size.width, height: size.height } : null, points: overlayPoints.sort((x, y) => x.label.localeCompare(y.label, "en", { numeric: true })), lines, marks };
+  const seen = size ? seenFrame(size) : null;
+  return { file, size: seen ? { width: seen.width, height: seen.height } : null, points: overlayPoints.sort((x, y) => x.label.localeCompare(y.label, "en", { numeric: true })), lines, marks };
 }

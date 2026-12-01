@@ -169,11 +169,11 @@ describe("after the review of stage 339", () => {
   });
 
   it("gives each photo's size with the places, and each place as a share of it", () => {
-    // A PNG's header: its signature, then IHDR with a width of 960 and a height of 1280.
-    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x03, 0xc0, 0, 0, 0x05, 0x00, 8, 2, 0, 0, 0]);
-    const sent = JSON.parse(sketchCheckMessage([{ name: "s.jpg", mediaType: "image/png", data: png }], checkItems(d0, POINTS), [{ point: "4", image: 0, x: 480, y: 320, used: true }]));
-    expect(sent.files[0]).toEqual({ image: 0, name: "s.jpg", width: 960, height: 1280 });
-    expect(sent.places[0]).toMatchObject({ x: 480, y: 320, fx: 0.5, fy: 0.25 });
+    // A PNG's header: its signature, then IHDR with a width of 800 and a height of 600 (seen at its own size).
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x03, 0x20, 0, 0, 0x02, 0x58, 8, 2, 0, 0, 0]);
+    const sent = JSON.parse(sketchCheckMessage([{ name: "s.jpg", mediaType: "image/png", data: png }], checkItems(d0, POINTS), [{ point: "4", image: 0, x: 400, y: 150, used: true }]));
+    expect(sent.files[0]).toEqual({ image: 0, name: "s.jpg", width: 800, height: 600 });
+    expect(sent.places[0]).toMatchObject({ x: 400, y: 150, fx: 0.5, fy: 0.25 });
   });
 
   it("puts a check's S marks beside a question only for a line of one leg, and no place doubt in the picture from places that mostly missed", () => {

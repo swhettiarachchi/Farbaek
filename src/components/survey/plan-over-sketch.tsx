@@ -10,11 +10,13 @@ import { EyeIcon, EyeSlashIcon, WarningCircleIcon } from "@/components/icons";
 import { useState } from "react";
 import type { SketchOverlay } from "@/core/survey/sketchintel/overlay";
 import { buttonClasses } from "@/components/ui/button";
+import { seenFrame } from "@/core/survey/sketchintel/frame";
 
 export function PlanOverSketch({ url, overlay, fileName }: { url: string; overlay: SketchOverlay; fileName: string }) {
   const [shown, setShown] = useState(true);
   const [measured, setMeasured] = useState<{ width: number; height: number } | null>(null);
-  const size = overlay.size ?? measured;
+  // The places are in the frame a reader saw the photo in: a photo measured here is scaled the same way (review of stage 340).
+  const size = overlay.size ?? (measured ? seenFrame(measured) : null);
   const measure = (img: HTMLImageElement | null) => {
     if (img && img.complete && img.naturalWidth > 0 && !measured) setMeasured({ width: img.naturalWidth, height: img.naturalHeight });
   };

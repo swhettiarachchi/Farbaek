@@ -11,6 +11,7 @@ import { CHECK_CLITCH_KINDS, CHECK_CLITCH_SIDES, CHECK_MARKS } from "@/core/surv
 import type { CheckPlace } from "@/core/survey/sketchintel/places";
 import { SKETCH_CHECK_MAX_OUTPUT_TOKENS, SKETCH_CHECK_PROMPT, sketchCheckMessage, type SketchChecker, type SketchCheckOutcome } from "./sketch-checker";
 import type { SketchImage } from "./sketch-reader";
+import type { CloseUp } from "@/server/survey/close-ups";
 import { openAiKey } from "./openai-second-checker";
 import { platformPause } from "@/server/platform/state";
 
@@ -93,7 +94,7 @@ export function createOpenAiSketchChecker(options: { key: string; model?: string
   return {
     model,
     maxOutputTokens: SKETCH_CHECK_MAX_OUTPUT_TOKENS,
-    async check(images: readonly SketchImage[], items: readonly CheckItem[], signal?: AbortSignal, places?: readonly CheckPlace[]): Promise<SketchCheckOutcome> {
+    async check(images: readonly SketchImage[], items: readonly CheckItem[], signal?: AbortSignal, places?: readonly CheckPlace[], closeUps: readonly CloseUp[] = []): Promise<SketchCheckOutcome> {
       let response: Response;
       try {
         response = await fetcher(RESPONSES_URL, {
@@ -106,8 +107,8 @@ export function createOpenAiSketchChecker(options: { key: string; model?: string
               {
                 role: "user",
                 content: [
-                  ...images.map((img) => ({ type: "input_image", image_url: `data:${img.mediaType};base64,${img.data.toString("base64")}`, detail: "high" })),
-                  { type: "input_text", text: sketchCheckMessage(images, items, places ?? []) },
+                  ...[...images, ...closeUps.map((c) => c.image)].map((img) => ({ type: "input_image", image_url: `data:${img.mediaType};base64,${img.data.toString("base64")}`, detail: "high" })),
+                  { type: "input_text", text: sketchCheckMessage(images, items, places ?? [], closeUps) },
                 ],
               },
             ],
