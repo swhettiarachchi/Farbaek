@@ -212,6 +212,13 @@ export function summaryWords(s: FieldPointsSummary): string {
   return `${head}${look}${hid}`;
 }
 
+/** What the plan does with a point, in a few words, for a row of a list. */
+export function pointWords(f: Pick<FieldPointFact, "uses">): string {
+  if (f.uses.length === 0) return "Not on the plan";
+  const first = f.uses[0]!.words;
+  return f.uses.length > 1 ? `${first}, and ${f.uses.length - 1} more` : first;
+}
+
 /** What's known about one point, in sentences. */
 export function factLines(f: FieldPointFact): string[] {
   const out: string[] = [];

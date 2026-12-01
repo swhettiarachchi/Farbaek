@@ -50,9 +50,11 @@ export interface SheetSvgProps {
   onHandlePointerDown?: (key: string, event: ReactPointerEvent<SVGElement>) => void;
   /** Where a dragged word or label lines up with another (stage 297): a guide across and one down the page, drawn only while dragging. */
   guides?: { x: number | null; y: number | null } | null;
+  /** A point the Points tab's pointer is over (stage 344): a soft ring round it, drawn outside the memoised drawing. */
+  ring?: { x: number; y: number } | null;
 }
 
-type ItemsProps = Omit<SheetSvgProps, "viewBox" | "label" | "className" | "handles" | "onHandlePointerDown" | "guides">;
+type ItemsProps = Omit<SheetSvgProps, "viewBox" | "label" | "className" | "handles" | "onHandlePointerDown" | "guides" | "ring">;
 
 function itemProps(item: SceneItem, props: ItemsProps, picked: ReadonlySet<string>) {
   const entity = item.entity;
@@ -80,7 +82,7 @@ function textTransform(item: { x: number; y: number; rotate: number; slant?: num
 }
 
 export function SheetSvg(props: SheetSvgProps) {
-  const { page, viewBox, label, className, handles, onHandlePointerDown, guides, ...items } = props;
+  const { page, viewBox, label, className, handles, onHandlePointerDown, guides, ring, ...items } = props;
   const [vx, vy, vw, vh] = viewBox ?? [0, 0, page.widthMm, page.heightMm];
   const dot = (x: number, y: number) => `M${x} ${y}h0.001`;
   return (
@@ -90,6 +92,8 @@ export function SheetSvg(props: SheetSvgProps) {
       {/* The alignment guides while a word or label is dragged (stage 297): a thin dashed line across the page, never on paper. */}
       {guides?.x != null ? <path d={`M${guides.x} 0V${page.heightMm}`} fill="none" stroke="var(--color-accent)" strokeWidth={1} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none" data-guide="x" /> : null}
       {guides?.y != null ? <path d={`M0 ${guides.y}H${page.widthMm}`} fill="none" stroke="var(--color-accent)" strokeWidth={1} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none" data-guide="y" /> : null}
+      {/* The point the Points tab's pointer is over (stage 344): its own opacity, not color-mix(), for Chrome before 111. */}
+      {ring ? <path d={dot(ring.x, ring.y)} fill="none" stroke="var(--color-accent)" strokeOpacity={0.3} strokeWidth={26} strokeLinecap="round" vectorEffect="non-scaling-stroke" pointerEvents="none" data-ring="point" /> : null}
       {/* Outside the memoised drawing, so a handle that moves under a finger redraws only itself. */}
       {handles?.map((h) => (
         <g key={h.key} data-handle={h.key}>
@@ -125,7 +129,8 @@ const Items = memo(function Items(props: ItemsProps & { page: SheetPage; badge: 
         // Lines: under the drawing, so what's drawn keeps its own exact edge, and a tap near a line still finds it.
         <g aria-hidden>
           {page.items.map((item, i) =>
-            item.kind === "path" && item.entity && !props.hidden?.has(item.layer) ? (
+            // A field point's X is a point, picked with the points over the drawing (stage 344), never as a line.
+            item.kind === "path" && item.entity && item.layer !== "FIELD_POINTS" && !props.hidden?.has(item.layer) ? (
               <path key={`hit-${i}`} d={pathOf(item)} fill="none" stroke="transparent" strokeWidth={14} vectorEffect="non-scaling-stroke" pointerEvents="stroke" onPointerDown={(e) => pick(item, e)} />
             ) : null,
           )}
@@ -186,6 +191,9 @@ const Items = memo(function Items(props: ItemsProps & { page: SheetPage; badge: 
             item.kind === "circle" && item.entity && item.layer !== "DIMENSIONS" && !props.hidden?.has(item.layer) ? (
               // A dot drawn as a path: browsers hit-test a path's screen-sized stroke, not a circle's.
               <path key={`hit-pt-${i}`} d={`M${item.cx} ${item.cy}h0.001`} fill="none" stroke="transparent" strokeWidth={22} strokeLinecap="round" vectorEffect="non-scaling-stroke" pointerEvents="stroke" onPointerDown={(e) => pick(item, e)} />
+            ) : item.kind === "path" && item.layer === "FIELD_POINTS" && item.entity ? (
+              // A field point's X (stage 344), picked at its centre as a point is.
+              <path key={`hit-fp-${i}`} d={`M${item.points[2]![0]} ${item.points[2]![1]}h0.001`} fill="none" stroke="transparent" strokeWidth={22} strokeLinecap="round" vectorEffect="non-scaling-stroke" pointerEvents="stroke" onPointerDown={(e) => pick(item, e)} />
             ) : null,
           )}
         </g>

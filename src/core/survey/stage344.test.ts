@@ -26,6 +26,9 @@ import { applyTakeOff, checkTakeOff, reconnectPoint } from "./reconnect";
 import { crossCentre } from "./sheet/field-points";
 import { toPage, type ScenePath, type SceneText } from "./sheet/scene";
 import { approvalHash, buildPlan } from "./view";
+import { writeDxf } from "./export/dxf";
+import { compareDocuments } from "./compare";
+import { exceptionsFor } from "./exceptions";
 import { ONE_MARK_M } from "./sketchintel/interpret";
 
 const plan = (document: SurveyDocument, points: readonly SurveyPoint[] = SAMPLE_POINTS) => buildPlan({ points, document, crsId: "LOCAL", crsConfirmation: "Confirmed for this test", surveyor: null, approval: null });
@@ -183,6 +186,45 @@ describe("what the plan does with each point", () => {
   it("is shown only while the setting says so", () => {
     expect(printsFieldPoints(sampleDocument())).toBe(false);
     expect(printsFieldPoints(shown())).toBe(true);
+  });
+});
+
+describe("the field points in the DXF, History and the checks", () => {
+  const dxfOf = (d: SurveyDocument) => {
+    const v = plan(d);
+    return writeDxf({ document: d, points: SAMPLE_POINTS, lots: v.lots, crs: v.crs, scale: 500, projectName: "Sample", status: "Draft (synthetic test)" }).replace(/\r\n/g, "\n");
+  };
+  const layer = (dxf: string, name: string) => {
+    const at = dxf.indexOf(`\n2\n${name}\n70\n0\n62\n`);
+    return at < 0 ? null : Number(dxf.slice(at).split("\n")[6]);
+  };
+
+  it("carries every surveyed point on its own layers, off while hidden, and nothing on plans made before", () => {
+    expect(dxfOf(sampleDocument())).not.toContain("FIELD_");
+    const on = dxfOf(shown());
+    expect(layer(on, "FIELD_POINTS")).toBe(8);
+    expect(layer(on, "FIELD_LABELS")).toBe(8);
+    expect(on.split("\n8\nFIELD_POINTS\n").length - 1).toBe(SAMPLE_POINTS.length);
+    const off = dxfOf(setFieldPointsShown(shown(), false));
+    expect(layer(off, "FIELD_POINTS")).toBe(-8);
+    expect(off.split("\n8\nFIELD_POINTS\n").length - 1).toBe(SAMPLE_POINTS.length);
+  });
+
+  it("says in History when they were shown or hidden", () => {
+    const d = shown();
+    expect(compareDocuments(sampleDocument(), d, SAMPLE_POINTS).map((c) => c.text)).toContain("The field points are drawn: every surveyed point with an X and its number.");
+    expect(compareDocuments(d, setFieldPointsShown(d, false), SAMPLE_POINTS).map((c) => c.text)).toContain("The field points are hidden: the drawing shows the plan only.");
+    const hid = (setFieldPointsHidden(d, [id(3), id(4)], true) as { doc: SurveyDocument }).doc;
+    expect(compareDocuments(d, hid, SAMPLE_POINTS).map((c) => c.text)).toContain("2 field points were hidden on the drawing.");
+  });
+
+  it("offers to hide them from the checks, and shows a point's finding at the point", () => {
+    const v = plan(shown());
+    const all = Object.values(exceptionsFor(shown(), SAMPLE_POINTS, v.findings)).flat();
+    expect(all.find((e) => e.code === "FIELD_POINTS_SHOWN")?.fieldPoints).toBe(true);
+    const pointFinding = { code: "TEST_POINT", severity: "warning" as const, message: "A point to look at.", target: { kind: "point" as const, id: id(5) }, action: "Look at it.", blocks: [] };
+    const listed = Object.values(exceptionsFor(sampleDocument(), SAMPLE_POINTS, [pointFinding])).flat();
+    expect(listed.find((e) => e.code === "TEST_POINT")?.point).toBe(id(5));
   });
 });
 

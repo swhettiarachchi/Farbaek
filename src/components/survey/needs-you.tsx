@@ -11,7 +11,7 @@ import { buttonClasses } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { StatusBadge, type Status } from "@/components/ui/status-badge";
 import { ConfirmItem, ConfirmTogether, ForgetHabit, HabitChoice, LotLabel } from "./confirm-item";
-import { AddReadClitch, JoinPoints, KeepAsSurveyed, PutBackLine } from "./keep-as-surveyed";
+import { AddReadClitch, HideFieldPoints, JoinPoints, KeepAsSurveyed, PutBackLine } from "./keep-as-surveyed";
 import { SketchFix, SketchFixResult } from "./sketch-fix";
 
 const STEP_NAMES: Record<ExceptionStep, string> = { import: "Import", points: "Points", draft: "Draft", boundary: "Lots", plan: "Plan", settings: "Settings" };
@@ -120,7 +120,13 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
         {e.clitch ? <AddReadClitch projectId={projectId} baseVersion={baseVersion} offers={e.clitch.offers} asked={e.clitch.asked === true} readOnly={readOnly} /> : null}
         {e.join ? <JoinPoints projectId={projectId} baseVersion={baseVersion} pairs={e.join.pairs} join={!e.join.made} readOnly={readOnly} /> : null}
         {e.leftOut ? <PutBackLine projectId={projectId} baseVersion={baseVersion} line={e.leftOut.line} readOnly={readOnly} /> : null}
-        {e.step && e.step !== "plan" ? (
+        {e.fieldPoints ? <HideFieldPoints projectId={projectId} baseVersion={baseVersion} readOnly={readOnly} /> : null}
+        {e.point ? (
+          <Link href={`${base}?step=plan&point=${e.point}`} className="inline-flex min-h-10 items-center text-sm font-medium text-accent underline-offset-2 hover:underline">
+            Show it on the drawing
+          </Link>
+        ) : null}
+        {e.step && e.step !== "plan" && !e.point ? (
           <Link href={`${base}?step=${e.step}`} className="inline-flex min-h-10 items-center text-sm font-medium text-accent underline-offset-2 hover:underline">
             {e.code.startsWith("SKETCH_") ? "See the sketch" : e.group === "fix" ? "Fix it" : e.confirm ? "Correct it" : "Open"} on the {STEP_NAMES[e.step]} step
           </Link>
