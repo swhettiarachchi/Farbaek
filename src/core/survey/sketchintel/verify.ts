@@ -276,9 +276,13 @@ function checkFindings(doc: SurveyDocument, points: readonly SurveyPoint[], chec
   });
   // A line Farbaek left out (stage 302, ADR 0308): said, with what the check said, until the surveyor agrees to leave it out or puts it
   // back. It holds approval as a doubt does: the lot may be drawn round a different line because of it.
-  for (const l of !o.primary ? [] : (doc.sketch as { leftOut?: { line: string; points: string[]; note: string }[] } | null)?.leftOut ?? []) {
+  for (const l of !o.primary ? [] : (doc.sketch?.leftOut ?? [])) {
     const key = `left:${l.line}`;
-    const said = `Farbaek left out the line through ${l.points.join(", ")}: the sketch was read with it once, with doubt, and an independent check of the sketch doesn't find it drawn.`;
+    // Left out for the other shot of the same post (stage 343): the line the check finds instead is named, as the plan draws it.
+    const other = doc.sketch?.drawing?.lines.find((x) => (l.instead ?? []).includes(x.id) && !(doc.sketch?.leftOut ?? []).some((y) => y.line === x.id))?.points ?? null;
+    const said = other
+      ? `Farbaek left out the line through ${l.points.join(", ")}: an independent check of the sketch finds the line through ${other.join(", ")} drawn instead, ending at the other shot of the same post, and doesn't find this one. The reads that drew it count for that line.`
+      : `Farbaek left out the line through ${l.points.join(", ")}: the sketch was read with it once, with doubt, and an independent check of the sketch doesn't find it drawn.`;
     if (kept.has(key)) out.push({ code: "SKETCH_LEFT_OUT_KEPT", severity: "information", message: `Left out, as you agreed: ${said}`, target: { kind: "project" }, action: "Nothing to do, unless the sketch shows it after all: then put it back.", blocks: [], keep: { key, kept: true } });
     else
       out.push({

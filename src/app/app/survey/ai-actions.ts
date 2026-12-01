@@ -395,7 +395,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   const odd = strangeNumbers(interpretDocument(next, p.data.points));
   const otherJob = looksLikeAnotherJob(odd) ? ` ${odd.strange.length} of the ${odd.total} numbers on it aren't in your survey files: their points may still be to come (add them with Add to this plan), or it may be another job's sketch, or too unclear to read.` : "";
   const crossSaid = crossCheck ? ` ${check ? "Checked again" : "Checked"} by OpenAI's model: ${checkSummary(crossCheck)}` : crossNote;
-  const leftSaid = leftOut > 0 ? ` Farbaek left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} read once with doubt that the check doesn't find drawn, and redrew the plan without ${leftOut === 1 ? "it" : "them"}: put ${leftOut === 1 ? "it" : "any"} back in one press.` : "";
+  const leftSaid = leftOut > 0 ? ` Farbaek left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} that the check doesn't find drawn, and redrew the plan without ${leftOut === 1 ? "it" : "them"}: put ${leftOut === 1 ? "it" : "any"} back in one press.` : "";
   const carriedSaid = carriedOn > 0 ? ` Farbaek carried ${carriedOn === 1 ? "a line" : `${carriedOn} lines`} the sketch draws running on to the next surveyed point straight on, where a check finds ${carriedOn === 1 ? "it" : "them"} drawn or the sketch draws a post or stone there: check ${carriedOn === 1 ? "it" : "them"} on the plan.` : "";
   const checked = (check ? ` ${checkSummary(check)}` : checkNote) + crossSaid + (check ? leftSaid : "") + carriedSaid;
   await end("done", `${record.readings.length} things read${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}, saved as version ${saved.value}.${keptNote}`);

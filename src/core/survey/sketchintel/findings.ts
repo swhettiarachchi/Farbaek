@@ -23,12 +23,21 @@ export function interpretDocument(doc: SurveyDocument, points: readonly SurveyPo
   // Read with the surveyor's corrections of point numbers applied (stage 249, ADR 0257); the reading itself stays as read.
   const corrections = doc.sketch?.corrections ?? [];
   const readings = correctedReadings(doc.sketch?.readings ?? [], corrections);
-  // Without the lines Farbaek left out because the independent check doesn't find them drawn (stage 302, ADR 0308).
-  const out = new Set((doc.sketch?.leftOut ?? []).map((l) => l.line));
-  const kept = out.size === 0 ? raw : { ...raw, lines: raw.lines.filter((l) => !out.has(l.id)) };
+  // Without the lines Farbaek left out because the independent check doesn't find them drawn (stage 302, ADR 0308). One left out for the
+  // other shot of a post (stage 343, ADR 0345) has its reads counted for the line the check finds drawn there instead: the reads drew the
+  // stroke, and differ only on which shot of the post it ends at.
+  const leftOut = doc.sketch?.leftOut ?? [];
+  const out = new Set(leftOut.map((l) => l.line));
+  const readsOf = new Map(raw.lines.flatMap((l) => (l.reads !== undefined ? [[l.id, l.reads] as const] : [])));
+  const standsFor = leftOut.flatMap((l) => (l.instead ?? []).flatMap((id) => (!out.has(id) && readsOf.has(id) && readsOf.has(l.line) ? [{ line: id, leftOut: l.points, reads: readsOf.get(l.line)! }] : [])));
+  const counted = (l: (typeof raw.lines)[number]) => {
+    const by = standsFor.filter((s) => s.line === l.id);
+    return by.length > 0 && l.reads !== undefined ? { ...l, reads: Math.max(l.reads, ...by.map((s) => s.reads)) } : l;
+  };
+  const kept = out.size === 0 ? raw : { ...raw, lines: raw.lines.filter((l) => !out.has(l.id)).map(counted) };
   // With the strokes the surveyor joined in a press (stage 303, ADR 0309): their word, so read as sure. Never counted as a read of its own.
-  // With the lines Farbaek carried on to the surveyed point they reach (stage 342, ADR 0344), where each still ends where it was carried from.
   const joins = (doc.sketch?.joins ?? []).map((j, i) => ({ id: `j${i + 1}`, file: j.file, points: [j.from, j.to], label: "", style: "single" as const, closes: false, certain: true }));
+  // With the lines Farbaek carried on to the surveyed point they reach (stage 342, ADR 0344), where each still ends where it was carried from.
   const carried = carriedDrawing(correctedDrawing(kept, corrections), doc.sketch?.carried ?? [], joins);
   const corrected = carried.drawing;
   const drawing = withBuildingWords(joins.length > 0 ? { ...corrected, lines: [...corrected.lines, ...joins] } : corrected, readings, doc.codes);
@@ -70,7 +79,7 @@ export function interpretDocument(doc: SurveyDocument, points: readonly SurveyPo
   ];
   // Point numbers read with doubt (stage 295 review): reads agreeing never settle a line through one.
   const doubtfulNumbers = readings.filter((r) => r.kind === "point" && r.certain === false).map((r) => ({ file: r.file, label: r.text }));
-  return interpretSketch(drawing, points, doc.codes, { statedM2: stated?.m2 ?? null, widths, roadNames, doubtfulWidths, doubtfulRoadNames, placed: placedNumbers(readings), labels, gates, roadAsCode, doubtfulNumbers, habits: doc.sketchHabits ?? [], settled: doc.sketch?.settled ?? [], words, carried: carried.applied.map((x) => ({ line: x.line, end: x.end, from: x.from, to: x.to, seen: carrySeenWords(x) })) });
+  return interpretSketch(drawing, points, doc.codes, { statedM2: stated?.m2 ?? null, widths, roadNames, doubtfulWidths, doubtfulRoadNames, placed: placedNumbers(readings), labels, gates, roadAsCode, doubtfulNumbers, habits: doc.sketchHabits ?? [], settled: doc.sketch?.settled ?? [], words, standsFor: standsFor.map((s) => ({ line: s.line, leftOut: s.leftOut })), carried: carried.applied.map((x) => ({ line: x.line, end: x.end, from: x.from, to: x.to, seen: carrySeenWords(x) })) });
 }
 
 /**

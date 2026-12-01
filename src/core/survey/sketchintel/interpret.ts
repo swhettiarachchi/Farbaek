@@ -58,6 +58,11 @@ export interface InterpretOptions {
    * saw the line drawn there, in words: each is said on its line, which waits for the surveyor.
    */
   carried?: readonly { line: string; end: "start" | "end"; from: string; to: string; seen: string }[];
+  /**
+   * Lines whose reads count those of a line left out for the other shot of the same post (stage 343, ADR 0345), by the sketch's line and
+   * the numbers of the one left out: said on the line, which waits for the surveyor.
+   */
+  standsFor?: readonly { line: string; leftOut: readonly string[] }[];
   /** The words written along lines where they are on the photo, and the other way a read gave one (stage 314). */
   words?: readonly { text: string; file: string; x: number; y: number; rival?: string; certain?: boolean }[];
   /** Roads read on the sketch written only as a code of the plan's list that could also be short for a road (stage 311): drawn without a name. */
@@ -966,6 +971,13 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       evidence.push(`Carried on from ${c.from} to ${c.to} by Farbaek: the sketch draws the line running on past ${c.from}${off !== null && before ? `, ${c.to} is the next surveyed point straight on (within ${m(off)} of the line from ${before.pointId} through ${c.from}, carried on)` : ""}, and ${c.seen}.`);
     }
     if (carriedOn.length > 0) {
+      level = "check";
+      settled = false;
+    }
+    // Counting the reads of a line left out for the other shot of the same post (stage 343): said, and the line waits for the surveyor's look.
+    const standing = (options.standsFor ?? []).filter((s) => s.line === given.id);
+    for (const s of standing) evidence.push(`The reads that drew the line through ${list(s.leftOut)} count for this one: an independent check of the sketch finds this one drawn instead, ending at the other shot of the same post, so that one was left out.`);
+    if (standing.length > 0) {
       level = "check";
       settled = false;
     }

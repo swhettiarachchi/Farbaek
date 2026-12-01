@@ -12,6 +12,7 @@ import { photoPlaces } from "./placement";
 import { PHOTO_MAX } from "./check-record";
 import { checkItems } from "./verify";
 import { seenFrame } from "./frame";
+import { carriedOnPhoto } from "./carry";
 
 /** The most places one check asks about: far more than a sketch numbers. */
 export const PLACES_LIMIT = 120;
@@ -46,8 +47,10 @@ export function checkPlaces(doc: SurveyDocument, points: readonly SurveyPoint[],
     // In the frame the reader saw the photo in (review of stage 340): a large photo is seen scaled down, and its places are in that frame.
     const seen = size ? seenFrame(size) : null;
     const [w, h] = seen ? [seen.width, seen.height] : [PHOTO_MAX, PHOTO_MAX];
+    // A point a line was carried to is looked at where the sketch's stroke carries on to, not where the fit puts it (stage 343).
+    const carried = carriedOnPhoto(doc, points, file, place);
     for (const p of points) {
-      const at = place(p);
+      const at = carried.get(p.id) ?? place(p);
       const [x, y] = [Math.round(at.x), Math.round(at.y)];
       if (x >= 0 && x <= w && y >= 0 && y <= h) out.push({ point: p.pointId, image, x, y, used: used.has(p.pointId) });
     }

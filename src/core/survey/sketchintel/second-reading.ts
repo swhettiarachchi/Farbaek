@@ -47,10 +47,11 @@ function leaveOut(doc: SurveyDocument, interpretation: SketchInterpretation | nu
   /**
    * Another line the check finds drawn that's this one ending at the other shot of the same post (stage 319): of the same kind, drawn the
    * same way (a dashed roof line never stands for a wall), with the same points but one end, that end within ONE_MARK_M of this one's.
+   * That line, or null.
    */
-  const atOtherShot = (p: LineProposal) =>
-    !p.closed &&
-    lines.some((q) => {
+  const atOtherShot = (p: LineProposal): LineProposal | null => {
+    if (p.closed) return null;
+    const q = lines.find((q) => {
       if (q.id === p.id || q.closed || q.feature !== p.feature || q.dashed !== p.dashed || q.points.length !== p.points.length || verdictOn(q)?.verdict !== "drawn") return false;
       return [q.points, [...q.points].reverse()].some((qs) => {
         const differ = qs.flatMap((x, i) => (x.id === p.points[i]!.id ? [] : [i]));
@@ -59,6 +60,8 @@ function leaveOut(doc: SurveyDocument, interpretation: SketchInterpretation | nu
         return Math.hypot(a.e - b.e, a.n - b.n) <= ONE_MARK_M;
       });
     });
+    return q ?? null;
+  };
   const out: LeftOut[] = [];
   const otherShot = new Set<string>();
   for (const p of lines) {
@@ -74,7 +77,10 @@ function leaveOut(doc: SurveyDocument, interpretation: SketchInterpretation | nu
       const once = !line.certain && (line.reads ?? 1) <= 1;
       if (!once && !shot) continue;
       if (!once) otherShot.add(id);
-      out.push({ line: id, points: line.points.slice(0, 60), note: v.note.slice(0, 200), at: at.toISOString() });
+      // Left out for the other shot (stage 343, ADR 0345): the line the check finds drawn there is named, so the reads that drew this one
+      // count for it. The reads agree on the stroke; they differ only on which shot of the post it ends at, and the check looked there.
+      const instead = shot ? shot.from.filter((x) => /^l\d{1,3}$/.test(x)).slice(0, 4) : [];
+      out.push({ line: id, points: line.points.slice(0, 60), note: v.note.slice(0, 200), at: at.toISOString(), ...(instead.length > 0 ? { instead } : {}) });
     }
   }
   return { list: out.slice(0, Math.max(0, 30 - already.size)), otherShot };
