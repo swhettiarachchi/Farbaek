@@ -3,12 +3,15 @@
  * the paper size of the plan's small lettering whatever the scale. Worked out from the ground every time the sheet is drawn, so a new
  * scale, paper, orientation or sheet of several keeps it on its line and its side. The PDF draws the same strokes.
  */
-import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, clitchTwin, onWell, type Clitch } from "../clitch";
+import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, clitchTwin, onWell, stripTwin, type Clitch } from "../clitch";
 import type { LayerId } from "../document";
 import type { SurveyPoint } from "../parcel";
 import { SYMBOL_R_MM, atPage, drawnAsSides, visible, type DrawCtx } from "./draw";
 
 type Page = [number, number];
+
+/** The room kept round a clitch's strokes from any lettering, paper millimetres. */
+const CLITCH_ROOM_MM = 0.5;
 
 function unit(x: number, y: number): Page {
   const l = Math.hypot(x, y) || 1;
@@ -65,7 +68,8 @@ export function clitchOnPage(ctx: DrawCtx, c: Clitch): { points: Page[]; layer: 
   // On a line drawn double (stage 335): a full S spans both its lines, as a practising surveyor draws one on a road's side; a half on the
   // second line's side reaches past it.
   let reach = h;
-  const twin = clitchTwin(f, leg.leg, c.from);
+  // A reservation strip's posts' line (stage 336) spans the strip the same way.
+  const twin = clitchTwin(f, leg.leg, c.from) ?? stripTwin(ctx.doc, ctx.byId, c.from, c.to);
   if (twin) {
     const gap = (twin.m * 1000) / ctx.v.scale;
     const toward: Page = twin.onLeft ? left : [-left[0], -left[1]];
@@ -90,7 +94,15 @@ function shown(ctx: DrawCtx): { c: Clitch; points: Page[]; layer: LayerId }[] {
  * it): called before the lines are drawn, so every label placed after keeps clear.
  */
 export function reserveClitches(ctx: DrawCtx): void {
-  for (const { points } of shown(ctx)) for (let i = 0; i + 1 < points.length; i += 2) ctx.placer.segment(points[i]!, points[Math.min(i + 2, points.length - 1)]!);
+  // Every stroke of it with a little room round it, so a word never touches the S's tail where it curls beyond its line (stage 337: a
+  // strip's words did, their width being estimated).
+  for (const { points } of shown(ctx))
+    for (let i = 0; i + 1 < points.length; i++) {
+      const [a, b] = [points[i]!, points[i + 1]!];
+      const [ux, uy] = unit(b[0] - a[0], b[1] - a[1]);
+      const [nx, ny] = [-uy * CLITCH_ROOM_MM, ux * CLITCH_ROOM_MM];
+      ctx.placer.add([[a[0] + nx - ux * CLITCH_ROOM_MM, a[1] + ny - uy * CLITCH_ROOM_MM], [b[0] + nx + ux * CLITCH_ROOM_MM, b[1] + ny + uy * CLITCH_ROOM_MM], [b[0] - nx + ux * CLITCH_ROOM_MM, b[1] - ny + uy * CLITCH_ROOM_MM], [a[0] - nx - ux * CLITCH_ROOM_MM, a[1] - ny - uy * CLITCH_ROOM_MM]]);
+    }
 }
 
 /** The plan's clitches, on their lines' layers. Their room was kept by `reserveClitches`. */

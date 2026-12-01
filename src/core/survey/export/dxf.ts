@@ -14,7 +14,7 @@
 import { formatDms, toDms } from "../angles";
 import { bulges, densify } from "../arcs";
 import { curveOfLeg, densifyRing, ringBulges } from "../lotcurves";
-import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, clitchTwin, onWell } from "../clitch";
+import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, clitchTwin, onWell, stripTwin } from "../clitch";
 import { codeOf, entryFor, lookupCode } from "../codes";
 import type { CrsRecord } from "../crs";
 import { legIndex, type LayerId, type SurveyDocument } from "../document";
@@ -408,7 +408,7 @@ export function writeDxf(input: DxfInput): string {
     let centre: [number, number] = [a.e + (b.e - a.e) * c.at, a.n + (b.n - a.n) * c.at];
     // On a line drawn double (stage 335), as on the sheet: a full S spans both lines; a half on the second line's side reaches past it.
     let reach = size;
-    const twin = clitchTwin(leg.featureId ? doc.features.find((f) => f.id === leg.featureId) : undefined, leg.leg, c.from);
+    const twin = clitchTwin(leg.featureId ? doc.features.find((f) => f.id === leg.featureId) : undefined, leg.leg, c.from) ?? stripTwin(doc, byId, c.from, c.to);
     if (twin) {
       const toward: [number, number] = twin.onLeft ? left : [-left[0], -left[1]];
       if (c.kind === "full") {

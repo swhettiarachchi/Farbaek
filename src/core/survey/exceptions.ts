@@ -240,7 +240,7 @@ export interface SurveyException {
   /** Each choice's code and what a line with it is, said: "a live fence", "a wall of a permanent building". */
   habit?: { style: HabitStyle; choices: { code: string; thing: string }[] };
   /** A clitch the sketch draws (stage 333): each reading of it one press, nothing chosen for the surveyor. */
-  clitch?: { offers: ClitchOffer[] };
+  clitch?: { offers: ClitchOffer[]; asked?: boolean };
 }
 
 const BLOCK_WORDS: Record<Finding["blocks"][number], string> = { plan: "the plan", export: "export", approval: "approval" };
@@ -376,7 +376,8 @@ export function exceptionsFor(doc: SurveyDocument, points: readonly SurveyPoint[
       // A plain box the sketch draws at a point: said once as the surveyor's habit (stage 330).
       ...questionHabitOffer(doc, f),
       // A clitch the sketch draws (stage 333): added as read, in one press.
-      ...(f.clitch && f.code === "SKETCH_CLITCH" ? { clitch: f.clitch } : {}),
+      // A boundary line with no clitch said (stage 337): asked the same way, every choice one press.
+      ...(f.clitch && (f.code === "SKETCH_CLITCH" || f.code === "CLITCH_UNSAID") ? { clitch: { ...f.clitch, asked: f.code === "CLITCH_UNSAID" } } : {}),
     });
   }
   return out;

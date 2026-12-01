@@ -106,12 +106,13 @@ export function JoinPoints({ projectId, baseVersion, pairs, join, readOnly }: { 
  * The clitch a sketch draws, added as the reads saw it (stage 333, ADR 0336): one button for each reading, the one most reads gave first,
  * none chosen. The server adds only what the card offers now.
  */
-export function AddReadClitch({ projectId, baseVersion, offers, readOnly }: { projectId: string; baseVersion: number; offers: readonly ClitchOffer[]; readOnly: string | null }) {
+export function AddReadClitch({ projectId, baseVersion, offers, asked = false, readOnly }: { projectId: string; baseVersion: number; offers: readonly ClitchOffer[]; asked?: boolean; readOnly: string | null }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const unsaved = usePlanUnsaved();
-  const several = offers.length > 1;
+  // A boundary line the sketch says nothing about (stage 337): every choice, none counted as a read.
+  const several = !asked && offers.length > 1;
   const run = (o: ClitchOffer) =>
     start(async () => {
       const r = await addSketchClitchAction({ projectId, baseVersion, from: o.from, to: o.to, kind: o.kind, ...(o.side ? { side: o.side } : {}) });
@@ -121,12 +122,12 @@ export function AddReadClitch({ projectId, baseVersion, offers, readOnly }: { pr
     });
   return (
     <div className="grid gap-1.5">
-      {several ? <p className="text-sm text-ink-2">The reads don&apos;t settle it: choose the one the sketch draws.</p> : null}
+      {several ? <p className="text-sm text-ink-2">The reads don&apos;t settle it: choose the one the sketch draws.</p> : asked ? <p className="text-sm text-ink-2">Choose the one your plan shows.</p> : null}
       <div className="flex flex-wrap gap-2">
         {offers.map((o) => (
           <button key={`${o.kind}:${o.side ?? ""}`} type="button" onClick={() => run(o)} disabled={pending || readOnly !== null || unsaved} className={buttonClasses("secondary", "sm", "w-fit")}>
             <CheckCircleIcon size={16} weight="bold" aria-hidden />
-            {pending ? "Adding…" : `Add it: ${o.words}${several ? ` (${o.reads} ${o.reads === 1 ? "read" : "reads"})` : ""}`}
+            {pending ? "Adding…" : `${asked ? "Add" : "Add it"}: ${o.words}${several ? ` (${o.reads} ${o.reads === 1 ? "read" : "reads"})` : ""}`}
           </button>
         ))}
       </div>

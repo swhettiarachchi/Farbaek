@@ -116,8 +116,8 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
         {/* Keyed by the version, so a newer version clears a card's old answer (stage 303). */}
         {e.confirm ? <ConfirmItem key={`${e.confirm}@${baseVersion}`} projectId={projectId} baseVersion={baseVersion} keyId={e.confirm} confirmed={false} readOnly={readOnly} /> : null}
         {e.habit ? <HabitChoice projectId={projectId} baseVersion={baseVersion} style={e.habit.style} choices={e.habit.choices} readOnly={readOnly} /> : null}
-        {e.keep ? <KeepAsSurveyed key={`${e.keep.key}@${baseVersion}`} projectId={projectId} baseVersion={baseVersion} keyId={e.keep.key} kept={e.keep.kept} readOnly={readOnly} {...(e.leftOut ? { label: "Leave it out" } : e.join ? { label: "It isn't drawn" } : e.code === "SKETCH_OTHER_JOB" ? { label: "It's this job's sketch" } : e.code === "SKETCH_CLITCH" ? { label: "Leave it off" } : {})} /> : null}
-        {e.clitch ? <AddReadClitch projectId={projectId} baseVersion={baseVersion} offers={e.clitch.offers} readOnly={readOnly} /> : null}
+        {e.keep ? <KeepAsSurveyed key={`${e.keep.key}@${baseVersion}`} projectId={projectId} baseVersion={baseVersion} keyId={e.keep.key} kept={e.keep.kept} readOnly={readOnly} {...(e.leftOut ? { label: "Leave it out" } : e.join ? { label: "It isn't drawn" } : e.code === "SKETCH_OTHER_JOB" ? { label: "It's this job's sketch" } : e.code === "SKETCH_CLITCH" ? { label: "Leave it off" } : e.code === "CLITCH_UNSAID" || e.code === "CLITCH_NONE_KEPT" ? { label: "No clitch here" } : {})} /> : null}
+        {e.clitch ? <AddReadClitch projectId={projectId} baseVersion={baseVersion} offers={e.clitch.offers} asked={e.clitch.asked === true} readOnly={readOnly} /> : null}
         {e.join ? <JoinPoints projectId={projectId} baseVersion={baseVersion} pairs={e.join.pairs} join={!e.join.made} readOnly={readOnly} /> : null}
         {e.leftOut ? <PutBackLine projectId={projectId} baseVersion={baseVersion} line={e.leftOut.line} readOnly={readOnly} /> : null}
         {e.step && e.step !== "plan" ? (

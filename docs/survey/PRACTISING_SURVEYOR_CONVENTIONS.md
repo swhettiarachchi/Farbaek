@@ -60,10 +60,12 @@ The gaps were measured on the print photo and checked against the field data:
 | **A full clitch** across a line: both lands' together | | confirmed | Stage 332 |
 | **A building in a lot, a well (lida):** full | | confirmed | The editor offers full only; a half on one is warned of |
 | **North wall 2 to 4: one line, MW, a half clitch outside (Lot 5's side)** | The sketch: two strokes with a whole S on the outer stroke, MW beside it | confirmed: "field notes double line with a full clitch; the plan a single line with a half clitch" (owner, 2026-12-01) | An S read on a wall the sketch draws double is a half on the side of the stroke it's on, drawn as sketched when the reads agree (stage 335) |
-| **South wall 1 to 5: a half clitch outside (Lot 7's side)** | The sketch: MW near 6 with a short second stroke; one read saw a mark there | confirmed it should have one (owner: "my father forgot to include this symbol"; the print photo shows a small hook on Lot 7's side) | A mark read there is put on 1 to 5 by its place and asked (stage 334) |
-| **Each road side: a full clitch across both lines,** beside WF | | measured | A full clitch on a line drawn double spans both its lines (stage 335) |
+| **South wall 1 to 5: a half clitch outside (Lot 7's side)** | The sketch: MW near 6 with a short second stroke and no S (looked at closely, 2026-12-01); one read saw a mark there | confirmed it should have one (owner: "my father forgot to include this symbol"; the print photo shows a small hook on Lot 7's side) | Asked: every boundary wall or fence without a clitch is a question (stage 337) |
+| **Each road side: a full clitch across both lines,** beside WF | The sketch draws no S on either side of the road | measured | Asked, as above. A full one spans both lines, on a line drawn double (stage 335) and on a strip's posts' line (stage 337) |
 | **Past the land side's corners: MW with a full clitch** (the neighbours' walls) | | confirmed not needed: neighbours' walls and details aren't drawn, only the boundary (owner, 2026-12-01) | To be left off (stage 335's Next) |
-| **East side 4 to 5 (WF, a neighbour's land): no clitch** | | measured | Nothing added |
+| **East side 4 to 5 (WF, a neighbour's land): no clitch** | | measured | Asked like the rest; "No clitch here" is kept and said (stage 337) |
+
+**What the sketch shows, looked at closely (2026-12-01).** One S, on the north wall's outer stroke beside MW. His print has four: the halves on the north and south walls, and a full one across each side of the road. The sketch doesn't always carry a clitch his plan has, so Farbaek asks about every boundary line without one, and never draws one by itself.
 
 ## Marks at points
 
