@@ -11,6 +11,7 @@
  */
 import { BEARING_CONVENTION, formatDms, toDms } from "../angles";
 import { drawClitches, reserveClitches } from "./clitches";
+import { drawStrips } from "./strips";
 import { drawDimensions } from "./dimensions";
 import { codeOf, codesAreCommonList, entryFor, lookupCode } from "../codes";
 import type { CrsRecord } from "../crs";
@@ -464,6 +465,8 @@ function composePanel(input: ComposeInput): ComposedSheet {
     drawLots(ctx, input.lots, { legLabels: doc.settings.faceDimensions, highlight: doc.sheet.extractOf || null, secondDecimals: doc.settings.secondDecimals, distanceDecimals: doc.settings.distanceDecimals, scheduled: input.scheduledLegs?.keys });
     drawCorners(ctx, input.lots, { numbers: true, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);
+    // Reservation strips (stage 336, ADR 0339): the posts' line inside each, and its words outside.
+    drawStrips(ctx);
     // The surveyor's clitches (stage 332, ADR 0335), across their lines and wells, before the numbers and words, which keep clear of them.
     drawClitches(ctx);
     drawSketchNumbers(ctx, input.lots, { corners: false });
@@ -795,6 +798,11 @@ export function overleafPages(input: ComposeInput, st: OverleafStyle): SheetPage
 
   const seen = new Set<string>();
   const corners = usable.flatMap((r) => r.parcel!.vertices).filter((v) => (seen.has(v.id) ? false : (seen.add(v.id), true)));
+  // A reservation strip's corners (stage 336) are worked out, not surveyed: said in their row, with the strip's posts after them.
+  const strips = (doc.strips ?? []).filter((x) => x.corners.some((c) => seen.has(c)));
+  const madeAt = new Set(strips.flatMap((x) => x.corners));
+  const byId = new Map(input.points.map((q) => [q.id, q]));
+  const posts = strips.flatMap((x) => [x.from, x.to]).filter((id) => !seen.has(id) && (seen.add(id), true)).flatMap((id) => byId.get(id) ?? []);
   heading("Coordinates of the corners");
   table(
     [
@@ -804,8 +812,12 @@ export function overleafPages(input: ComposeInput, st: OverleafStyle): SheetPage
       { title: "Elevation (m)", x: left + span * 0.84, anchor: "end" },
       { title: "Code", x: right, anchor: "end" },
     ],
-    corners.map((p) => [p.pointId, fmt(p.e, 3), fmt(p.n, 3), p.z === null ? "" : fmt(p.z, 3), p.code ?? ""]),
+    [...corners, ...posts].map((p) => [p.pointId, fmt(p.e, 3), fmt(p.n, 3), p.z === null ? "" : fmt(p.z, 3), madeAt.has(p.id) ? "worked out" : (p.code ?? "")]),
   );
+  for (const x of strips) {
+    const name = (id: string) => byId.get(id)?.pointId ?? "?";
+    paragraph(`${name(x.corners[0])} and ${name(x.corners[1])} are worked out at the outer edge of the reservation strip along ${name(x.from)} to ${name(x.to)} (${x.label || "a reservation"}), ${fmt(x.m, 2)} m outside the posts, from ${x.source}: not surveyed.`);
+  }
 
   heading("Extent");
   const total = entireAreaM2(input.lots);

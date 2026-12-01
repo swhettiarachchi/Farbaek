@@ -42,9 +42,10 @@ describe("comparing with the surveyor's own plan", () => {
     expect(e.lines.map((l) => l.found)).toEqual(["yes", "yes", "yes", "yes", "no"]);
     expect(e.lines[0]!.by).toEqual([idOf("l1")]);
     expect(e.lot.missingOff).toEqual([{ point: "6", offM: expect.closeTo(0.03, 6) }]);
-    // The inner line and the neighbours' walls aren't on this reference; the strip's top (31 to 32) is one of its lot's sides.
-    expect(e.extra.map((x) => x.id)).toEqual([idOf("l6"), idOf("l8"), idOf("l9")]);
-    expect(e.score.lines).toBe("4 of 5 reference lines drawn in full, 0 in part, 3 extra");
+    // The inner line isn't on this reference; the strip's top (31 to 32) is one of its lot's sides. The neighbours' walls (44 to 40, 32 to
+    // 64) aren't drawn at all since stage 336: only the boundary is, as the surveyor said.
+    expect(e.extra.map((x) => x.id)).toEqual([idOf("l6")]);
+    expect(e.score.lines).toBe("4 of 5 reference lines drawn in full, 0 in part, 1 extra");
   });
 
   it("joins a reference line from several drawn lines, says which of its points they pass without a stop, and what's left undrawn", () => {

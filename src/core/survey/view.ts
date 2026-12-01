@@ -48,9 +48,10 @@ export interface PlanView {
 export function buildPlan(input: PlanInput): PlanView {
   const crs = crsById(input.crsId);
   const doc = input.document;
-  // Lines' constructed corners (ADR 0270), worked out from the surveyed points; lots are computed from surveyed points only.
+  // Constructed corners (ADR 0270), worked out from the surveyed points. A lot's corners are surveyed, except at a reservation strip's
+  // outer edge (stage 336, ADR 0339), worked out from them; the checks stop any other constructed corner in a lot.
   const points = withConstructed(input.points, doc);
-  const lots = computeLots(input.points, doc.lots);
+  const lots = computeLots(points, doc.lots);
   const single = doc.sheet.extractOf ? lots.lots.find((r) => r.lot.id === doc.sheet.extractOf) : lots.lots.length === 1 ? lots.lots[0] : undefined;
   const parcel = single?.parcel ?? null;
   const sheet = composeSheet({ template: SRI_LANKA_CADASTRAL_V1, document: doc, points, lots, crs, crsConfirmation: input.crsConfirmation, surveyor: input.surveyor, approval: input.approval, version: input.version });

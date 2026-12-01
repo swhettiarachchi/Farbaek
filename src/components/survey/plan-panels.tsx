@@ -133,6 +133,12 @@ export function describeSelection(entity: string | null, plan: ReturnType<typeof
     const num = (id: string) => points.find((x) => x.id === id)?.pointId ?? "?";
     return { title: "Words on the plan", rows: [["Words", t.text], ["Where", t.along ? `Along ${num(t.at)} to ${num(t.along)}` : `Beside ${num(t.at)}`]], note: "Drag them on the sheet to move them. Nothing is measured from them." };
   }
+  if (entity.startsWith("strip:")) {
+    const s = (doc.strips ?? []).find((x) => `strip:${x.id}` === entity);
+    if (!s) return null;
+    const num = (id: string) => points.find((x) => x.id === id)?.pointId ?? "?";
+    return { title: "Reservation strip", rows: [["Along", `${num(s.from)} to ${num(s.to)}`], ["Width", `${s.m.toFixed(2)} m`], ["From", s.source]], note: "The lot runs to its outer edge; the posts' line is drawn inside it." };
+  }
   if (entity.startsWith("clitch:")) {
     const c = (doc.clitches ?? []).find((x) => `clitch:${x.id}` === entity);
     if (!c) return null;

@@ -9,8 +9,10 @@ import type { HabitStyle } from "./sketchintel/classify";
 import { accountFinding } from "./sketchintel/account";
 import { fitArc } from "./arcs";
 import { sketchCheckFindings } from "./sketchintel/verify";
+import { neighbourFindings } from "./sketchintel/neighbours";
 import { cornerFits, neighbours } from "./construct";
 import { clitchFindings } from "./clitch-checks";
+import { stripFindings } from "./strips";
 import { sketchClitchFindings, type ClitchOffer } from "./sketchintel/clitch-reads";
 import { sketchFindings } from "./autosurvey/sketch";
 import { interpretDocument, sketchQuestionFindings } from "./sketchintel/findings";
@@ -441,7 +443,9 @@ export function checkSurvey(input: QcInput): Finding[] {
         ? `Between ${num(c.from)} and ${num(c.to)}, square to the line ${num(c.ref[0])} to ${num(c.ref[1])}.`
         : c.kind === "meet"
           ? `${c.name}, where the line ${num(c.a[0])} to ${num(c.a[1])} meets the line ${num(c.b[0])} to ${num(c.b[1])}.`
-          : `${c.name}, ${m(c.along)} ${c.along < 0 ? "back from" : "along"} ${num(c.from)} to ${num(c.toward)}${c.out !== 0 ? `, then ${m(c.out)} square off it to its ${c.out > 0 ? "left" : "right"}` : ""}: measured by tape and typed by hand.`;
+          : c.kind === "strip"
+            ? `${c.name}, at the outer edge of a reservation strip ${m(c.out)} off ${num(c.corner)} to ${num(c.along)}.`
+            : `${c.name}, ${m(c.along)} ${c.along < 0 ? "back from" : "along"} ${num(c.from)} to ${num(c.toward)}${c.out !== 0 ? `, then ${m(c.out)} square off it to its ${c.out > 0 ? "left" : "right"}` : ""}: measured by tape and typed by hand.`;
     add({
       code: "CONSTRUCTED_CORNERS",
       severity: "warning",
@@ -464,6 +468,8 @@ export function checkSurvey(input: QcInput): Finding[] {
       add({ code: "DIMENSION_MISSING_POINTS", severity: "error", message: "A dimension line uses points that no longer exist.", target: { kind: "project" }, action: "Remove it, or add it again between surveyed points.", blocks: ["export", "approval"] });
   // Clitches (stage 332, ADR 0335): one that can't be drawn, a half on a building, two that disagree; said, never settled.
   for (const f of clitchFindings(doc, points)) add(f);
+  // Reservation strips (stage 336, ADR 0339): each said, one that can't be drawn stops the plan, and no other worked-out lot corner.
+  for (const f of stripFindings(doc, points)) add(f);
   // The clitches the sketch draws (stage 333, ADR 0336): offered for a press, never drawn by themselves.
   for (const f of sketchClitchFindings(doc, points)) add(f);
   for (const r of doc.roads) {
@@ -588,6 +594,8 @@ export function checkSurvey(input: QcInput): Finding[] {
   out.push(...sketchQuestionFindings(interpretDocument(doc, points), doc));
   // An independent check of the plan against the sketch (ADR 0271): its doubts and the lines it found missing, from the plan as it is now.
   out.push(...sketchCheckFindings(doc, points));
+  // Neighbours' lines the sketch draws that the plan leaves off, as a plan shows only the boundary (stage 336, ADR 0339): said.
+  out.push(...neighbourFindings(doc, points));
   // Farbaek's own audit of the lots it drew (stage 313, ADR 0317): a lot the evidence says can't be right is a must-fix.
   out.push(...auditFindings(doc, points));
   // Everything read on the sketch, accounted for (stage 315, ADR 0319): what each reading became, and what nothing used, named.

@@ -16,6 +16,7 @@ import { numberKey } from "./corrected";
 import type { SurveyPoint } from "../parcel";
 import type { Finding } from "../qc";
 import { CHECK_LIMITS, type SketchCheck } from "./check-record";
+import { landRings, neighbourCut } from "./neighbours";
 
 export { CHECK_LIMITS, sketchCheckSchema, type SketchCheck } from "./check-record";
 
@@ -34,6 +35,12 @@ export function checkItems(doc: SurveyDocument, points: readonly SurveyPoint[]):
   const num = new Map(points.map((p) => [p.id, p.pointId]));
   // A square corner as the sketch's word for it; a meeting or an offset by the name the surveyor gave it.
   const made = new Map((doc.constructed ?? []).map((c) => [c.id, c.kind === "square" ? "corner" : c.name]));
+  // A lot's corner at a reservation strip's edge (stage 336) as the post the sketch numbers there: the sketch draws the posts.
+  for (const s of doc.strips ?? []) {
+    const [a, b] = [num.get(s.from), num.get(s.to)];
+    if (a !== undefined) made.set(s.corners[0], a);
+    if (b !== undefined) made.set(s.corners[1], b);
+  }
   const numbers = (ids: readonly string[]) => {
     const out = ids.map((id) => made.get(id) ?? num.get(id));
     return out.every((x): x is string => typeof x === "string") ? out : null;
@@ -137,6 +144,28 @@ export function acceptCheck(answer: SketchCheckReply, items: readonly CheckItem[
 }
 
 /** Whether a line through these numbers, in order, is on the plan: as one of its items' runs of consecutive numbers, either way round. */
+/**
+ * Whether a line by point numbers is a neighbour's, all of it or beyond the part the plan draws (stage 336, ADR 0339): its legs the plan
+ * draws or the reading left off as a neighbour's, or the rule in neighbours.ts says so from where its points are.
+ */
+function neighbourLine(doc: SurveyDocument, points: readonly SurveyPoint[], items: readonly CheckItem[]): (numbers: readonly string[]) => boolean {
+  const leg = (a: string, b: string) => [a, b].sort().join("|");
+  const left = new Set((doc.sketch?.neighbours ?? []).flatMap((l) => l.points.slice(0, -1).map((p, i) => leg(p, l.points[i + 1]!))));
+  const rings = landRings(doc, points);
+  const byNumber = new Map<string, SurveyPoint | null>();
+  for (const p of points) byNumber.set(p.pointId, byNumber.has(p.pointId) ? null : p);
+  return (numbers) => {
+    const real = numbers.filter((n) => n !== "corner");
+    if (real.length < 2) return false;
+    const legs = real.slice(0, -1).map((p, i) => leg(p, real[i + 1]!));
+    if (left.size > 0 && legs.every((l, i) => left.has(l) || onPlan([real[i]!, real[i + 1]!], items))) return true;
+    const pts = real.map((n) => byNumber.get(n));
+    if (!pts.every((q): q is SurveyPoint => Boolean(q))) return false;
+    const cut = neighbourCut(pts, rings);
+    return cut !== null && (cut.drop || onPlan(real.slice(cut.keep[0], cut.keep[1] + 1), items));
+  };
+}
+
 function onPlan(numbers: readonly string[], items: readonly CheckItem[]): boolean {
   const legs = (ps: readonly string[], closed: boolean) => {
     const out = new Set<string>();
@@ -194,8 +223,11 @@ export function sketchCheckFindings(doc: SurveyDocument, points: readonly Survey
   });
   // A line the check found that the plan doesn't draw, between surveyed points only (a number that isn't surveyed can't be drawn).
   const surveyed = new Set(points.map((p) => p.pointId));
+  const neighbours = neighbourLine(doc, points, items);
   check.missing.forEach((m, i) => {
     if (onPlan(m.points, items) || !m.points.every((p) => p === "corner" || surveyed.has(p))) return;
+    // A neighbour's line, left off because a plan shows only the boundary (stage 336): said on its own, never asked for back.
+    if (neighbours(m.points)) return;
     const key = `check:m${i}`;
     const said = `An independent check of the sketch found a line the plan doesn't draw: ${m.points.join(" to ")}${m.label ? ` (${m.label})` : ""}.`;
     if (kept.has(key)) out.push({ code: "SKETCH_CHECK_KEPT", severity: "information", message: `Kept as drawn: ${said}`, target: { kind: "project" }, action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });

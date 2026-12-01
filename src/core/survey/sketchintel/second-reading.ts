@@ -142,7 +142,7 @@ export function withSecondReading(doc: SurveyDocument, points: readonly SurveyPo
     after = interpretDocument(candidate, points);
     if (lots(after) < lots(before)) return unchanged;
   }
-  const redrawn = redrawFromCorrection(candidate, before, after);
+  const redrawn = redrawFromCorrection(candidate, before, after, points);
   return { document: redrawn.document, leftOut: chosen, removed: redrawn.removed, added: redrawn.added };
 }
 
@@ -210,6 +210,6 @@ export function withLinePutBack(doc: SurveyDocument, points: readonly SurveyPoin
   const leftOut = sketch.leftOut.filter((l) => l.line !== line);
   const back: SurveyDocument = { ...doc, sketch: { ...sketch, ...(leftOut.length > 0 ? { leftOut } : { leftOut: [] }) }, kept: doc.kept.filter((k) => k !== `left:${line}`) };
   const after = interpretDocument(back, points);
-  const redrawn = redrawFromCorrection(back, before, after);
+  const redrawn = redrawFromCorrection(back, before, after, points);
   return { document: redrawn.document, leftOut: [], removed: redrawn.removed, added: redrawn.added };
 }

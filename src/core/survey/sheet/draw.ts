@@ -352,7 +352,10 @@ function lotSides(ctx: DrawCtx): [SurveyPoint, SurveyPoint][] {
     .flatMap((l) => {
       const ring = l.points.map((id) => ctx.byId.get(id)).filter((p): p is SurveyPoint => Boolean(p));
       // A lot missing a point isn't drawn (the checks stop it), so none of its sides stands for a line.
-      return ring.length >= 3 && ring.length === l.points.length ? ring.map((p, i) => [p, ring[(i + 1) % ring.length]!] as [SurveyPoint, SurveyPoint]) : [];
+      if (ring.length < 3 || ring.length !== l.points.length) return [];
+      // A reservation strip's outer edge (stage 336) stands for no line: the posts' line beside it is the strip's inner edge, drawn as itself.
+      const edges = new Set((ctx.doc.strips ?? []).filter((s) => s.lot === l.id).map((s) => [...s.corners].sort().join("|")));
+      return ring.map((p, i) => [p, ring[(i + 1) % ring.length]!] as [SurveyPoint, SurveyPoint]).filter(([p, q]) => !edges.has([p.id, q.id].sort().join("|")));
     });
 }
 
@@ -812,11 +815,15 @@ function insidePage(x: number, y: number, ring: [number, number][]): boolean {
 export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boolean; circles: boolean }): void {
   const { doc } = ctx;
   const seen = new Map<string, { p: SurveyPoint; centres: [number, number][] }>();
+  // A reservation strip's corner (stage 336) is worked out, with no number or mark of its own: its post is circled and numbered instead.
+  const post = stripPosts(doc);
   for (const r of lots.lots) {
     const p = r.parcel;
     if (!p) continue;
     const c = atPage(ctx, p.labelAt);
-    for (const v of p.vertices) {
+    for (const v0 of p.vertices) {
+      const v = post.has(v0.id) ? ctx.byId.get(post.get(v0.id)!) : v0;
+      if (!v) continue;
       const s = seen.get(v.id) ?? { p: v, centres: [] };
       s.centres.push(c);
       seen.set(v.id, s);
@@ -925,13 +932,19 @@ export function drawSketchNumbers(ctx: DrawCtx, lots: PlanLots, opts: { corners:
   // Each lot corner, with the middles of the lots it belongs to: with `corners`, every corner is numbered, the sketch's numbered or not, away
   // from its lots first as a corner's label is.
   const corners = new Map<string, [number, number][]>();
+  // A reservation strip's corner (stage 336) has no number of its own: its post is numbered as the corner instead.
+  const post = stripPosts(doc);
   for (const r of lots.lots) {
     if (!r.parcel) continue;
     const c = atPage(ctx, r.parcel.labelAt);
-    for (const v of r.parcel.vertices) corners.set(v.id, [...(corners.get(v.id) ?? []), c]);
+    for (const v of r.parcel.vertices) {
+      const id = post.get(v.id) ?? v.id;
+      corners.set(id, [...(corners.get(id) ?? []), c]);
+    }
   }
   const drawn = pointsOnLines(doc, true);
   for (const id of [...new Set([...ctx.written, ...(opts.corners ? corners.keys() : [])])].sort()) {
+    if (post.has(id)) continue;
     const p = ctx.byId.get(id);
     // A point the plan draws: on a line, a road's edge or a symbol, or a mark drawn by its code (drawLoosePoints).
     if (!p || (corners.has(id) ? !opts.corners : !(drawn.has(id) || (visible(doc, "BOUNDARY_MARKS") && drawnAsMark(doc, p))))) continue;
@@ -1005,9 +1018,16 @@ export function pointsOnLines(doc: SurveyDocument, shown: boolean): Set<string> 
   const on = (l: LayerId) => !shown || visible(doc, l);
   return new Set([
     ...doc.features.filter((f) => on(f.layer)).flatMap((f) => f.points),
+    // A reservation strip's posts (stage 336): its inner edge, drawn on the lots' layer.
+    ...(on("BOUNDARY") ? (doc.strips ?? []).flatMap((s) => [s.from, s.to]) : []),
     ...(on("ROADS") ? doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]) : []),
     ...(on("BOUNDARY_MARKS") ? (doc.symbols ?? []).map((s) => s.point) : []),
   ]);
+}
+
+/** Each reservation strip's worked-out corner (stage 336, ADR 0339) with its post, by id: where a number or a mark belongs instead. */
+export function stripPosts(doc: Pick<SurveyDocument, "strips">): Map<string, string> {
+  return new Map((doc.strips ?? []).flatMap((s) => [[s.corners[0], s.from] as const, [s.corners[1], s.to] as const]));
 }
 
 /** A mark drawn as a dot alone, with no code beside it (stage 329): a boundary stone. Only a mark: a symbol or line keeps its own look. */

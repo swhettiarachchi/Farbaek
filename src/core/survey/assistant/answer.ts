@@ -8,6 +8,7 @@
  */
 import { lotName, unreviewed, type SurveyDocument } from "../document";
 import { arpClassic, hectares } from "../formats";
+import { withConstructed } from "../construct";
 import { computeLots } from "../lots";
 import type { SurveyPoint } from "../parcel";
 import { autoDoubt, doubtContext } from "../exceptions";
@@ -66,7 +67,8 @@ const KEY_FIELDS: [keyof SurveyDocument["sheet"], string][] = [
 
 export function answer(op: Extract<PlanOp, { kind: "answer" }>, input: AnswerInput): Answer {
   const { doc, points } = input;
-  const plan = computeLots(points, doc.lots);
+  // A lot running to a reservation strip's edge (stage 336) is measured there, as the plan draws it.
+  const plan = computeLots(withConstructed(points, doc), doc.lots);
   const decimals = doc.settings.perchDecimals;
   switch (op.topic) {
     case "total_area": {

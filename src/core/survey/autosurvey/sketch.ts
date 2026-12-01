@@ -227,6 +227,15 @@ export const sketchRecordSchema = z.object({
     )
     .max(60)
     .optional(),
+  /**
+   * Neighbours' lines the sketch draws that Farbaek left off (stage 336, ADR 0339): a wall or fence carrying on from a corner of the land,
+   * outside it. A plan shows only the boundary between this land and theirs. Kept with the reading, by point numbers and words, so the plan
+   * says so and an independent check doesn't ask for them back. Absent until the first.
+   */
+  neighbours: z
+    .array(z.object({ points: z.array(short(32)).min(2).max(60), label: short(40) }))
+    .max(30)
+    .optional(),
 });
 export type SketchRecord = z.infer<typeof sketchRecordSchema>;
 
