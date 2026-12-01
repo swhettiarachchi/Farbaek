@@ -4,7 +4,7 @@
  * number written beside it. The check gets the whole photos and, after them, enlarged crops of the photo round each such place, as a
  * surveyor looks with a glass.
  *
- * The places, in a photo's own pixels: the writing along each wall, fence and drain the plan draws (where the sketch's reading of it is
+ * The places, in the frame the reader saw each photo in (frame.ts): the writing along each wall, fence and drain the plan draws (where the sketch's reading of it is
  * written, else the middle of its longest leg), then each lot corner and each marked point, where the plan over the sketch puts them
  * (ADR 0342). Places close together share one crop. Only where to look: nothing on the plan comes from a crop.
  */
@@ -50,6 +50,8 @@ export function closeUpPlaces(doc: SurveyDocument, points: readonly SurveyPoint[
   files.forEach((file, image) => {
     const o = planOnSketch(doc, points, file);
     if (!o) return;
+    // Only places on this photo (review of stage 340): the fit puts every point somewhere, a point drawn on another photo off this one.
+    const on = (q: XY) => !o.size || (q[0] >= 0 && q[1] >= 0 && q[0] <= o.size.width && q[1] <= o.size.height);
     // The writing read along lines on this photo, where it's written.
     const written = sketch.readings.filter((r) => r.file === file && r.photo && (r.kind === "feature" || r.kind === "road")).map((r) => ({ at: [r.photo!.x, r.photo!.y] as XY, text: r.text.trim().toLowerCase() }));
     for (const l of o.lines) {
@@ -63,10 +65,12 @@ export function closeUpPlaces(doc: SurveyDocument, points: readonly SurveyPoint[
       const legs = l.at.slice(0, -1).map((a, i) => [a, l.at[i + 1]!] as const);
       const longest = legs.reduce((x, y) => (dist(y[0], y[1]) > dist(x[0], x[1]) ? y : x), legs[0]!);
       const at: XY = near ?? [Math.round((longest[0][0] + longest[1][0]) / 2), Math.round((longest[0][1] + longest[1][1]) / 2)];
+      if (!on(at)) continue;
+      // Named by its numbers only, never by the plan's code: the crop is there to read that code afresh (review of stage 340).
       const through = f.points.map((id) => numbers.get(id) ?? "corner").join(", ");
-      words.push({ image, x: at[0], y: at[1], what: `the writing along the ${f.code.trim() || "line"} through ${through}` });
+      words.push({ image, x: at[0], y: at[1], what: `the writing along the line through ${through}` });
     }
-    for (const p of o.points) if (corners.has(p.label) || marked.has(p.label)) marks.push({ image, x: p.at[0], y: p.at[1], what: `point ${p.label}` });
+    for (const p of o.points) if ((corners.has(p.label) || marked.has(p.label)) && on(p.at)) marks.push({ image, x: p.at[0], y: p.at[1], what: `point ${p.label}` });
   });
   // One crop for places close together on one photo: its words say each.
   const out: CloseUpPlace[] = [];

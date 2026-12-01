@@ -431,7 +431,7 @@ export async function checkSketchAgainAction(form: FormData): Promise<SketchChec
   const items = checkItems(doc, p.data.points);
   const checkSource = { family: "anthropic" as const, create: (s: { model: string }) => createAnthropicSketchChecker({ model: s.model, client: p.client }) };
   const places = checkPlaces(doc, p.data.points, images.map((im) => im.name));
-  const closeUps = await cutCloseUps(images, closeUpPlaces(doc, p.data.points, images.map((im) => im.name))).catch(() => []);
+  const closeUps = items.length > 0 ? await cutCloseUps(images, closeUpPlaces(doc, p.data.points, images.map((im) => im.name))).catch(() => []) : [];
   const input = { orgId: p.common.orgId, userId: p.common.userId, projectId, images, items, now: new Date(), places, closeUps };
   const [c, x] = await Promise.all([checkPlanAgainstSketch(p.ai.deps, checkSource, input), secondKey ? checkPlanAgainstSketch(p.ai.deps, checkSource, input, { checker: createOpenAiSketchChecker({ key: secondKey }) }) : Promise.resolve(null)]);
   if (!c.ok && !x?.ok) return { status: "error", message: `${c.message}${x ? ` The second check by OpenAI's model didn't run either: ${x.message}` : ""}` };

@@ -169,8 +169,8 @@ export async function checkPlanAgainstSketch(
   const checker = opts.checker ?? source.create(TIERS.indexOf(choice.tier) < TIERS.indexOf("standard") ? { ...choice, model: tierModels(source.family, platformModels())["standard"] } : choice);
   const places = input.places ?? [];
   const closeUps = input.closeUps ?? [];
-  // A close-up is about a fifth of a photo as input (stage 340).
-  const promptTokens = approxTokens(SKETCH_CHECK_PROMPT) + approxTokens(sketchCheckMessage(images, items, places, closeUps)) + SKETCH_TOKENS_PER_IMAGE * images.length + Math.ceil((SKETCH_TOKENS_PER_IMAGE * closeUps.length) / 2);
+  // A close-up is up to 900 pixels square, about two thirds of a photo as input (stage 340).
+  const promptTokens = approxTokens(SKETCH_CHECK_PROMPT) + approxTokens(sketchCheckMessage(images, items, places, closeUps)) + SKETCH_TOKENS_PER_IMAGE * images.length + Math.ceil(SKETCH_TOKENS_PER_IMAGE * 0.7 * closeUps.length);
   const reserved = await reserveMetered(deps, metering.value, { orgId: input.orgId, userId: input.userId, taskId: null, operation: "survey_read", units: reserveUnits(checker.model, promptTokens + 500, checker.maxOutputTokens), manual: MANUAL_SKETCH_READ });
   if (!reserved.ok) return reserved;
   const outcome = await checker.check(images, items, undefined, places, closeUps).catch((): SketchCheckOutcome => ({ ok: false, failure: "PROVIDER_ERROR", usage: null }));

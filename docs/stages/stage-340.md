@@ -13,9 +13,19 @@ The owner said yes to an image library on the server, so the check can look clos
 - **`server/survey/close-ups.ts`:** each crop three times larger, cut on Farbaek's server. sharp is loaded only when cutting, and any failure costs only the close-ups.
 - **Both checks get the close-ups** after the photos, each listed with what it shows. The instructions say to read small things on them and judge for the whole photos.
 
+## After review
+
+A fresh review found:
+
+- places off their photo cut as crops of its edge;
+- crops labelled with the plan's own code;
+- a reader's places being in a scaled-down frame for any photo over about 1.2 megapixels, which the browser's 1568 by 1176 photos are.
+
+All fixed, the frame for the crops, the plan over the sketch and the check's places together (`frame.ts`, ADR 0343).
+
 ## Verified
 
-- `sketchintel/stage340.test.ts`, 4 cases. Survey, server, AI, app survey and design tests pass (1,881). `tsc` and `eslint` are clean.
+- `sketchintel/stage340.test.ts`, 8 cases. Survey, server, AI, app survey and design tests pass (1,885). `tsc` and `eslint` are clean.
 - **Plan 2936:** 11 close-ups cut from the real sketch. The posts' line's writing reads W and F, and corner 4's box and turned 4 are plain.
 
 ## Not yet verified

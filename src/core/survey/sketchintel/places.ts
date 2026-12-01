@@ -11,6 +11,7 @@ import { placedNumbers } from "./findings";
 import { photoPlaces } from "./placement";
 import { PHOTO_MAX } from "./check-record";
 import { checkItems } from "./verify";
+import { seenFrame } from "./frame";
 
 /** The most places one check asks about: far more than a sketch numbers. */
 export const PLACES_LIMIT = 120;
@@ -42,7 +43,9 @@ export function checkPlaces(doc: SurveyDocument, points: readonly SurveyPoint[],
     if (!place) return;
     // On the photo: within its size in pixels when the read kept it (stage 316), else within the largest Farbaek keeps.
     const size = sketch.sizes?.find((s) => s.file === file);
-    const [w, h] = size ? [size.width, size.height] : [PHOTO_MAX, PHOTO_MAX];
+    // In the frame the reader saw the photo in (review of stage 340): a large photo is seen scaled down, and its places are in that frame.
+    const seen = size ? seenFrame(size) : null;
+    const [w, h] = seen ? [seen.width, seen.height] : [PHOTO_MAX, PHOTO_MAX];
     for (const p of points) {
       const at = place(p);
       const [x, y] = [Math.round(at.x), Math.round(at.y)];
