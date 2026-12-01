@@ -185,6 +185,11 @@ export const sketchRecordSchema = z.object({
    */
   check: sketchCheckSchema.optional(),
   /**
+   * The same check by a model from another company (stage 339, ADR 0342), when the surveyor agreed to send the photos there too: two
+   * families of model misread a hand sketch differently. Absent until one is made.
+   */
+  crossCheck: sketchCheckSchema.optional(),
+  /**
    * Lines Farbaek left out of the drawing (stage 302, ADR 0308): read once, with doubt, and not found drawn by the independent check. Kept
    * here, with the line's numbers as read and what the check said, because only reading writes this record; the surveyor puts one back in
    * a press. Absent until the first.

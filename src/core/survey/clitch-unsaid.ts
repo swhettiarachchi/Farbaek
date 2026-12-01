@@ -126,6 +126,14 @@ export function unsaidClitches(doc: SurveyDocument, points: readonly SurveyPoint
     ask([[s.from, s.to]], "strip", pieces[0]?.code ?? "");
   }
   const kept = new Set(doc.kept);
+  // What the independent check saw on each line the plan draws (stage 339): S marks it sees there are said beside the question.
+  const check = doc.sketch?.check;
+  const seenOn = (a: string, b: string) => {
+    const f = doc.features.find((x) => legsOf(x.points, x.closed).some(([u, v]) => (u === a && v === b) || (u === b && v === a)));
+    const v = f ? check?.items.find((x) => x.key === `feature:${f.id}`) : undefined;
+    return v?.clitches ?? [];
+  };
+  const sSaid = (c: { kind: string; side: string }) => (c.kind === "full" ? `a whole S${c.side === "inside" || c.side === "outside" ? ` on the stroke ${c.side === "inside" ? "nearer" : "farther from"} the land` : c.side === "across" ? " across both strokes" : ""}` : c.kind === "half" ? `half an S${c.side === "inside" ? " on the land's side" : c.side === "outside" ? " outside the land" : ", its side unclear"}` : "an S it can't tell is whole or half");
   return [...asked.entries()].map(([key, { pair, what, code, along }]) => {
     const [a, b] = pair;
     const names = landsBeside(doc, byId, { from: a, to: b, at: 0.5 }, num(a), num(b));
@@ -144,6 +152,7 @@ export function unsaidClitches(doc: SurveyDocument, points: readonly SurveyPoint
       evidence: [
         "Your plans mark whose each boundary wall or fence is with a clitch, and a sketch doesn't always show it.",
         ...(what === "strip" || what === "double" ? ["A full clitch here is drawn across both of the road side's lines."] : []),
+        ...(seenOn(a, b).length > 0 ? [`An independent check of the sketch sees ${seenOn(a, b).map(sSaid).join(" and ")} drawn on it.`] : []),
       ],
       offers,
     };

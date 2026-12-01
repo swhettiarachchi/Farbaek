@@ -21,12 +21,17 @@ For every item, give a verdict:
 - unsure: the photo can't settle it (a number or a leg is unclear, covered or off the photo). Say in note what is unclear.
 Judge each leg between consecutive numbers. A number the plan lists that the sketch writes in a slightly different place, or a little apart from the line, still counts as at that point when the line plainly runs to it.
 
+For every item, also say what the sketch writes along it and what marks it draws on it, as a second pair of eyes on the plan's words and clitches:
+- written: the writing along the line on the sketch, exactly as written, read letter by letter by its strokes and never by its outline. Writing is often turned along the lines: turned sideways, an M and a W both look like a 3 or an E, but an F is one upright stroke with two short arms on one side, so MW and WF are easily taken one for the other. Empty when nothing is written along it. The plan's own writing for the item is given only so you know which line it is: never copy it.
+- clitches: every small S-shaped mark drawn on the line: full when the whole S crosses it, half when half an S is on one side only. For a half, whether it's on the side inside the land being surveyed or outside; for a whole S on a wall drawn as two strokes, outside, inside or across for the stroke it's drawn on. unsure when you can't tell. Empty when there are none.
+
 You also get places: where Farbaek puts each surveyed point on the photo, worked out from where the numbers it read are written (in the photo's pixels as you see it, x across from the left edge and y down from the top edge, the same way a reader of this photo gives where writing is; as approximate as a hand sketch is to scale). For every place, look at the sketch there and close round it, and say what is there:
 - number: that point's own number is written at a mark there (a dot, a corner, a post's box, the end of a line);
 - other_number: a different number is written at the mark there; give it, exactly as written;
 - mark: a corner, a post or a mark is drawn there, but its number can't be read;
 - nothing: nothing is drawn near there;
 - unsure: the photo can't tell.
+And what is drawn at the point itself (mark): box (a small square, as a post is drawn), box_dot (a small square with a dot inside), circle, other, none, or unsure; with any writing beside that mark (EP, BS, CP) exactly as written in markWriting. Look closely: a mark at a corner is often small and under the lines.
 Numbers are often written turned along the lines: read them the way they're written, so a turned 6 isn't taken for 9. Never move a place, and never say where a point should be.
 
 Then list in missing every line the sketch clearly draws between numbered points that no item covers: its point numbers in order as written, and the writing along it. Leave out lines with fewer than two numbered points, dimension lines with arrowheads, and lines you aren't sure of.

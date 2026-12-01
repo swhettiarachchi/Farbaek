@@ -15,11 +15,29 @@ export const CHECK_LIMITS = { items: 120, missing: 40, note: 200, places: 120 } 
 
 const text = (max: number) => z.string().max(max);
 
+/** What a mark at a point looks like to the check (stage 339): a post's box, a box with a dot (a stone), a circle (a well), another mark. */
+export const CHECK_MARKS = ["box", "box_dot", "circle", "other", "none", "unsure"] as const;
+/** An S mark on a line, to the check (stage 339): the whole S across it, half an S on one side, or unclear. */
+export const CHECK_CLITCH_KINDS = ["full", "half", "unsure"] as const;
+/** Which side of the land a half is on, or which stroke of a double wall a whole S is on; unsure when it can't tell. */
+export const CHECK_CLITCH_SIDES = ["inside", "outside", "across", "unsure"] as const;
+
 export const sketchCheckSchema = z.object({
   model: text(80),
   at: text(40),
   items: z
-    .array(z.object({ key: text(80), points: z.array(text(32)).max(500), verdict: z.enum(["drawn", "not_drawn", "unsure"]), note: text(CHECK_LIMITS.note) }))
+    .array(
+      z.object({
+        key: text(80),
+        points: z.array(text(32)).max(500),
+        verdict: z.enum(["drawn", "not_drawn", "unsure"]),
+        note: text(CHECK_LIMITS.note),
+        /** The writing the check reads along the line, letter by letter (stage 339): absent on checks from before it. */
+        written: text(120).optional(),
+        /** The S marks the check sees on the line (stage 339): absent on checks from before it. */
+        clitches: z.array(z.object({ kind: z.enum(CHECK_CLITCH_KINDS), side: z.enum(CHECK_CLITCH_SIDES) })).max(6).optional(),
+      }),
+    )
     .max(CHECK_LIMITS.items),
   missing: z.array(z.object({ file: text(200), points: z.array(text(32).pipe(z.string().min(1))).min(2).max(60), label: text(120) })).max(CHECK_LIMITS.missing),
   /**
@@ -38,6 +56,9 @@ export const sketchCheckSchema = z.object({
         note: text(CHECK_LIMITS.note),
         /** Whether the plan drew the point when it was checked. */
         used: z.boolean().optional(),
+        /** What mark the check sees drawn at the point (stage 339), and the writing beside it: absent on checks from before it. */
+        mark: z.enum(CHECK_MARKS).optional(),
+        markWriting: text(32).optional(),
       }),
     )
     .max(CHECK_LIMITS.places)

@@ -12,10 +12,12 @@
 import { z } from "zod";
 import type { SurveyDocument } from "../document";
 import { drawnPointIds, lotName } from "../document";
+import { codeOf, lookupCode } from "../codes";
+import { modelName } from "../../billing/model-names";
 import { numberKey } from "./corrected";
 import type { SurveyPoint } from "../parcel";
 import type { Finding } from "../qc";
-import { CHECK_LIMITS, type SketchCheck } from "./check-record";
+import { CHECK_CLITCH_KINDS, CHECK_CLITCH_SIDES, CHECK_LIMITS, CHECK_MARKS, type SketchCheck } from "./check-record";
 import { landRings, neighbourCut } from "./neighbours";
 
 export { CHECK_LIMITS, sketchCheckSchema, type SketchCheck } from "./check-record";
@@ -71,6 +73,14 @@ export const SketchCheckOutput = z.object({
         item: z.number().describe("The item's number in the plan's list"),
         verdict: z.enum(["drawn", "not_drawn", "unsure"]).describe("drawn: the sketch draws this line through these numbers, every leg; not_drawn: it doesn't join them so; unsure: the photo can't tell"),
         note: z.string().describe("For not_drawn or unsure: which leg, by point numbers, and what the sketch draws instead. Empty for drawn."),
+        written: z
+          .string()
+          .optional()
+          .describe("The writing along this line on the sketch, read letter by letter by its strokes, exactly as written (MW, WF), or empty when nothing is written along it"),
+        clitches: z
+          .array(z.object({ kind: z.enum(CHECK_CLITCH_KINDS), side: z.enum(CHECK_CLITCH_SIDES) }))
+          .optional()
+          .describe("Every S-shaped mark drawn on this line: full (the whole S across it) or half (half an S on one side); for a half, the side of the land being surveyed it's on (inside or outside); for a whole S on a wall drawn as two strokes, outside, inside or across for the stroke it's on. Empty when there are none"),
       }),
     )
     .describe("A verdict for every item in the plan's list"),
@@ -92,6 +102,11 @@ export const SketchCheckOutput = z.object({
           .describe("number: that point's own number is written at a mark there; other_number: a different number is written there; mark: a corner, post or mark is drawn there but its number can't be read; nothing: nothing is drawn there; unsure: the photo can't tell"),
         written: z.string().describe("For other_number: the number written there, exactly as written. Empty otherwise."),
         note: z.string().describe("For other_number, mark, nothing or unsure: what is there, in a few words. Empty for number."),
+        mark: z
+          .enum(CHECK_MARKS)
+          .optional()
+          .describe("What is drawn at the point itself: box (a small square, a post), box_dot (a small square with a dot inside), circle, other, none, or unsure"),
+        markWriting: z.string().optional().describe("Writing beside that mark (EP, BS, CP), exactly as written, or empty"),
       }),
     )
     .describe("For every place in the list: what the sketch has there"),
@@ -114,7 +129,9 @@ export function acceptCheck(answer: SketchCheckReply, items: readonly CheckItem[
     const it = items[v.item]!;
     const folded = clean(v.note, CHECK_LIMITS.note);
     const note = v.verdict === "drawn" || invisible(folded) ? "" : folded;
-    verdicts.push({ key: it.key, points: it.points, verdict: v.verdict, note });
+    const written = clean(v.written ?? "", 120);
+    const clitches = (v.clitches ?? []).filter((c) => (CHECK_CLITCH_KINDS as readonly string[]).includes(c.kind) && (CHECK_CLITCH_SIDES as readonly string[]).includes(c.side)).slice(0, 6);
+    verdicts.push({ key: it.key, points: it.points, verdict: v.verdict, note, ...(v.written !== undefined && !invisible(written) ? { written } : {}), ...(v.clitches !== undefined ? { clitches } : {}) });
   }
   const missing: SketchCheck["missing"] = [];
   for (const m of answer.missing) {
@@ -138,7 +155,9 @@ export function acceptCheck(answer: SketchCheckReply, items: readonly CheckItem[
     const written = seen === "other_number" ? other : "";
     const note = seen === "number" ? "" : clean(v.note, CHECK_LIMITS.note);
     if (invisible(written) || invisible(note)) continue;
-    placeVerdicts.push({ point: p.point, file: files[p.image]!, x: p.x, y: p.y, seen, written, note, ...(p.used !== undefined ? { used: p.used } : {}) });
+    const mark = v.mark && (CHECK_MARKS as readonly string[]).includes(v.mark) ? { mark: v.mark } : {};
+    const markWriting = clean(v.markWriting ?? "", 32);
+    placeVerdicts.push({ point: p.point, file: files[p.image]!, x: p.x, y: p.y, seen, written, note, ...(p.used !== undefined ? { used: p.used } : {}), ...mark, ...(markWriting && !invisible(markWriting) ? { markWriting } : {}) });
   }
   return { model: clean(model, 80), at: at.toISOString(), items: verdicts, missing, ...(places.length > 0 ? { places: placeVerdicts } : {}) };
 }
@@ -184,8 +203,20 @@ function onPlan(numbers: readonly string[], items: readonly CheckItem[]): boolea
  * None holds anything back: a doubted item drawn from the sketch already waits for the surveyor's confirmation.
  */
 export function sketchCheckFindings(doc: SurveyDocument, points: readonly SurveyPoint[]): Finding[] {
-  const check = (doc.sketch as { check?: SketchCheck } | null)?.check;
-  if (!check) return [];
+  const sketch = doc.sketch as { check?: SketchCheck; crossCheck?: SketchCheck } | null;
+  if (!sketch?.check && !sketch?.crossCheck) return [];
+  // The second check, by another company's model (stage 339, ADR 0342), says only what the first didn't: one card a doubt.
+  const said = new Set<string>();
+  return [
+    ...(sketch.check ? checkFindings(doc, points, sketch.check, { prefix: "check", by: "an independent check of the sketch", short: "an independent check", said, primary: true }) : []),
+    ...(sketch.crossCheck ? checkFindings(doc, points, sketch.crossCheck, { prefix: "xcheck", by: `a second check of the sketch by ${modelName(sketch.crossCheck.model)}`, short: `a second check by ${modelName(sketch.crossCheck.model)}`, said, primary: false }) : []),
+  ];
+}
+
+/** One check's findings, under its own keys; `said` holds what an earlier check already doubted, so it isn't asked twice. */
+function checkFindings(doc: SurveyDocument, points: readonly SurveyPoint[], check: SketchCheck, o: { prefix: "check" | "xcheck"; by: string; short: string; said: Set<string>; primary: boolean }): Finding[] {
+  const By = o.by.charAt(0).toUpperCase() + o.by.slice(1);
+  const fresh = (topic: string) => (o.said.has(topic) ? false : (o.said.add(topic), true));
   const items = checkItems(doc, points);
   const now = new Map(items.map((i) => [i.key, i]));
   const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -205,9 +236,9 @@ export function sketchCheckFindings(doc: SurveyDocument, points: readonly Survey
   // Its key is its place in the check, which a new check replaces with its own answers.
   const kept = new Set(doc.kept);
   check.items.forEach((v, i) => {
-    if (v.verdict === "drawn" || !live.includes(v)) return;
-    const key = `check:i${i}`;
-    const said = `${named(v)}: an independent check of the sketch ${v.verdict === "not_drawn" ? "doesn't find it drawn so" : "couldn't tell from the photo"}.`;
+    if (v.verdict === "drawn" || !live.includes(v) || !fresh(`item:${v.key}`)) return;
+    const key = `${o.prefix}:i${i}`;
+    const said = `${named(v)}: ${o.by} ${v.verdict === "not_drawn" ? "doesn't find it drawn so" : "couldn't tell from the photo"}.`;
     if (kept.has(key)) out.push({ code: "SKETCH_CHECK_KEPT", severity: "information", message: `Kept as drawn: ${said}`, target: target(v.key), action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });
     else
       out.push({
@@ -227,9 +258,9 @@ export function sketchCheckFindings(doc: SurveyDocument, points: readonly Survey
   check.missing.forEach((m, i) => {
     if (onPlan(m.points, items) || !m.points.every((p) => p === "corner" || surveyed.has(p))) return;
     // A neighbour's line, left off because a plan shows only the boundary (stage 336): said on its own, never asked for back.
-    if (neighbours(m.points)) return;
-    const key = `check:m${i}`;
-    const said = `An independent check of the sketch found a line the plan doesn't draw: ${m.points.join(" to ")}${m.label ? ` (${m.label})` : ""}.`;
+    if (neighbours(m.points) || !fresh(`missing:${[...m.points].sort().join(" ")}`)) return;
+    const key = `${o.prefix}:m${i}`;
+    const said = `${By} found a line the plan doesn't draw: ${m.points.join(" to ")}${m.label ? ` (${m.label})` : ""}.`;
     if (kept.has(key)) out.push({ code: "SKETCH_CHECK_KEPT", severity: "information", message: `Kept as drawn: ${said}`, target: { kind: "project" }, action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });
     else
       out.push({
@@ -245,7 +276,7 @@ export function sketchCheckFindings(doc: SurveyDocument, points: readonly Survey
   });
   // A line Farbaek left out (stage 302, ADR 0308): said, with what the check said, until the surveyor agrees to leave it out or puts it
   // back. It holds approval as a doubt does: the lot may be drawn round a different line because of it.
-  for (const l of (doc.sketch as { leftOut?: { line: string; points: string[]; note: string }[] } | null)?.leftOut ?? []) {
+  for (const l of !o.primary ? [] : (doc.sketch as { leftOut?: { line: string; points: string[]; note: string }[] } | null)?.leftOut ?? []) {
     const key = `left:${l.line}`;
     const said = `Farbaek left out the line through ${l.points.join(", ")}: the sketch was read with it once, with doubt, and an independent check of the sketch doesn't find it drawn.`;
     if (kept.has(key)) out.push({ code: "SKETCH_LEFT_OUT_KEPT", severity: "information", message: `Left out, as you agreed: ${said}`, target: { kind: "project" }, action: "Nothing to do, unless the sketch shows it after all: then put it back.", blocks: [], keep: { key, kept: true } });
@@ -285,12 +316,12 @@ export function sketchCheckFindings(doc: SurveyDocument, points: readonly Survey
     });
   const spoken = new Set<string>();
   places.forEach((v, i) => {
-    const key = `check:p${i}`;
+    const key = `${o.prefix}:p${i}`;
     if (placesWrong || shown.has(v.point) || spoken.has(v.point)) return;
     // Only a point the plan drew when it was checked, and draws now: a check never doubts what it wasn't asked about.
-    if (usedNow.has(v.point) && v.used !== false && (v.seen === "other_number" || v.seen === "nothing")) {
+    if (usedNow.has(v.point) && v.used !== false && (v.seen === "other_number" || v.seen === "nothing") && fresh(`place:${v.point}`)) {
       spoken.add(v.point);
-      const said = v.seen === "other_number" ? `Where point ${v.point} falls on the sketch, an independent check sees "${v.written}" written, not ${v.point}.` : `Where point ${v.point} falls on the sketch, an independent check sees nothing drawn.`;
+      const said = v.seen === "other_number" ? `Where point ${v.point} falls on the sketch, ${o.short} sees "${v.written}" written, not ${v.point}.` : `Where point ${v.point} falls on the sketch, ${o.short} sees nothing drawn.`;
       if (kept.has(key)) out.push({ code: "SKETCH_CHECK_KEPT", severity: "information", message: `Kept as drawn: ${said}`, target: { kind: "project" }, action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });
       else
         out.push({
@@ -307,21 +338,70 @@ export function sketchCheckFindings(doc: SurveyDocument, points: readonly Survey
       out.push({
         code: "SKETCH_PLACE_UNUSED",
         severity: "information",
-        message: `Where point ${v.point} falls on the sketch, an independent check sees a mark whose number can't be read, and the plan doesn't use ${v.point}.`,
+        message: `Where point ${v.point} falls on the sketch, ${o.short} sees a mark whose number can't be read, and the plan doesn't use ${v.point}.`,
         target: { kind: "project" },
         ...(v.note ? { detail: `The check says: ${v.note}` } : {}),
         action: "If the sketch draws a line or a post there, add it on the Plan step.",
         blocks: [],
       });
   });
+  // What the check reads along each line, letter by letter (stage 339, ADR 0342): a word other than the plan's is a doubt, said with what
+  // the check reads, until the surveyor keeps the plan's word or corrects the line. A lot and a road's edge carry no code to compare.
+  const word = (w: string) => [...w.normalize("NFC").toUpperCase()].filter((c) => (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c > "~").join("");
+  check.items.forEach((v, i) => {
+    if (v.written === undefined || !live.includes(v) || v.key.startsWith("lot:") || v.key.startsWith("road:")) return;
+    const it = now.get(v.key)!;
+    if (!word(v.written) || word(v.written) === word(it.label) || !fresh(`word:${v.key}`)) return;
+    const key = `${o.prefix}:w${i}`;
+    const said = `${named(v)}: ${o.short} reads "${v.written}" written along it on the sketch${it.label ? `, where the plan has ${it.label}` : ", where the plan has no word"}.`;
+    if (kept.has(key)) out.push({ code: "SKETCH_CHECK_KEPT", severity: "information", message: `Kept as drawn: ${said}`, target: target(v.key), action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });
+    else
+      out.push({
+        code: "SKETCH_CHECK_WORD",
+        severity: "professional_review",
+        message: said,
+        target: target(v.key),
+        detail: "Writing is often turned along the lines, where MW and WF are easily taken one for the other: the check reads each letter by its strokes.",
+        action: "Look at the writing on the sketch closely. If the check is right, change the line's code on the Selected tab; if the plan is, keep it as drawn.",
+        blocks: ["approval"],
+        keep: { key, kept: false },
+      });
+  });
+  // What mark the check sees at each point (stage 339): a post's box, a stone or a circle at a point the plan uses and marks with nothing is
+  // a doubt until the surveyor adds the mark or keeps the plan as drawn; none where the plan draws one is said.
+  const markWords: Record<string, string> = { box: "a post's box", box_dot: "a small box with a dot inside", circle: "a circle" };
+  const markedAt = new Set((doc.symbols ?? []).map((s) => points.find((p) => p.id === s.point)?.pointId ?? ""));
+  const ownMark = new Set(points.filter((p) => { const e = lookupCode(doc.codes, codeOf(p.code)); return e && (e.kind === "mark" || e.kind === "symbol"); }).map((p) => p.pointId));
+  const markSaid = new Set<string>();
+  places.forEach((v, i) => {
+    if (placesWrong || !v.mark || !usedNow.has(v.point) || v.used === false || markSaid.has(v.point)) return;
+    if (markWords[v.mark] && !markedAt.has(v.point) && !ownMark.has(v.point) && fresh(`mark:${v.point}`)) {
+      markSaid.add(v.point);
+      const key = `${o.prefix}:k${i}`;
+      const said = `Where point ${v.point} falls on the sketch, ${o.short} sees ${markWords[v.mark]} drawn${v.markWriting ? `, with "${v.markWriting}" beside it` : ""}, and the plan draws no mark at ${v.point}.`;
+      if (kept.has(key)) out.push({ code: "SKETCH_CHECK_KEPT", severity: "information", message: `Kept as drawn: ${said}`, target: { kind: "project" }, action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });
+      else
+        out.push({
+          code: "SKETCH_CHECK_MARK",
+          severity: "professional_review",
+          message: said,
+          target: { kind: "project" },
+          detail: `On ${v.file}, where the other numbers place it.${v.note ? ` The check says: ${v.note}` : ""}`,
+          action: "Look at the sketch there. If a mark is drawn at the point, add it on the Selected tab; if not, keep the plan as drawn.",
+          blocks: ["approval"],
+          keep: { key, kept: false },
+        });
+    } else if (v.mark === "none" && markedAt.has(v.point) && v.seen === "number" && markSaid.add(v.point))
+      out.push({ code: "SKETCH_CHECK_NO_MARK", severity: "information", message: `Where point ${v.point} falls on the sketch, ${o.short} sees no mark drawn at it, and the plan draws one there.`, target: { kind: "project" }, action: "Look at the sketch there; remove the mark on the Selected tab if it isn't drawn.", blocks: [] });
+  });
   const confirmed = live.filter((v) => v.verdict === "drawn").length;
   const agreeing = places.filter((v) => v.seen === "number").length;
   out.push({
     code: "SKETCH_CHECKED",
     severity: "information",
-    message: `The plan was checked against the sketch: ${confirmed} of ${live.length} ${live.length === 1 ? "item" : "items"} the check was asked about ${confirmed === 1 ? "is" : "are"} drawn so there${places.length > 0 ? `, and ${agreeing} of the ${places.length} places it looked at show the point's own number` : ""}.`,
+    message: `${o.primary ? "The plan was checked against the sketch" : `The plan was checked against the sketch again, by ${modelName(check.model)}`}: ${confirmed} of ${live.length} ${live.length === 1 ? "item" : "items"} the check was asked about ${confirmed === 1 ? "is" : "are"} drawn so there${places.length > 0 ? `, and ${agreeing} of the ${places.length} places it looked at show the point's own number` : ""}.`,
     target: { kind: "project" },
-    detail: `Checked with ${check.model} at ${check.at}. Items changed since aren't counted.`,
+    detail: `Checked with ${modelName(check.model)} at ${check.at}. Items changed since aren't counted.`,
     action: "Nothing to do for the items it found.",
     blocks: [],
   });

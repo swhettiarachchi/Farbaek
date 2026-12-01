@@ -153,6 +153,8 @@ export async function checkPlanAgainstSketch(
   deps: Deps,
   source: ModelSource<SketchChecker>,
   input: { orgId: string; userId: string; projectId: string; images: readonly SketchImage[]; items: readonly CheckItem[]; now: Date; places?: readonly CheckPlace[] },
+  /** A checker of its own (stage 339: OpenAI's second check), used as it is instead of the source's routed model. */
+  opts: { checker?: SketchChecker } = {},
 ): Promise<WriteResult<SketchCheck>> {
   const role = await requireContributor(deps, input.orgId);
   if (!role.ok) return role;
@@ -163,7 +165,7 @@ export async function checkPlanAgainstSketch(
   if (!metering.ok) return metering;
   // The same model a read takes (never below the standard tier): judging a hand-drawn line needs it as much as reading one does.
   const choice = routeModel({ plan: metering.value.plan, family: source.family, step: "review", effort: "deep" });
-  const checker = source.create(TIERS.indexOf(choice.tier) < TIERS.indexOf("standard") ? { ...choice, model: tierModels(source.family, platformModels())["standard"] } : choice);
+  const checker = opts.checker ?? source.create(TIERS.indexOf(choice.tier) < TIERS.indexOf("standard") ? { ...choice, model: tierModels(source.family, platformModels())["standard"] } : choice);
   const places = input.places ?? [];
   const promptTokens = approxTokens(SKETCH_CHECK_PROMPT) + approxTokens(sketchCheckMessage(images, items, places)) + SKETCH_TOKENS_PER_IMAGE * images.length;
   const reserved = await reserveMetered(deps, metering.value, { orgId: input.orgId, userId: input.userId, taskId: null, operation: "survey_read", units: reserveUnits(checker.model, promptTokens + 500, checker.maxOutputTokens), manual: MANUAL_SKETCH_READ });

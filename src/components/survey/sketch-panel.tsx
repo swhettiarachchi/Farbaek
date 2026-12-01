@@ -13,6 +13,8 @@ import { LocalTime } from "@/components/ui/local-time";
 import { StatusGlyph } from "@/components/ui/status-badge";
 import { photoSize, shrink } from "./photo";
 import { SketchCheckAgain } from "./sketch-check";
+import { PlanOverSketch } from "./plan-over-sketch";
+import type { SketchOverlay } from "@/core/survey/sketchintel/overlay";
 import { sketchesKey, stage, unstage } from "./staging";
 
 const STATUS: Record<ReadingStatus, { glyph: "done" | "info" | "attention" | "off"; label: string }> = {
@@ -44,10 +46,15 @@ export function SketchPanel(props: {
   /** Whose photos these are, in which workspace: kept in this browser until their read is saved (ADR 0258); null keeps nothing. */
   userId?: string | null;
   orgId?: string;
+  /** The plan traced over each photo (stage 339): where the sketch's own numbers put each point. */
+  overlays?: SketchOverlay[];
+  /** Whether a second check by OpenAI's model can be asked for (stage 339): only where the server has OpenAI. */
+  secondCheck?: boolean;
 }) {
   const router = useRouter();
   const [photos, setPhotos] = useState<{ key: string; name: string; blob: Blob }[]>([]);
   const [consent, setConsent] = useState(false);
+  const [second, setSecond] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [result, setResult] = useState<SketchReadState>({ status: "idle" });
   const [preparing, setPreparing] = useState(false);
@@ -105,6 +112,7 @@ export function SketchPanel(props: {
     form.set("projectId", props.projectId);
     form.set("baseVersion", String(props.baseVersion));
     form.set("consent", "yes");
+    if (second && props.secondCheck) form.set("consentOpenAi", "yes");
     for (const p of photos) form.append("photo", p.blob, p.name);
     startTransition(async () => {
       // Kept in this browser until the read is saved, so a read cut off by a refresh can be finished without choosing them again.
@@ -116,6 +124,7 @@ export function SketchPanel(props: {
       if (r.status === "done") {
         setPhotos([]);
         setConsent(false);
+        setSecond(false);
         router.refresh();
       }
     });
@@ -152,13 +161,17 @@ export function SketchPanel(props: {
               ))}
             </ul>
           ) : null}
+          {(props.overlays ?? []).flatMap((o) => {
+            const url = photoOf(o.file);
+            return url ? [<PlanOverSketch key={o.file} url={url} overlay={o} fileName={o.file} />] : [];
+          })}
           <p className="text-sm text-ink-2">
             <Link href={`/app/survey/${props.projectId}/sketch-report`} className="inline-flex min-h-10 items-center font-medium text-accent underline-offset-2 hover:underline">
               Open the sketch interpretation report
             </Link>
             : each side and the numbers beside it, what each means, how sure Farbaek is, and what was read with doubt.
           </p>
-          {kept.length > 0 ? <SketchCheckAgain projectId={props.projectId} baseVersion={props.baseVersion} check={sketch.check ?? null} off={props.readOff} aiCost={props.aiCost} /> : null}
+          {kept.length > 0 ? <SketchCheckAgain projectId={props.projectId} baseVersion={props.baseVersion} check={sketch.check ?? null} off={props.readOff} aiCost={props.aiCost} secondCheck={props.secondCheck === true} /> : null}
           <Disclosure summary="What was read" hint="Every reading as written, and how it compares with the coordinates.">
             <ul className="grid gap-2.5">
               {(checks ?? sketch.readings.map((reading): ReadingCheck => ({ reading, status: "not_checked", detail: "" }))).map((c) => (
@@ -208,6 +221,12 @@ export function SketchPanel(props: {
             <span>
               Send {photos.length === 1 ? "this photo" : `these ${photos.length} photos`} to Anthropic, outside Sri Lanka, for Claude to read. When something is read, Farbaek keeps them with this plan, beside their readings, until they&apos;re read again or the workspace is deleted. {props.aiCost}
             </span>
+          </label>
+        ) : null}
+        {photos.length > 0 && props.secondCheck ? (
+          <label className="flex min-h-11 items-start gap-3 rounded-sm border border-line bg-canvas-2 p-3 text-sm text-ink">
+            <input type="checkbox" checked={second} disabled={pending || !consent} onChange={(e) => setSecond(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" />
+            <span>Also send them to OpenAI, outside Sri Lanka, for a second check of the plan against the sketch by GPT-6.1 Terra, a model from another company, which misreads a hand sketch differently. OpenAI doesn&apos;t keep them.</span>
           </label>
         ) : null}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
