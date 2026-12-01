@@ -241,6 +241,27 @@ export const sketchRecordSchema = z.object({
     .array(z.object({ points: z.array(short(32)).min(1).max(60), label: short(40) }))
     .max(30)
     .optional(),
+  /**
+   * Lines Farbaek carried on to the surveyed point they reach (stage 342, ADR 0344): drawn running on past their last number, with the
+   * next surveyed point straight on from it, and a check of the sketch or a mark drawn there saying the line goes to it. Kept with the
+   * reading, by the line, its end and the two numbers, because only reading writes this record; the line waits for the surveyor. Absent
+   * until the first.
+   */
+  carried: z
+    .array(
+      z.object({
+        line: z.string().regex(/^l\d{1,3}$/),
+        end: z.enum(["start", "end"]),
+        from: short(32).pipe(z.string().min(1)),
+        to: short(32).pipe(z.string().min(1)),
+        seen: z.array(z.enum(["check", "crossCheck", "mark"])).min(1).max(3),
+        /** The models of the checks that found it, in the order of `seen`: a check made again later never changes who saw it. */
+        by: z.array(short(80)).max(2).optional(),
+        at: short(40),
+      }),
+    )
+    .max(30)
+    .optional(),
 });
 export type SketchRecord = z.infer<typeof sketchRecordSchema>;
 

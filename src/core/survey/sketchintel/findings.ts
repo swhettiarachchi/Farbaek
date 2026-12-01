@@ -11,6 +11,7 @@ import { readStatedExtent } from "../extent";
 import type { SurveyPoint } from "../parcel";
 import type { Finding } from "../qc";
 import { same, sketchItemId } from "./apply";
+import { carriedDrawing, carrySeenWords } from "./carry";
 import { classifyArea, classifyLine, isGateWord, isRoadName } from "./classify";
 import { correctedDrawing, correctedReadings } from "./corrected";
 import { interpretSketch, joinKey, writtenWidth, type Question, type SketchInterpretation } from "./interpret";
@@ -26,8 +27,10 @@ export function interpretDocument(doc: SurveyDocument, points: readonly SurveyPo
   const out = new Set((doc.sketch?.leftOut ?? []).map((l) => l.line));
   const kept = out.size === 0 ? raw : { ...raw, lines: raw.lines.filter((l) => !out.has(l.id)) };
   // With the strokes the surveyor joined in a press (stage 303, ADR 0309): their word, so read as sure. Never counted as a read of its own.
-  const corrected = correctedDrawing(kept, corrections);
+  // With the lines Farbaek carried on to the surveyed point they reach (stage 342, ADR 0344), where each still ends where it was carried from.
   const joins = (doc.sketch?.joins ?? []).map((j, i) => ({ id: `j${i + 1}`, file: j.file, points: [j.from, j.to], label: "", style: "single" as const, closes: false, certain: true }));
+  const carried = carriedDrawing(correctedDrawing(kept, corrections), doc.sketch?.carried ?? [], joins);
+  const corrected = carried.drawing;
   const drawing = withBuildingWords(joins.length > 0 ? { ...corrected, lines: [...corrected.lines, ...joins] } : corrected, readings, doc.codes);
   const stated = readStatedExtent(doc.sheet.statedExtent);
   // A road's reading is its width when it reads as one ("15'"), else its name (stage 243). One read with doubt is never taken, but it's
@@ -67,7 +70,7 @@ export function interpretDocument(doc: SurveyDocument, points: readonly SurveyPo
   ];
   // Point numbers read with doubt (stage 295 review): reads agreeing never settle a line through one.
   const doubtfulNumbers = readings.filter((r) => r.kind === "point" && r.certain === false).map((r) => ({ file: r.file, label: r.text }));
-  return interpretSketch(drawing, points, doc.codes, { statedM2: stated?.m2 ?? null, widths, roadNames, doubtfulWidths, doubtfulRoadNames, placed: placedNumbers(readings), labels, gates, roadAsCode, doubtfulNumbers, habits: doc.sketchHabits ?? [], settled: doc.sketch?.settled ?? [], words });
+  return interpretSketch(drawing, points, doc.codes, { statedM2: stated?.m2 ?? null, widths, roadNames, doubtfulWidths, doubtfulRoadNames, placed: placedNumbers(readings), labels, gates, roadAsCode, doubtfulNumbers, habits: doc.sketchHabits ?? [], settled: doc.sketch?.settled ?? [], words, carried: carried.applied.map((x) => ({ line: x.line, end: x.end, from: x.from, to: x.to, seen: carrySeenWords(x) })) });
 }
 
 /**
