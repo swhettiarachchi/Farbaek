@@ -60,7 +60,7 @@ describe("what the second reading leaves out", () => {
   it("never acts on a verdict about numbers the line no longer runs through, nor without a check", () => {
     const doc = readAndChecked();
     const moved = { ...doc, sketch: { ...doc.sketch!, check: { ...doc.sketch!.check!, items: doc.sketch!.check!.items.map((v) => (v.verdict === "not_drawn" && v.key.startsWith("feature:") ? { ...v, points: ["5", "3"] } : v)) } } };
-    expect(linesToLeaveOut(moved, interpretDocument(moved, POINTS), new Date())).toEqual([]);
+    expect(linesToLeaveOut(moved, interpretDocument(moved, POINTS), new Date(), POINTS)).toEqual([]);
     const unchecked = { ...doc, sketch: { ...doc.sketch!, check: undefined } };
     expect(withSecondReading(unchecked, POINTS, new Date()).document).toBe(unchecked);
   });

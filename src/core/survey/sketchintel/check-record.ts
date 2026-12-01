@@ -65,3 +65,29 @@ export const sketchCheckSchema = z.object({
     .optional(),
 });
 export type SketchCheck = z.infer<typeof sketchCheckSchema>;
+
+/** The most lines, and segments in one line, an ink record keeps (stage 347). */
+export const INK_LIMITS = { items: 80, segments: 60 } as const;
+
+/**
+ * Ink evidence measured on the photos when they were read (stage 347, ADR 0349): for each line the plan drew from the sketch, each segment
+ * between consecutive points, whether pen ink runs along it ("ink"), not ("no_ink") or can't be told ("unclear"), the share of the way with
+ * ink, whether its ends are clear of every other surveyed point, and whether both are where their own numbers are read written. No model
+ * makes it: `ink.ts` measures the photo's pixels.
+ */
+export const sketchInkSchema = z.object({
+  method: text(16),
+  at: text(40),
+  items: z
+    .array(
+      z.object({
+        key: text(80),
+        points: z.array(text(32)).max(500),
+        segments: z
+          .array(z.object({ from: text(32), to: text(32), verdict: z.enum(["ink", "no_ink", "unclear"]), cover: z.number().min(0).max(1), alone: z.boolean(), read: z.boolean() }))
+          .max(INK_LIMITS.segments),
+      }),
+    )
+    .max(INK_LIMITS.items),
+});
+export type SketchInk = z.infer<typeof sketchInkSchema>;

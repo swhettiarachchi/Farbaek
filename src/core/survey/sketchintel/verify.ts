@@ -20,6 +20,10 @@ import type { Finding } from "../qc";
 import { CHECK_CLITCH_KINDS, CHECK_CLITCH_SIDES, CHECK_LIMITS, CHECK_MARKS, type SketchCheck } from "./check-record";
 import { landRings, neighbourCut } from "./neighbours";
 import { otherShotTwins } from "./other-shot";
+import type { InkItem } from "./ink";
+import { interpretDocument } from "./findings";
+import { ONE_MARK_M } from "./interpret";
+import type { SketchInk } from "./check-record";
 
 export { CHECK_LIMITS, sketchCheckSchema, type SketchCheck } from "./check-record";
 
@@ -214,6 +218,116 @@ export function sketchCheckFindings(doc: SurveyDocument, points: readonly Survey
   ];
 }
 
+/** The plan's lines drawn from the sketch photos that wait for the surveyor, as the check is asked about them. */
+function waitingLines(doc: SurveyDocument, points: readonly SurveyPoint[]): CheckItem[] {
+  return checkItems(doc, points).filter((it) => {
+    const mark = doc.provenance[it.key];
+    return it.key.startsWith("feature:") && mark?.source === "ai_photo" && !mark.reviewed;
+  });
+}
+
+/** The sketch's line styles drawn as one straight stroke between its points, or two (a wall), with or without marks along it. */
+const STRAIGHT_STROKES: readonly string[] = ["single", "double", "hatched", "crossed"];
+
+/**
+ * The lines the ink check measures (stage 347, ADR 0349): the plan's lines drawn from the sketch photos that wait for the surveyor. Lots,
+ * roads and anything the surveyor drew or confirmed aren't: the surveyor has looked at those. Nor a line drawn dashed, curved or in a way
+ * the reader couldn't name, nor one with a curve on the plan: their ink doesn't run straight and unbroken between the points, so bare
+ * paper along the straight way says nothing.
+ */
+export function inkItems(doc: SurveyDocument, points: readonly SurveyPoint[]): InkItem[] {
+  const interpretation = interpretDocument(doc, points);
+  const drawing = doc.sketch?.drawing;
+  if (!interpretation || !drawing) return [];
+  return waitingLines(doc, points).flatMap((it) => {
+    const id = it.key.slice("feature:".length);
+    const feature = doc.features.find((f) => f.id === id);
+    const from = interpretation.proposals.find((p) => p.kind === "line" && p.id === id)?.from ?? [];
+    const styles = from.map((l) => drawing.lines.find((x) => x.id === l)?.style);
+    const straight = from.length > 0 && styles.every((s) => s !== undefined && STRAIGHT_STROKES.includes(s));
+    return feature && !feature.dashed && !feature.arcs?.length && straight ? [{ key: it.key, kind: it.kind, points: it.points }] : [];
+  });
+}
+
+/** The ink record's measure of an item, when it was measured through the same numbers in the same order. */
+function inkOf(ink: SketchInk | undefined, key: string, pts: readonly string[]): SketchInk["items"][number] | null {
+  const it = ink?.items.find((x) => x.key === key);
+  return it && it.points.length === pts.length && it.points.every((x, i) => x === pts[i]) ? it : null;
+}
+
+/**
+ * Whether the ink check finds a pen line along the whole of an item (stage 347): every segment ink, with both ends where their numbers are
+ * read written and clear of every other point on the photo. Then a check that doesn't find it drawn has missed what the photo shows. Never
+ * when another surveyed point is within one mark of an end on the ground (two shots of one post, ADR 0322): ink can't say which the line
+ * ends at, however far apart their numbers are written (review of stage 347).
+ */
+export function inkConfirms(doc: SurveyDocument, points: readonly SurveyPoint[], item: { key: string; points: readonly string[] }): boolean {
+  const it = inkOf(doc.sketch?.ink, item.key, item.points);
+  if (!it || it.segments.length === 0 || !it.segments.every((x) => x.verdict === "ink" && x.alone && x.read)) return false;
+  const shared = (n: string) =>
+    points.filter((p) => p.pointId === n).some((p) => points.some((q) => q.id !== p.id && q.pointId !== n && Math.hypot(q.e - p.e, q.n - p.n) <= ONE_MARK_M));
+  return !it.points.some(shared);
+}
+
+/** The ink record's lines still on the plan through the same numbers in the same order: what the report counts. */
+export function liveInk(doc: SurveyDocument, points: readonly SurveyPoint[]): SketchInk["items"] {
+  const ink = doc.sketch?.ink;
+  if (!ink) return [];
+  const now = checkItems(doc, points);
+  return ink.items.filter((it) => now.some((x) => inkOf(ink, x.key, x.points) === it));
+}
+
+/** The segments of an item the ink check finds bare paper along, with both ends' numbers read. */
+function inkMissing(doc: SurveyDocument, item: { key: string; points: readonly string[] }): SketchInk["items"][number]["segments"] {
+  return inkOf(doc.sketch?.ink, item.key, item.points)?.segments.filter((x) => x.verdict === "no_ink") ?? [];
+}
+
+/** What the ink check says of an item a model check doubts, as one sentence for its card's detail, or "". */
+function inkSays(doc: SurveyDocument, points: readonly SurveyPoint[], v: { key: string; points: readonly string[] }): string {
+  const bare = inkMissing(doc, v);
+  if (bare.length > 0) return `Farbaek measured the pen ink along it on the photo and finds none between ${bare.map((x) => `${x.from} and ${x.to}`).join(", ")}.`;
+  return inkConfirms(doc, points, v) ? "Farbaek measured the pen ink along it on the photo: a pen line runs the whole way, between numbers read where it ends." : "";
+}
+
+/**
+ * The ink check's questions (stage 347, ADR 0349): a line drawn from the sketch, waiting for the surveyor, with bare paper on the photo
+ * between two of its points whose numbers are read written there. Said once: a line a model check already doubts carries the measure on
+ * its own card instead. It holds nothing back, as a measure of pixels it can be wrong; the surveyor keeps the line as drawn or corrects it.
+ */
+export function sketchInkFindings(doc: SurveyDocument, points: readonly SurveyPoint[]): Finding[] {
+  const ink = doc.sketch?.ink;
+  if (!ink) return [];
+  const checks = [doc.sketch?.check, doc.sketch?.crossCheck].filter((c): c is SketchCheck => Boolean(c));
+  const kept = new Set(doc.kept);
+  const out: Finding[] = [];
+  const now = new Map(waitingLines(doc, points).map((it) => [it.key, it]));
+  ink.items.forEach((it, i) => {
+    const item = now.get(it.key);
+    if (!item) return;
+    const bare = inkMissing(doc, item);
+    if (bare.length === 0) return;
+    const doubted = checks.some((c) => c.items.some((v) => v.key === it.key && v.verdict !== "drawn" && v.points.length === item.points.length && v.points.every((x, k) => x === item.points[k])));
+    if (doubted) return;
+    const key = `ink:i${i}`;
+    const between = bare.map((x) => `${x.from} and ${x.to}`).join(", ");
+    const said = `The photo shows no pen line between ${between}, which the line through ${item.points.join(", ")} was read to run.`;
+    const target: Finding["target"] = { kind: "feature", id: it.key.slice("feature:".length) };
+    if (kept.has(key)) out.push({ code: "SKETCH_INK_KEPT", severity: "information", message: `Kept as drawn: ${said}`, target, action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });
+    else
+      out.push({
+        code: "SKETCH_INK_MISSING",
+        severity: "professional_review",
+        message: said,
+        target,
+        detail: `Farbaek measured the pen ink along the line on the photo: ${bare.map((x) => `${Math.round(x.cover * 100)}% of the way between ${x.from} and ${x.to}`).join(", ")}, with both ends where their numbers are written.`,
+        action: "Look at the sketch beside the plan. If it draws the line, keep it as drawn; if not, correct the line or take it off.",
+        blocks: [],
+        keep: { key, kept: false },
+      });
+  });
+  return out;
+}
+
 /** One check's findings, under its own keys; `said` holds what an earlier check already doubted, so it isn't asked twice. */
 function checkFindings(doc: SurveyDocument, points: readonly SurveyPoint[], check: SketchCheck, o: { prefix: "check" | "xcheck"; by: string; short: string; said: Set<string>; primary: boolean }): Finding[] {
   const By = o.by.charAt(0).toUpperCase() + o.by.slice(1);
@@ -247,7 +361,7 @@ function checkFindings(doc: SurveyDocument, points: readonly SurveyPoint[], chec
         severity: "professional_review",
         message: said,
         target: target(v.key),
-        ...(v.note ? { detail: `The check says: ${v.note}` } : {}),
+        ...(v.note || inkSays(doc, points, v) ? { detail: [v.note ? `The check says: ${v.note}` : "", inkSays(doc, points, v)].filter(Boolean).join(" ") } : {}),
         action: "Look at the sketch beside the plan. If the plan is right, keep it as drawn; if not, correct the item.",
         blocks: ["approval"],
         keep: { key, kept: false },

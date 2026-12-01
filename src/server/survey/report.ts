@@ -1,5 +1,7 @@
 import "server-only";
 import { checkSketch, readerName } from "@/core/survey/autosurvey/sketch";
+import { inkCounts } from "@/core/survey/sketchintel/ink";
+import { liveInk } from "@/core/survey/sketchintel/verify";
 import { correctionReportLines } from "@/core/survey/corrections";
 import { provenanceLive } from "@/core/survey/document";
 import { filledCounts, sourceNotes, type ReportInput } from "@/core/survey/export/report";
@@ -35,7 +37,7 @@ export function reportInputFor(data: SurveyProjectData, input: { crsConfirmation
     const checks = crs && input.crsConfirmation !== null ? checkSketch(doc.sketch, data.points, crs) : [];
     const count = (s: string) => checks.filter((c) => c.status === s).length;
     const [agree, close, differ, unmatched] = [count("agrees"), count("close"), count("differs"), count("unmatched")];
-    sketch = { reader: readerName(doc.sketch.model), at: doc.sketch.readAt, photos: doc.sketch.files.length, readings: doc.sketch.readings.length, agree, close, differ, unmatched, unchecked: doc.sketch.readings.length - agree - close - differ - unmatched, unreadable: doc.sketch.unreadable.length };
+    sketch = { reader: readerName(doc.sketch.model), at: doc.sketch.readAt, photos: doc.sketch.files.length, readings: doc.sketch.readings.length, agree, close, differ, unmatched, unchecked: doc.sketch.readings.length - agree - close - differ - unmatched, unreadable: doc.sketch.unreadable.length, ...inkSaid(liveInk(doc, data.points)) };
   }
   const current = input.approvalStatus.current;
   return {
@@ -58,4 +60,9 @@ export function reportInputFor(data: SurveyProjectData, input: { crsConfirmation
     exports: [...data.exports].sort((a, b) => b.created_at.localeCompare(a.created_at)).map((x) => ({ what: exportName(x), version: x.drawing_version, sha256: x.sha256, at: x.created_at })),
     exportsCut: data.exports.length >= EXPORTS_READ,
   };
+}
+
+/** The ink measured along the lines still on the plan as they were measured (stage 347), when any are. */
+function inkSaid(items: ReturnType<typeof liveInk>): { ink?: ReturnType<typeof inkCounts> } {
+  return items.length > 0 ? { ink: inkCounts({ items }) } : {};
 }

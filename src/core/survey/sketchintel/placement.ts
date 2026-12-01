@@ -255,6 +255,18 @@ function fitOf(placed: readonly PlacedNumber[], points: readonly SurveyPoint[], 
  * written in, never a position on the ground.
  */
 export function photoPlaces(placed: readonly PlacedNumber[], points: readonly SurveyPoint[], file: string, limits = PLACEMENT): ((p: SurveyPoint) => { x: number; y: number }) | null {
+  const place = photoPlacesRead(placed, points, file, limits);
+  return place && ((p) => {
+    const { x, y } = place(p);
+    return { x, y };
+  });
+}
+
+/**
+ * The same, and whether each place is where the point's own number is read written (stage 347): `read` false where only the fit puts it,
+ * which on a sketch not drawn to scale can be well off its mark.
+ */
+export function photoPlacesRead(placed: readonly PlacedNumber[], points: readonly SurveyPoint[], file: string, limits = PLACEMENT): ((p: SurveyPoint) => { x: number; y: number; read: boolean }) | null {
   const got = fitOf(placed, points, file, limits);
   if (!got) return null;
   const { fit, matched } = got;
@@ -263,7 +275,7 @@ export function photoPlaces(placed: readonly PlacedNumber[], points: readonly Su
     // Where its number is written, by the writing nearest the fit's place, when that agrees: a number written twice (one place a
     // misread) is placed at the writing the fit counts, as the fit counts it (stage 316).
     const own = matched.filter((x) => x.m.point?.id === p.id).reduce<(typeof matched)[number] | null>((best, x) => (!best || Math.hypot(x.x - at.x, x.y - at.y) < Math.hypot(best.x - at.x, best.y - at.y) ? x : best), null);
-    return own && Math.hypot(own.x - at.x, own.y - at.y) <= limits.agreeWithin ? { x: own.x, y: own.y } : at;
+    return own && Math.hypot(own.x - at.x, own.y - at.y) <= limits.agreeWithin ? { x: own.x, y: own.y, read: true } : { ...at, read: false };
   };
 }
 
