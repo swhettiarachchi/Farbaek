@@ -127,11 +127,14 @@ export function unsaidClitches(doc: SurveyDocument, points: readonly SurveyPoint
   }
   const kept = new Set(doc.kept);
   // What the independent check saw on each line the plan draws (stage 339): S marks it sees there are said beside the question.
-  const check = doc.sketch?.check;
+  // Only a line of one leg, unchanged since the check (review of stage 339): a check's S marks are the whole line's, and a wall round three
+  // sides would put one side's S beside every side's question.
+  const numberOf = new Map(all.map((p) => [p.id, p.pointId]));
   const seenOn = (a: string, b: string) => {
-    const f = doc.features.find((x) => legsOf(x.points, x.closed).some(([u, v]) => (u === a && v === b) || (u === b && v === a)));
-    const v = f ? check?.items.find((x) => x.key === `feature:${f.id}`) : undefined;
-    return v?.clitches ?? [];
+    const f = doc.features.find((x) => x.points.length === 2 && !x.closed && legsOf(x.points, x.closed).some(([u, v]) => (u === a && v === b) || (u === b && v === a)));
+    if (!f) return [];
+    const now = f.points.map((id) => numberOf.get(id) ?? "?").join(" ");
+    return [doc.sketch?.check, doc.sketch?.crossCheck].flatMap((c) => c?.items.find((x) => x.key === `feature:${f.id}` && x.points.join(" ") === now)?.clitches ?? []);
   };
   const sSaid = (c: { kind: string; side: string }) => (c.kind === "full" ? `a whole S${c.side === "inside" || c.side === "outside" ? ` on the stroke ${c.side === "inside" ? "nearer" : "farther from"} the land` : c.side === "across" ? " across both strokes" : ""}` : c.kind === "half" ? `half an S${c.side === "inside" ? " on the land's side" : c.side === "outside" ? " outside the land" : ", its side unclear"}` : "an S it can't tell is whole or half");
   return [...asked.entries()].map(([key, { pair, what, code, along }]) => {

@@ -50,12 +50,27 @@ Gaps:
   - It never corrects anything by itself.
   - It's kept with the reading (`sketch.crossCheck`).
 - **Security and privacy:**
-  - The second check runs only when the surveyor ticks a second box, beside the one that sends the photos to Anthropic, naming OpenAI, where the photos go and that OpenAI doesn't keep them. It runs only where the server has OpenAI's key.
-  - Requests are made with `store: false`.
+  - The second check runs only when the surveyor ticks a second box, beside the one that sends the photos to Anthropic. The box names OpenAI and where the photos go, and says what OpenAI's API terms say: the photos aren't used to train its models, and may be kept for up to 30 days to look for abuse.
+  - It runs only on Farbaek's own AI, where the server has OpenAI's key and AI isn't paused. A workspace on its own Anthropic key pays for nothing on Farbaek's OpenAI key.
+  - Requests are made with `store: false`, so OpenAI doesn't keep the response for later retrieval.
   - The key is read on the server only, never logged or returned.
   - Nothing else about the project is sent: only the photos and the plan's point numbers and words, as Claude's check gets.
   - The community handwriting-OCR plugin in the owner's catalog was not connected: it would send real clients' sketches to an unvetted service.
 - **Not added:** close-up crops of the photo for the reader and the check. The server has no image library, and adding one is a dependency the owner approves first.
+
+## After review
+
+A fresh review found nine faults, all fixed:
+
+- **Own keys and the pause:** a workspace on its own Anthropic key would have had unlimited, uncounted OpenAI checks on Farbaek's key, even during an AI pause.
+- **Words:** distances, bearings and owners' names written along a line raised a false word doubt. Only codes of the plan's list are compared now, and only on walls, fences and drains.
+- **Marks:** a box beside another point's number was put on the wrong point, and a numbered mark code (St1) wasn't counted. A mark is now asked about only where the point's own number is seen.
+- **The consent:** it claimed OpenAI keeps nothing.
+- **Places:** they were in a frame the second model may not see. Each photo's size and each place's share of it are sent now.
+- **Failures:** a second check that failed wasn't said, and one that worked when Claude's didn't was thrown away.
+- **Stale doubts:** an old second check's doubts came back after a Claude-only check.
+- **S marks:** a wall round three sides put one side's S beside every side's question.
+- **The overlay:** it disagreed with the findings, used colliding keys, and scanned every point on every call.
 
 ## Consequences
 
@@ -69,7 +84,7 @@ Gaps:
 
 ## Verified
 
-- `sketchintel/stage339.test.ts`, 5 cases:
+- `sketchintel/stage339.test.ts`, 10 cases (5 for the review). The first 5:
   - the overlay's places, lines and doubts;
   - a settled point at its drawn place;
   - the check's words, marks and S marks kept and asked about;

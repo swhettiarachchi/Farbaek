@@ -13,7 +13,8 @@ import { KEEP_KEY } from "../keep-keys";
 import { unsaidClitches } from "../clitch-unsaid";
 import { planOnSketch } from "./overlay";
 import { acceptCheck, checkItems, sketchCheckFindings, type SketchCheck } from "./verify";
-import { createOpenAiSketchChecker, OPENAI_SKETCH_CHECK_MODEL } from "../../../server/ai/openai-sketch-checker";
+import { createOpenAiSketchChecker, OPENAI_SKETCH_CHECK_MODEL, secondCheckKey } from "../../../server/ai/openai-sketch-checker";
+import { sketchCheckMessage } from "../../../server/ai/sketch-checker";
 
 const XY: Record<string, [number, number]> = { 1: [0, 0], 2: [0, 12], 3: [20, 12], 4: [20, 0], 5: [-8, 0], 6: [-8, 12], 7: [-8, 24], 8: [10, -6] };
 const POINTS: SurveyPoint[] = Object.entries(XY).map(([pointId, [e, n]]) => ({ id: `00000000-0000-4000-8000-${pointId.padStart(12, "0")}`, pointId, e: 1000 + e, n: 2000 + n, z: null, code: null }));
@@ -122,5 +123,67 @@ describe("the check on OpenAI", () => {
     expect(await createOpenAiSketchChecker({ key: "k", fetcher: cut.fetcher }).check(images, items)).toMatchObject({ ok: false, failure: "INCOMPLETE" });
     const busy = fakeOpenAi({}, 429);
     expect(await createOpenAiSketchChecker({ key: "k", fetcher: busy.fetcher }).check(images, items)).toMatchObject({ ok: false, failure: "PROVIDER_BUSY" });
+  });
+});
+
+describe("after the review of stage 339", () => {
+  const d0 = doc();
+  const fenceItem = itemOf(d0, "feature:fence");
+  const words = (written: string) => {
+    const check = checked(d0, { items: [{ item: fenceItem, verdict: "drawn", note: "", written, clitches: [] }], missing: [] });
+    return sketchCheckFindings({ ...d0, sketch: { ...d0.sketch!, check } }, POINTS).filter((f) => f.code === "SKETCH_CHECK_WORD");
+  };
+
+  it("takes only a code of the plan's list from the writing along a line, never a distance or a name", () => {
+    for (const w of ["12.35", "WF 12.35", "Land of A. Perera", "wf"]) expect(words(w)).toEqual([]);
+    expect(words("MW 12.35").map((f) => f.message)).toEqual(['The WF line through 1, 2: an independent check reads "MW" written along it on the sketch, where the plan has WF.']);
+  });
+
+  it("asks about a mark only where the point's own number is seen, and counts a numbered mark code the survey gives it", () => {
+    const at4 = (seen: "number" | "other_number") => {
+      const check = checked(d0, { items: [], missing: [], places: [{ place: 0, seen, written: seen === "other_number" ? "8" : "", note: "", mark: "box", markWriting: "" }] });
+      return sketchCheckFindings({ ...d0, sketch: { ...d0.sketch!, check } }, POINTS).filter((f) => f.code === "SKETCH_CHECK_MARK");
+    };
+    expect(at4("number")).toHaveLength(1);
+    expect(at4("other_number")).toEqual([]);
+    const coded = POINTS.map((p) => (p.pointId === "4" ? { ...p, code: "St1" } : p));
+    const check = checked(d0, { items: [], missing: [], places: [{ place: 0, seen: "number", written: "", note: "", mark: "box", markWriting: "" }] });
+    expect(sketchCheckFindings({ ...d0, sketch: { ...d0.sketch!, check } }, coded).filter((f) => f.code === "SKETCH_CHECK_MARK")).toEqual([]);
+  });
+
+  it("runs the second check only on Farbaek's own AI, with OpenAI's key, while AI isn't paused", () => {
+    const was = process.env.OPENAI_API_KEY;
+    const store = globalThis as typeof globalThis & { __farbaekPlatform?: unknown };
+    const before = store.__farbaekPlatform;
+    try {
+      process.env.OPENAI_API_KEY = "test-key-not-real";
+      expect(secondCheckKey({ own: false })).toBe("test-key-not-real");
+      expect(secondCheckKey({ own: true })).toBeNull();
+      store.__farbaekPlatform = { paused: new Map([["ai_runs", "Paused by Farbaek."]]) };
+      expect(secondCheckKey({ own: false })).toBeNull();
+    } finally {
+      store.__farbaekPlatform = before;
+      if (was === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = was;
+    }
+  });
+
+  it("gives each photo's size with the places, and each place as a share of it", () => {
+    // A PNG's header: its signature, then IHDR with a width of 960 and a height of 1280.
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x03, 0xc0, 0, 0, 0x05, 0x00, 8, 2, 0, 0, 0]);
+    const sent = JSON.parse(sketchCheckMessage([{ name: "s.jpg", mediaType: "image/png", data: png }], checkItems(d0, POINTS), [{ point: "4", image: 0, x: 480, y: 320, used: true }]));
+    expect(sent.files[0]).toEqual({ image: 0, name: "s.jpg", width: 960, height: 1280 });
+    expect(sent.places[0]).toMatchObject({ x: 480, y: 320, fx: 0.5, fy: 0.25 });
+  });
+
+  it("puts a check's S marks beside a question only for a line of one leg, and no place doubt in the picture from places that mostly missed", () => {
+    const wall3 = { ...d0, features: [{ id: "u", layer: "WALLS" as const, code: "MW", closed: false, points: ["1", "2", "3", "4"].map(id) }] };
+    const it = itemOf(wall3, "feature:u");
+    const check = checked(wall3, { items: [{ item: it, verdict: "drawn", note: "", written: "MW", clitches: [{ kind: "half", side: "outside" }] }], missing: [] });
+    expect(unsaidClitches({ ...wall3, sketch: { ...wall3.sketch!, check } }, POINTS).flatMap((u) => u.evidence).filter((e) => e.includes("independent check"))).toEqual([]);
+    const missed = checked(d0, { items: [], missing: [], places: [] });
+    const places = ["1", "2", "3", "4"].map((l) => ({ point: l, file: "s.jpg", ...ph(l), seen: "nothing" as const, written: "", note: "", used: true }));
+    const o = planOnSketch({ ...d0, sketch: { ...d0.sketch!, check: { ...missed, places } } }, POINTS, "s.jpg")!;
+    expect(o.points.filter((p) => p.seen)).toEqual([]);
   });
 });

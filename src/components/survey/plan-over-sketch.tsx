@@ -21,9 +21,9 @@ export function PlanOverSketch({ url, overlay, fileName }: { url: string; overla
   // Sizes in the photo's pixels, as the places are: a line a little under 0.3% of the photo's width, numbers about 2.2%.
   const unit = size ? size.width / 1000 : 1;
   const doubtedLines = overlay.lines.filter((l) => l.doubted);
-  const doubtedPoints = overlay.points.filter((p) => p.seen && p.seen.what !== "unsure");
+  const doubtedPoints = overlay.points.filter((p) => p.seen);
   const say = (p: (typeof overlay.points)[number]) =>
-    p.seen?.what === "other_number" ? `${p.label}: the check reads ${p.seen.written} there` : p.seen?.what === "nothing" ? `${p.label}: the check sees nothing drawn there` : `${p.label}: the check sees a mark there, its number unread`;
+    p.seen?.what === "other_number" ? `${p.label}: the check reads ${p.seen.written} there` : `${p.label}: the check sees nothing drawn there`;
   return (
     <figure className="grid gap-3">
       <div className="relative overflow-hidden rounded-md bg-surface ring-1 ring-line">
@@ -46,10 +46,10 @@ export function PlanOverSketch({ url, overlay, fileName }: { url: string; overla
                 {m.code}
               </text>
             ))}
-            {overlay.points.map((p) => {
-              const warn = Boolean(p.seen && p.seen.what !== "unsure");
+            {overlay.points.map((p, i) => {
+              const warn = Boolean(p.seen);
               return (
-                <g key={p.label}>
+                <g key={`${p.label}-${i}`}>
                   <circle cx={p.at[0]} cy={p.at[1]} r={5 * unit} fill="var(--surface)" stroke={warn ? "var(--caution)" : "var(--accent)"} strokeWidth={2 * unit} />
                   <text x={p.at[0] + 8 * unit} y={p.at[1] - 8 * unit} fontSize={20 * unit} fill={warn ? "var(--caution)" : "var(--accent)"} fontWeight={700} paintOrder="stroke" stroke="var(--surface)" strokeWidth={4 * unit}>
                     {p.label}
@@ -76,8 +76,8 @@ export function PlanOverSketch({ url, overlay, fileName }: { url: string; overla
                 {`${l.kind === "lot" ? "The lot" : l.label ? `The ${l.label} line` : "A line"}, in orange: the independent check doesn't find it drawn so on the sketch.`}
               </li>
             ))}
-            {doubtedPoints.map((p) => (
-              <li key={p.label} className="flex items-start gap-2 text-sm text-ink-2">
+            {doubtedPoints.map((p, i) => (
+              <li key={`${p.label}-${i}`} className="flex items-start gap-2 text-sm text-ink-2">
                 <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-caution" aria-hidden />
                 {say(p)}.
               </li>

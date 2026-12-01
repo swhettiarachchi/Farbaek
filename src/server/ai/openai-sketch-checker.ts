@@ -11,6 +11,21 @@ import { CHECK_CLITCH_KINDS, CHECK_CLITCH_SIDES, CHECK_MARKS } from "@/core/surv
 import type { CheckPlace } from "@/core/survey/sketchintel/places";
 import { SKETCH_CHECK_MAX_OUTPUT_TOKENS, SKETCH_CHECK_PROMPT, sketchCheckMessage, type SketchChecker, type SketchCheckOutcome } from "./sketch-checker";
 import type { SketchImage } from "./sketch-reader";
+import { openAiKey } from "./openai-second-checker";
+import { platformPause } from "@/server/platform/state";
+
+/**
+ * The key for a second check, or null when it may not run (review of stage 339): only on Farbaek's own AI, whose limits and metering
+ * count it; never for a workspace on its own Anthropic key (which pays for nothing on Farbaek's OpenAI key), never while Farbaek's
+ * owners have paused AI, and only where this server has OpenAI's key.
+ */
+export function secondCheckKey(ai: { own: boolean }): string | null {
+  if (ai.own || platformPause("ai_runs")) return null;
+  return openAiKey();
+}
+
+/** Said when the surveyor asked for the second check and it may not run here. */
+export const SECOND_CHECK_OFF = "The second check by OpenAI's model runs only on Farbaek's own AI, while AI isn't paused, so it didn't run.";
 
 /** OpenAI's model for questions about pictures, as Chat routes them (src/core/chat/ladder.ts). Priced in the rate card. */
 export const OPENAI_SKETCH_CHECK_MODEL = "gpt-6.1-terra";

@@ -226,7 +226,7 @@ export function SketchPanel(props: {
         {photos.length > 0 && props.secondCheck ? (
           <label className="flex min-h-11 items-start gap-3 rounded-sm border border-line bg-canvas-2 p-3 text-sm text-ink">
             <input type="checkbox" checked={second} disabled={pending || !consent} onChange={(e) => setSecond(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" />
-            <span>Also send them to OpenAI, outside Sri Lanka, for a second check of the plan against the sketch by GPT-6.1 Terra, a model from another company, which misreads a hand sketch differently. OpenAI doesn&apos;t keep them.</span>
+            <span>Also send them to OpenAI, outside Sri Lanka, for a second check of the plan against the sketch by GPT-6.1 Terra, a model from another company, which misreads a hand sketch differently. Under OpenAI&apos;s API terms they aren&apos;t used to train its models, and may be kept for up to 30 days to look for abuse.</span>
           </label>
         ) : null}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

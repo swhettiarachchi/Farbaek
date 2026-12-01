@@ -20,8 +20,8 @@ type Place = [number, number];
 export interface OverlayPoint {
   label: string;
   at: Place;
-  /** What the independent check saw at this place, when it looked and didn't see the point's own number. */
-  seen?: { what: "other_number" | "mark" | "nothing" | "unsure"; written: string };
+  /** What a check saw at this place, as the findings doubt it: another number, or nothing drawn. */
+  seen?: { what: "other_number" | "nothing"; written: string };
 }
 
 export interface OverlayLine {
@@ -57,6 +57,8 @@ export function planOnSketch(doc: SurveyDocument, points: readonly SurveyPoint[]
   const place = photoPlaces(placedNumbers(correctedReadings(sketch.readings, sketch.corrections ?? [])), all, file);
   if (!place) return null;
   const byId = new Map(all.map((p) => [p.id, p]));
+  // The surveyed points, numbered as the sketch numbers them: a corner worked out from them has no number on the sketch.
+  const surveyed = new Set(points.map((p) => p.id));
   // Where Farbaek settled a point on this photo by where it's drawn (a ? on a line, a mark with no number, a corner: ADR 0316, 0341):
   // the sketch's own place for it, nearer than the fit for a sketch that isn't drawn to scale.
   const settledAt = new Map<string, Place>();
@@ -64,16 +66,27 @@ export function planOnSketch(doc: SurveyDocument, points: readonly SurveyPoint[]
   const at = (id: string): Place | null => {
     const p = byId.get(id);
     if (!p) return null;
-    const own = points.some((q) => q.id === id) ? settledAt.get(numberKey(p.pointId)) : undefined;
+    const own = surveyed.has(id) ? settledAt.get(numberKey(p.pointId)) : undefined;
     if (own) return own;
     const q = place(p);
     return [Math.round(q.x), Math.round(q.y)];
   };
-  // The check's verdicts, by item and by point, where the item's numbers haven't changed since it looked.
-  const check = sketch.check;
+  // Both checks' verdicts (ADR 0342), by item where its numbers haven't changed since, and by point as the findings take them: only another
+  // number or nothing at a point's place, never where its own number shows on a photo, and none from a check whose places mostly missed
+  // (review of stage 339: the picture said what the findings didn't).
+  const checks = [sketch.check, sketch.crossCheck].flatMap((c) => (c ? [c] : []));
   const now = new Map(checkItems(doc, all).map((it) => [it.key, it.points.join(" ")]));
-  const doubted = new Set((check?.items ?? []).filter((v) => v.verdict !== "drawn" && now.get(v.key) === v.points.join(" ")).map((v) => v.key));
-  const seenAt = new Map((check?.places ?? []).filter((v) => v.file === file && v.seen !== "number").map((v) => [numberKey(v.point), v]));
+  const doubted = new Set(checks.flatMap((c) => c.items.filter((v) => v.verdict !== "drawn" && now.get(v.key) === v.points.join(" ")).map((v) => v.key)));
+  const seenAt = new Map<string, { what: "other_number" | "nothing"; written: string }>();
+  for (const c of checks) {
+    const places = c.places ?? [];
+    const shown = new Set(places.filter((v) => v.seen === "number").map((v) => numberKey(v.point)));
+    const decisive = places.filter((v) => v.used !== false && (v.seen === "number" || v.seen === "other_number" || v.seen === "nothing"));
+    const usable = new Set(decisive.map((v) => numberKey(v.point)));
+    if (usable.size >= 3 && shown.size * 3 < usable.size) continue;
+    for (const v of places)
+      if (v.file === file && (v.seen === "other_number" || v.seen === "nothing") && !shown.has(numberKey(v.point)) && !seenAt.has(numberKey(v.point))) seenAt.set(numberKey(v.point), { what: v.seen, written: v.written });
+  }
 
   const lines: OverlayLine[] = [];
   const add = (key: string, kind: OverlayLine["kind"], ids: readonly string[], closed: boolean, label: string) => {
@@ -88,8 +101,6 @@ export function planOnSketch(doc: SurveyDocument, points: readonly SurveyPoint[]
     add(`road:${r.id}#b`, "road", r.edgeB, false, r.name.trim());
   }
 
-  // The surveyed points the plan uses, numbered as the sketch numbers them: a corner worked out from them has no number on the sketch.
-  const surveyed = new Set(points.map((p) => p.id));
   const used = new Set([...doc.lots.flatMap((l) => l.points), ...doc.features.flatMap((f) => f.points), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...(doc.symbols ?? []).map((s) => s.point)]);
   const overlayPoints: OverlayPoint[] = [];
   for (const id of used) {
@@ -98,7 +109,7 @@ export function planOnSketch(doc: SurveyDocument, points: readonly SurveyPoint[]
     const q = at(id);
     if (!p || !q) continue;
     const v = seenAt.get(numberKey(p.pointId));
-    overlayPoints.push({ label: p.pointId, at: q, ...(v ? { seen: { what: v.seen as Exclude<typeof v.seen, "number">, written: v.written } } : {}) });
+    overlayPoints.push({ label: p.pointId, at: q, ...(v ? { seen: v } : {}) });
   }
 
   const marks: OverlayMark[] = [];

@@ -10,6 +10,7 @@ import { SketchCheckOutput, type CheckItem, type SketchCheckReply } from "@/core
 import type { DraftFailure, ProviderUsage } from "./contract-drafter";
 import type { SketchImage } from "./sketch-reader";
 import type { CheckPlace } from "@/core/survey/sketchintel/places";
+import { imageSize } from "@/core/chat/files";
 
 export const SKETCH_CHECK_PROMPT = `You check a draft land survey plan against the licensed surveyor's own hand-drawn field sketches, photographed. Farbaek drew the plan from the instrument's coordinates and a reading of these sketches; you are the second pair of eyes, and you only compare.
 
@@ -22,10 +23,10 @@ For every item, give a verdict:
 Judge each leg between consecutive numbers. A number the plan lists that the sketch writes in a slightly different place, or a little apart from the line, still counts as at that point when the line plainly runs to it.
 
 For every item, also say what the sketch writes along it and what marks it draws on it, as a second pair of eyes on the plan's words and clitches:
-- written: the writing along the line on the sketch, exactly as written, read letter by letter by its strokes and never by its outline. Writing is often turned along the lines: turned sideways, an M and a W both look like a 3 or an E, but an F is one upright stroke with two short arms on one side, so MW and WF are easily taken one for the other. Empty when nothing is written along it. The plan's own writing for the item is given only so you know which line it is: never copy it.
+- written: the word or code the sketch writes along the line to say what it is (MW, WF, wall, fence, drain), exactly as written, read letter by letter by its strokes and never by its outline. Leave out measurements, bearings, names and any other writing. Writing is often turned along the lines: turned sideways, an M and a W both look like a 3 or an E, but an F is one upright stroke with two short arms on one side, so MW and WF are easily taken one for the other. Empty when no such word is written along it. The plan's own writing for the item is given only so you know which line it is: never copy it.
 - clitches: every small S-shaped mark drawn on the line: full when the whole S crosses it, half when half an S is on one side only. For a half, whether it's on the side inside the land being surveyed or outside; for a whole S on a wall drawn as two strokes, outside, inside or across for the stroke it's drawn on. unsure when you can't tell. Empty when there are none.
 
-You also get places: where Farbaek puts each surveyed point on the photo, worked out from where the numbers it read are written (in the photo's pixels as you see it, x across from the left edge and y down from the top edge, the same way a reader of this photo gives where writing is; as approximate as a hand sketch is to scale). For every place, look at the sketch there and close round it, and say what is there:
+You also get places: where Farbaek puts each surveyed point on the photo, worked out from where the numbers it read are written (x across from the left edge and y down from the top edge, in the pixels of the photo as sent, whose width and height are given with each file; fx and fy give the same place as a share of the photo's width and height, so use them if you see the photo at another size; as approximate as a hand sketch is to scale). For every place, look at the sketch there and close round it, and say what is there:
 - number: that point's own number is written at a mark there (a dot, a corner, a post's box, the end of a line);
 - other_number: a different number is written at the mark there; give it, exactly as written;
 - mark: a corner, a post or a mark is drawn there, but its number can't be read;
@@ -50,7 +51,19 @@ export interface SketchChecker {
 export const SKETCH_CHECK_MAX_OUTPUT_TOKENS = 32_000;
 
 export const sketchCheckMessage = (images: readonly SketchImage[], items: readonly CheckItem[], places: readonly CheckPlace[] = []): string =>
-  JSON.stringify({ files: images.map((i, n) => ({ image: n, name: i.name })), plan: items.map((it, n) => ({ item: n, kind: it.kind, points: it.points, writing: it.label })), ...(places.length > 0 ? { places: places.map((p, n) => ({ place: n, image: p.image, point: p.point, x: p.x, y: p.y })) } : {}) });
+  {
+    // Each photo's size, so a place can be found on it at whatever size a model sees it (review of stage 339).
+    const sizes = images.map((i) => imageSize(new Uint8Array(i.data)));
+    const share = (v: number, of: number | undefined) => (of ? Math.round((1000 * v) / of) / 1000 : null);
+    return JSON.stringify({
+      files: images.map((i, n) => ({ image: n, name: i.name, ...(sizes[n] ? { width: sizes[n]!.width, height: sizes[n]!.height } : {}) })),
+      plan: items.map((it, n) => ({ item: n, kind: it.kind, points: it.points, writing: it.label })),
+      ...(places.length > 0 ? { places: places.map((p, n) => {
+        const [fx, fy] = [share(p.x, sizes[p.image]?.width), share(p.y, sizes[p.image]?.height)];
+        return { place: n, image: p.image, point: p.point, x: p.x, y: p.y, ...(fx !== null && fy !== null ? { fx, fy } : {}) };
+      }) } : {}),
+    });
+  };
 
 export function createAnthropicSketchChecker(options: { model: string; client?: Anthropic }): SketchChecker {
   const client = options.client ?? new Anthropic({ maxRetries: 1, timeout: 180_000 });

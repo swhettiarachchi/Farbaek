@@ -12,7 +12,7 @@
 import { z } from "zod";
 import type { SurveyDocument } from "../document";
 import { drawnPointIds, lotName } from "../document";
-import { codeOf, lookupCode } from "../codes";
+import { codeOf, entryFor, lookupCode } from "../codes";
 import { modelName } from "../../billing/model-names";
 import { numberKey } from "./corrected";
 import type { SurveyPoint } from "../parcel";
@@ -347,13 +347,36 @@ function checkFindings(doc: SurveyDocument, points: readonly SurveyPoint[], chec
   });
   // What the check reads along each line, letter by letter (stage 339, ADR 0342): a word other than the plan's is a doubt, said with what
   // the check reads, until the surveyor keeps the plan's word or corrects the line. A lot and a road's edge carry no code to compare.
-  const word = (w: string) => [...w.normalize("NFC").toUpperCase()].filter((c) => (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c > "~").join("");
+  // Only the words that are codes of the plan's list count (review of stage 339): a distance, a bearing or an owner's name written along a
+  // line is never a doubt about its code, and nor is a word the list doesn't know. Only walls, fences and drains: a building's outline
+  // carries its own words.
+  const tokens = (w: string) => {
+    const out: string[] = [];
+    let cur = "";
+    for (const ch of w.normalize("NFC")) {
+      if ((ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch > "~") cur += ch;
+      else if (cur) {
+        out.push(cur);
+        cur = "";
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  };
+  const lineCode = (t: string) => {
+    const e = lookupCode(doc.codes, t);
+    return e && (e.kind === "line" || e.kind === "outline") ? e.code : null;
+  };
   check.items.forEach((v, i) => {
-    if (v.written === undefined || !live.includes(v) || v.key.startsWith("lot:") || v.key.startsWith("road:")) return;
+    if (v.written === undefined || !live.includes(v) || !v.key.startsWith("feature:")) return;
+    const f = doc.features.find((x) => `feature:${x.id}` === v.key);
+    if (!f || (f.layer !== "WALLS" && f.layer !== "FENCES" && f.layer !== "DRAINS")) return;
     const it = now.get(v.key)!;
-    if (!word(v.written) || word(v.written) === word(it.label) || !fresh(`word:${v.key}`)) return;
+    const read = tokens(v.written).flatMap((t) => lineCode(t) ?? []);
+    const mine = lineCode(it.label) ?? it.label.trim();
+    if (read.length === 0 || read.some((c) => c.toLowerCase() === mine.toLowerCase()) || !fresh(`word:${v.key}`)) return;
     const key = `${o.prefix}:w${i}`;
-    const said = `${named(v)}: ${o.short} reads "${v.written}" written along it on the sketch${it.label ? `, where the plan has ${it.label}` : ", where the plan has no word"}.`;
+    const said = `${named(v)}: ${o.short} reads "${read[0]}" written along it on the sketch${it.label ? `, where the plan has ${it.label}` : ", where the plan has no word"}.`;
     if (kept.has(key)) out.push({ code: "SKETCH_CHECK_KEPT", severity: "information", message: `Kept as drawn: ${said}`, target: target(v.key), action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });
     else
       out.push({
@@ -370,12 +393,15 @@ function checkFindings(doc: SurveyDocument, points: readonly SurveyPoint[], chec
   // What mark the check sees at each point (stage 339): a post's box, a stone or a circle at a point the plan uses and marks with nothing is
   // a doubt until the surveyor adds the mark or keeps the plan as drawn; none where the plan draws one is said.
   const markWords: Record<string, string> = { box: "a post's box", box_dot: "a small box with a dot inside", circle: "a circle" };
-  const markedAt = new Set((doc.symbols ?? []).map((s) => points.find((p) => p.id === s.point)?.pointId ?? ""));
-  const ownMark = new Set(points.filter((p) => { const e = lookupCode(doc.codes, codeOf(p.code)); return e && (e.kind === "mark" || e.kind === "symbol"); }).map((p) => p.pointId));
+  const numberOf = new Map(points.map((p) => [p.id, p.pointId]));
+  const markedAt = new Set((doc.symbols ?? []).map((s) => numberOf.get(s.point) ?? ""));
+  // A point coded as a mark in the survey file is marked on the plan, a numbered one too (St1 is a stake), as the sheet letters it.
+  const ownMark = new Set(points.filter((p) => { const e = codeOf(p.code) ? entryFor(doc.codes, p.code) : null; return e && (e.kind === "mark" || e.kind === "symbol"); }).map((p) => p.pointId));
   const markSaid = new Set<string>();
   places.forEach((v, i) => {
     if (placesWrong || !v.mark || !usedNow.has(v.point) || v.used === false || markSaid.has(v.point)) return;
-    if (markWords[v.mark] && !markedAt.has(v.point) && !ownMark.has(v.point) && fresh(`mark:${v.point}`)) {
+    // Only where the check saw the point's own number there: a box beside another number is that point's (review of stage 339).
+    if (markWords[v.mark] && v.seen === "number" && !markedAt.has(v.point) && !ownMark.has(v.point) && fresh(`mark:${v.point}`)) {
       markSaid.add(v.point);
       const key = `${o.prefix}:k${i}`;
       const said = `Where point ${v.point} falls on the sketch, ${o.short} sees ${markWords[v.mark]} drawn${v.markWriting ? `, with "${v.markWriting}" beside it` : ""}, and the plan draws no mark at ${v.point}.`;
