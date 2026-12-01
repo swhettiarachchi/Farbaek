@@ -189,7 +189,8 @@ export function writeDxf(input: DxfInput): string {
     const curves = pts.length === f.points.length ? f.arcs : undefined;
     if (pts.length >= 2) polyline(f.layer, pts, f.closed, bulges(pts, curves), f.dashed === true);
     // Its second line, when it's drawn double (stage 335), as on the sheet.
-    if (f.double && !f.arcs && pts.length >= 2 && pts.length === f.points.length) polyline(f.layer, doubleLine(pts, f.closed, f.double), f.closed, [], f.dashed === true);
+    const second = f.double && !f.arcs && pts.length >= 2 && pts.length === f.points.length ? doubleLine(pts, f.closed, f.double) : [];
+    if (second.length >= 2) polyline(f.layer, second, f.closed, [], f.dashed === true);
     // Carrying on past an end (stage 261): the same stub the sheet draws, its length on paper turned into ground units at the plan's scale.
     if (!f.closed && f.runsOn && pts.length >= 2) {
       const on = (RUN_ON_MM * input.scale) / 1000;

@@ -38,6 +38,23 @@ The print, sketch and field data were set side by side. Every line, mark and cli
 
   It draws both halves outside, and each road side as two lines with a full S across both.
 
+## His answers (2026-12-01)
+
+- **Strips:** their widths come from the old plan or the deed.
+- **The lot** runs to the strip's outer edge, its extent including the strip.
+- **No strip** means one line.
+- **Neighbours:** their walls and details aren't drawn, only the boundary.
+
+## Next (stage 336)
+
+- **A reservation strip as part of the plan:** its width given from the old plan or the deed, and the road side's posts line drawn with it.
+- **The lot runs to the strip's outer edge.** These are corners worked out from the surveyed ones, a change to the rule that a lot's corner is surveyed. Its computed extent then includes the strip, and "Res. for Drain" is lettered.
+- **Neighbours' walls left off:**
+  - lines carried on past a lot's corner along its boundary;
+  - a neighbour's wall that only continues a side.
+
+  The road's far side stays, since the strips on both sides of the road are drawn. The first job's reads are checked before and after.
+
 ## Not yet verified, and asked
 
 - **The father's answers** to the three questions in the conventions record:

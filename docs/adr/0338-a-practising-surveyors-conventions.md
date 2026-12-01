@@ -60,6 +60,29 @@ The owner then added that the double lines are the reservation strips on either 
   - give each a status: confirmed, measured or asked;
   - follow only what's confirmed.
 
+## After review
+
+A fresh review found eight real faults, each fixed and tested (`stage335.test.ts`, 13 cases):
+
+- **A building drawn double on the sketch had its S turned into two half offers.** A building takes a full clitch, so it isn't converted.
+- **An S across both strokes (a shared wall) couldn't stay full.** The reader now has "across", which stays full. When the stroke isn't said, full or a half on either side is offered, never drawn.
+- **A read was "certain" without being sure of the stroke.** Certain now covers the stroke of a whole S on a wall drawn double.
+- **The second line was offset from the wall's own points** while the wall is printed on the lot's side. It's now drawn beside the line as printed, so the side and the gap are right.
+- **Points retyped the other way round flipped the second line to the other land.** The side now flips with them.
+- **The editor named the sides by the first leg only,** which could be two shots of one post. They're now named by the longest leg, with worked-out corners.
+- **The second line bent or crossed over at two shots of one post,** and narrowed at a sharp turn. Points under 0.5 m apart are taken as one, and a turn past 120 degrees is cut across.
+- **A double wall wasn't found across a number the sketch couldn't read.** The legs between two read numbers now count.
+- **The editor's distance went stale after undo.** It now shows the plan's own distance unless it's being typed, and says when what's typed is out of range.
+
+## His answers
+
+- The strips' widths come from the old plan or the deed.
+- The lot runs to the strip's outer edge.
+- No strip means one line.
+- Neighbours' walls and details aren't drawn.
+
+The record has them. Stage 336 builds the strips with their widths and the lot to their edge, and leaves neighbours' walls off.
+
 ## Consequences
 
 - **Plans without a double line** draw as before, and keep their approvals.

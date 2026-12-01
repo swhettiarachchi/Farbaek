@@ -147,35 +147,53 @@ export function drawnAsSides(ctx: DrawCtx, f: SurveyDocument["features"][number]
   return boundaryLike && !f.arcs && pts.length === f.points.length && visible(ctx.doc, "BOUNDARY") ? alongBoundary(ctx, pts, f.closed) : null;
 }
 
+/** Points of a line closer than this, metres, are one place (a post shot twice): a second line is drawn past them (review of stage 335). */
+export const DOUBLE_ONE_PLACE_M = 0.5;
+
 /**
  * A line's second line when it's drawn double (stage 335, ADR 0338): parallel to it, `m` metres to its left or right looking along its
- * points, each corner where the two legs' parallels meet (or, where they nearly run on straight, square off the corner). On the ground.
+ * points. Each corner is where the two legs' parallels meet; a turn sharper than 120 degrees is cut across instead, so the gap never
+ * narrows there. Points closer together than DOUBLE_ONE_PLACE_M (two shots of one post) are taken as one, so they never bend it or cross
+ * it over (review of stage 335). Empty when the line has no length to draw beside. On the ground.
  */
 export function doubleLine(pts: readonly Ground[], closed: boolean, double: { side: "left" | "right"; m: number }): Ground[] {
+  const near = (a: Ground, b: Ground) => Math.hypot(b.e - a.e, b.n - a.n) < DOUBLE_ONE_PLACE_M;
+  const kept: Ground[] = [];
+  for (const p of pts) if (kept.length === 0 || !near(kept.at(-1)!, p)) kept.push(p);
+  // An open line keeps its true end, whichever shot was dropped next to it.
+  if (!closed && kept.length >= 2 && kept.at(-1) !== pts.at(-1)) kept[kept.length - 1] = pts.at(-1)!;
+  if (closed && kept.length >= 3 && near(kept[0]!, kept.at(-1)!)) kept.pop();
+  if (kept.length < 2 || (closed && kept.length < 3)) return [];
   const s = (double.side === "left" ? 1 : -1) * double.m;
-  const n = pts.length;
-  const legs = (closed ? n : n - 1);
+  const n = kept.length;
+  const legs = closed ? n : n - 1;
   const normal = (i: number) => {
-    const [a, b] = [pts[i % n]!, pts[(i + 1) % n]!];
+    const [a, b] = [kept[i % n]!, kept[(i + 1) % n]!];
     const len = Math.hypot(b.e - a.e, b.n - a.n) || 1;
     return { x: -(b.n - a.n) / len, y: (b.e - a.e) / len };
   };
-  return pts.map((p, i) => {
+  const out: Ground[] = [];
+  kept.forEach((p, i) => {
     const before = closed || i > 0 ? normal((i - 1 + n) % n) : null;
     const after = closed || i < legs ? normal(i % n) : null;
     if (!before || !after) {
       const k = before ?? after!;
-      return { e: p.e + k.x * s, n: p.n + k.y * s };
+      out.push({ e: p.e + k.x * s, n: p.n + k.y * s });
+      return;
     }
-    // The meeting of the two parallels: along the bisector, longer by 1 / cos of half the turn, kept to twice the distance at a sharp turn.
-    const bx = before.x + after.x;
-    const by = before.y + after.y;
-    const bl = Math.hypot(bx, by);
-    if (bl < 1e-9) return { e: p.e + after.x * s, n: p.n + after.y * s };
-    const cos = (before.x * after.x + before.y * after.y + 1) / 2;
-    const k = Math.min(2, 1 / Math.sqrt(Math.max(cos, 1e-9)));
-    return { e: p.e + (bx / bl) * s * k, n: p.n + (by / bl) * s * k };
+    const turn = before.x * after.x + before.y * after.y;
+    // Sharper than 120 degrees: cut across, each leg's parallel ending square off the corner.
+    if (turn < -0.5) {
+      out.push({ e: p.e + before.x * s, n: p.n + before.y * s }, { e: p.e + after.x * s, n: p.n + after.y * s });
+      return;
+    }
+    const [bx, by] = [before.x + after.x, before.y + after.y];
+    const bl = Math.hypot(bx, by) || 1;
+    // Along the bisector, longer by 1 / cos of half the turn: where the two parallels meet.
+    const k = 1 / Math.sqrt((1 + turn) / 2);
+    out.push({ e: p.e + (bx / bl) * s * k, n: p.n + (by / bl) * s * k });
   });
+  return out;
 }
 
 /** Lines and outlines through points: walls, fences, drains, buildings. Codes are written beside them. */
@@ -208,8 +226,14 @@ export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): voi
     }
     // Its second line, when it's drawn double (stage 335): parallel to it on the ground, at the distance and side set. A curve isn't.
     if (f.double && !f.arcs && pts.length === f.points.length) {
-      const second = doubleLine(pts, f.closed, f.double).map((p) => atPage(ctx, p));
-      ctx.out.push({ kind: "path", points: second, closed: f.closed, width: ctx.lines.feature, color: "ink", dash, layer: f.layer, entity: `feature:${f.id}` });
+      // Beside the line as printed (review of stage 335): a leg drawn as the lot's side it runs along has its second line beside that side.
+      const legs = onLot?.sides.length ?? 0;
+      const printed = onLot ? pts.map((p, i) => {
+        const side = onLot.sides[i] ?? onLot.sides[i - 1] ?? (f.closed ? onLot.sides[(i - 1 + legs) % legs] : null);
+        return side ? footOn(p, side) : p;
+      }) : pts;
+      const second = doubleLine(printed, f.closed, f.double).map((p) => atPage(ctx, p));
+      if (second.length >= 2) ctx.out.push({ kind: "path", points: second, closed: f.closed, width: ctx.lines.feature, color: "ink", dash, layer: f.layer, entity: `feature:${f.id}` });
       for (let i = 0; i + 1 < second.length; i++) ctx.placer.segment(second[i]!, second[i + 1]!);
     }
     for (let i = 0; i + 1 < page.length; i++) ctx.placer.segment(page[i]!, page[i + 1]!);

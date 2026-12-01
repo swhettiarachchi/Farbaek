@@ -103,13 +103,61 @@ describe("a wall the sketch draws as two lines, with an S on one of them", () =>
     expect(withSketchClitches(d, POINTS).document.clitches).toEqual([expect.objectContaining({ kind: "half", side: "right" })]);
   });
 
-  it("offers a half on either side when the reads didn't say which line the S is on, and never a full one", () => {
+  it("offers full or a half on either side, never drawn, when the reads didn't say which line the S is on (review of stage 335)", () => {
     const d = sketched("double", [read(1, { side: "none" }), read(2, { kind: "unsure", side: "unsure" })]);
-    expect(readClitches(d, POINTS)[0]!.offers.map((o) => `${o.kind}:${o.side}`)).toEqual(["half:left", "half:right"]);
+    const [r] = readClitches(d, POINTS);
+    expect(r!.offers.map((o) => `${o.kind}:${o.side ?? ""}`).sort()).toEqual(["full:", "half:left", "half:right"]);
+    expect(r!.clear).toBe(false);
+  });
+
+  it("keeps an S across both lines full: a shared wall", () => {
+    const d = sketched("double", [read(1, { side: "across" }), read(2, { side: "across" })]);
+    expect(readClitches(d, POINTS)[0]!.offers).toEqual([expect.objectContaining({ kind: "full" })]);
+  });
+
+  it("finds the wall drawn double across a number the sketch couldn't read", () => {
+    const d = doc({ sketch: { model: "claude-opus-5-5", readAt: "2026-12-01T09:00:00Z", files: ["s.jpg"], readings: [], unreadable: [], drawing: { lines: [{ ...line(["?", "2", "3"], "double"), id: "l7" }], symbols: [], areas: [], clitches: [read(1), read(2)] } } });
+    expect(readClitches(d, POINTS)[0]!.offers).toEqual([expect.objectContaining({ kind: "half", side: "right" })]);
+  });
+
+  it("never turns a building's S into a half: a building takes a full clitch", () => {
+    const house = { id: "house", layer: "BUILDINGS" as const, code: "P", closed: true, points: ["1", "2", "3", "4"].map(id) };
+    const d = doc({ features: [house], sketch: { model: "claude-opus-5-5", readAt: "2026-12-01T09:00:00Z", files: ["s.jpg"], readings: [], unreadable: [], drawing: { lines: [{ ...line(["1", "2", "3", "4"], "double"), id: "l8", closes: true }], symbols: [], areas: [], clitches: [read(1), read(2)] } } });
+    const [r] = readClitches(d, POINTS);
+    expect(r!.offers).toEqual([expect.objectContaining({ kind: "full" })]);
+    expect(r!.clear).toBe(true);
   });
 
   it("leaves a full S on a line the sketch draws single as a full clitch", () => {
     const d = sketched("single", [read(1, { side: "none" }), read(2, { side: "none" })]);
     expect(readClitches(d, POINTS)[0]!.offers).toEqual([expect.objectContaining({ kind: "full" })]);
+  });
+});
+
+describe("the review's cases for lines drawn double (stage 335)", () => {
+  it("draws the second line beside the line as printed, when a wall is drawn as the lot's side", () => {
+    // A wall 0.15 m inside lot X's east side, printed on that side, its second line 0.3 m to its right (east, outside).
+    const pts = [...POINTS, at("5", E0 + 19.85, N0 + 2), at("6", E0 + 19.85, N0 + 18)];
+    const wall = { id: "inner", layer: "WALLS" as const, code: "MW", closed: false, points: [pts[4]!.id, pts[5]!.id], double: { side: "right" as const, m: 0.3 } };
+    const d = surveyDocumentSchema.parse({ ...doc(), features: [FENCE, wall] });
+    const view = buildPlan({ points: pts, document: d, crsId: "LOCAL", crsConfirmation: "Confirmed for this test", surveyor: null, approval: null });
+    const items = view.sheet.pages[0]!.items.filter((i): i is Path => i.kind === "path");
+    const lotX = Math.max(...items.filter((i) => i.entity === "lot:lotX").flatMap((i) => i.points.map((q) => q[0])));
+    const second = items.filter((i) => i.entity === "feature:inner").at(-1)!;
+    expect(second.points[0]![0] - lotX).toBeCloseTo((0.3 * 1000) / view.sheet.scale!, 6);
+  });
+
+  it("is never bent or crossed over by two shots of one post, and cuts across a sharp turn", () => {
+    const line = (...xy: [number, number][]) => xy.map(([e, n]) => ({ e, n }));
+    // Two shots 12 cm apart, a little off the line: one straight second line, 0.3 m away all along.
+    const shots = doubleLine(line([0, 0], [10, 0], [9.88, 0.01], [20, 0]), false, { side: "left", m: 0.3 });
+    expect(shots.every((q) => Math.abs(q.n - 0.3) < 0.002)).toBe(true);
+    // The same point twice: no bulge.
+    expect(doubleLine(line([0, 0], [10, 0], [10, 0], [20, 0]), false, { side: "left", m: 0.3 }).every((q) => Math.abs(q.n - 0.3) < 1e-9)).toBe(true);
+    // A turn back of 150 degrees: cut across, both parallels 0.3 m off.
+    const sharp = doubleLine(line([0, 0], [10, 0], [0, 5.77]), false, { side: "right", m: 0.3 });
+    expect(sharp).toHaveLength(4);
+    // Too short to draw beside.
+    expect(doubleLine(line([0, 0], [0.1, 0]), false, { side: "left", m: 0.3 })).toEqual([]);
   });
 });

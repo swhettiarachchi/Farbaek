@@ -1,7 +1,7 @@
 "use client";
 
 import { CheckIcon, PencilSimpleIcon, TrashIcon, WarningCircleIcon } from "@/components/icons";
-import { cornerBetween, type SquareCorner } from "@/core/survey/construct";
+import { cornerBetween, withConstructed, type SquareCorner } from "@/core/survey/construct";
 import { remapRuns, runIds, runOf } from "@/core/survey/lotcurves";
 import { useState } from "react";
 import { LAYER_NAMES } from "@/core/survey/assistant/describe";
@@ -403,6 +403,13 @@ export function SelectionEditor(props: {
             setProblem(null);
             update((d) => {
               const x = d.features.find((y) => y.id === f.id)!;
+              // A line drawn double keeps its second line on the same land when its points are retyped the other way round (review of
+              // stage 335): its side is counted looking along its points.
+              if (x.double) {
+                const at = new Map(withConstructed(points, { ...d, constructed: [...(d.constructed ?? []), ...r.constructed] }).map((q) => [q.id, q]));
+                const [a0, a1, b0, b1] = [at.get(x.points[0]!), at.get(x.points.at(-1)!), at.get(r.ids[0]!), at.get(r.ids.at(-1)!)];
+                if (a0 && a1 && b0 && b1 && (a1.e - a0.e) * (b1.e - b0.e) + (a1.n - a0.n) * (b1.n - b0.n) < 0) x.double = { ...x.double, side: x.double.side === "left" ? "right" : "left" };
+              }
               x.points = r.ids;
               if (r.constructed.length > 0) d.constructed = [...(d.constructed ?? []), ...r.constructed];
               // An outline needs three points; its curves were drawn through the old points, so they go with them.
@@ -592,15 +599,24 @@ function Corners({ label, hint, initial, readOnly, onApply }: { label: string; h
  */
 function DoubleLineChoice(props: { feature: SurveyDocument["features"][number]; doc: SurveyDocument; points: readonly SurveyPoint[]; readOnly: boolean; update: (change: (f: SurveyDocument["features"][number]) => void) => void }) {
   const f = props.feature;
-  const [metres, setMetres] = useState(f.double ? String(f.double.m) : "0.30");
-  const byId = new Map(props.points.map((p) => [p.id, p]));
-  const num = (id: string) => byId.get(id)?.pointId ?? "?";
-  // Its sides named by its first leg, as the surveyor reads them on the sheet.
-  const names = landsBeside(props.doc, byId, { from: f.points[0]!, to: f.points[1]!, at: 0.5 }, num(f.points[0]!), num(f.points[1]!));
-  const metresNow = () => {
-    const v = Number(metres);
-    return Number.isFinite(v) && v >= 0.01 && v <= 5 ? v : null;
-  };
+  // What's typed, kept as typed while the field is being typed in; otherwise the field shows the plan's own distance (undo reaches it).
+  const [typing, setTyping] = useState<string | null>(null);
+  const all = withConstructed(props.points, props.doc);
+  const byId = new Map(all.map((p) => [p.id, p]));
+  const num = (id: string) => byId.get(id)?.pointId || "corner";
+  // Its sides named by its longest leg (review of stage 335): a first leg between two shots of one post has no sides worth naming.
+  let longest = 0;
+  let best = -1;
+  for (let k = 0; k + 1 < f.points.length; k++) {
+    const [u, v] = [byId.get(f.points[k]!), byId.get(f.points[k + 1]!)];
+    const len = u && v ? Math.hypot(v.e - u.e, v.n - u.n) : 0;
+    if (len > longest) [longest, best] = [len, k];
+  }
+  const [from, to] = best >= 0 ? [f.points[best]!, f.points[best + 1]!] : [f.points[0]!, f.points[1]!];
+  const names = landsBeside(props.doc, byId, { from, to, at: 0.5 }, num(from), num(to));
+  const shown = typing ?? (f.double ? String(f.double.m) : "0.3");
+  const value = Number(shown);
+  const valid = shown.trim() !== "" && Number.isFinite(value) && value >= 0.01 && value <= 5;
   return (
     <div className="grid gap-2">
       <label className="grid gap-1">
@@ -611,7 +627,7 @@ function DoubleLineChoice(props: { feature: SurveyDocument["features"][number]; 
           onChange={(e) =>
             props.update((x) => {
               const side = e.target.value;
-              if (side === "left" || side === "right") x.double = { side, m: metresNow() ?? x.double?.m ?? 0.3 };
+              if (side === "left" || side === "right") x.double = { side, m: x.double?.m ?? (valid ? value : 0.3) };
               else delete x.double;
             })
           }
@@ -630,16 +646,18 @@ function DoubleLineChoice(props: { feature: SurveyDocument["features"][number]; 
             min={0.01}
             max={5}
             step={0.01}
-            value={metres}
+            value={shown}
             disabled={props.readOnly}
+            onFocus={() => setTyping(String(f.double?.m ?? ""))}
+            onBlur={() => setTyping(null)}
             onChange={(e) => {
-              setMetres(e.target.value);
+              setTyping(e.target.value);
               const v = Number(e.target.value);
               if (e.target.value.trim() !== "" && Number.isFinite(v) && v >= 0.01 && v <= 5) props.update((x) => void (x.double = { side: x.double?.side ?? "left", m: v }));
             }}
             className={inputClasses("w-32")}
           />
-          <span className="text-sm text-ink-3">As a reservation strip beside a road is drawn (Res. for Drain): the posts&apos; line, and the strip&apos;s edge on the road&apos;s side.</span>
+          {typing !== null && !valid ? <span className="text-sm text-failed">Give a distance from 0.01 to 5 metres. The line keeps {f.double.m} m until then.</span> : <span className="text-sm text-ink-3">As a reservation strip beside a road is drawn (Res. for Drain): the posts&apos; line, and the strip&apos;s edge on the road&apos;s side.</span>}
         </label>
       ) : null}
     </div>

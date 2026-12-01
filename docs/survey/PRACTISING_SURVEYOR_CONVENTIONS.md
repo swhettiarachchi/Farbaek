@@ -62,7 +62,7 @@ The gaps were measured on the print photo and checked against the field data:
 | **North wall 2 to 4: one line, MW, a half clitch outside (Lot 5's side)** | The sketch: two strokes with a whole S on the outer stroke, MW beside it | confirmed: "field notes double line with a full clitch; the plan a single line with a half clitch" (owner, 2026-12-01) | An S read on a wall the sketch draws double is a half on the side of the stroke it's on, drawn as sketched when the reads agree (stage 335) |
 | **South wall 1 to 5: a half clitch outside (Lot 7's side)** | The sketch: MW near 6 with a short second stroke; one read saw a mark there | confirmed it should have one (owner: "my father forgot to include this symbol"; the print photo shows a small hook on Lot 7's side) | A mark read there is put on 1 to 5 by its place and asked (stage 334) |
 | **Each road side: a full clitch across both lines,** beside WF | | measured | A full clitch on a line drawn double spans both its lines (stage 335) |
-| **Past the land side's corners: MW with a full clitch** (the neighbours' walls) | | measured | Asked: is a neighbour's wall carried past a corner always drawn with a full clitch? |
+| **Past the land side's corners: MW with a full clitch** (the neighbours' walls) | | confirmed not needed: neighbours' walls and details aren't drawn, only the boundary (owner, 2026-12-01) | To be left off (stage 335's Next) |
 | **East side 4 to 5 (WF, a neighbour's land): no clitch** | | measured | Nothing added |
 
 ## Marks at points
@@ -85,7 +85,20 @@ The gaps were measured on the print photo and checked against the field data:
   - "Res. for Drain";
   - "To ... Mawatha", "From Houses".
 
-## Questions for the surveyor
+## His answers, 2026-12-01
+
+1. **The strips' widths** come from the old plan (Plan No.25/2016) or the deed, not the field data: yes.
+2. **The lot runs to its strip's outer edge** (the St stakes), its extent including the strip, with the fence posts on the strip's inner edge: yes.
+3. **Where no strip is reserved,** and the posts stand on the road's boundary, that side is one line: yes.
+4. **Neighbours' properties aren't drawn.** Only the boundary line separating our land from the neighbouring properties is shown. Their walls and other details aren't reproduced, so the MW carried past corners 1 and 2 on his print isn't needed.
+
+What these mean for Farbaek is in stage 335's "Next". Farbaek doesn't yet:
+
+- draw a strip from a width the surveyor gives from the old plan;
+- run the lot to the strip's edge;
+- leave the neighbours' walls off.
+
+## The questions that were asked
 
 1. **The reservation strips' widths.** On plan 2936, is each strip's width taken from Plan No.25/2016 (or the deed)? Measured, the land side's is 0.31 m (the width that makes the lot the deed's 10.00 P) and the far side's about 0.17 m (a 20 ft road between the two strips).
 2. **The lot's boundary.** Does the lot run to the strip's outer edge (the St stakes), its extent including the strip, while the fence posts stand on the strip's inner edge?
