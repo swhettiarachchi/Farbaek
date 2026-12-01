@@ -53,6 +53,19 @@ A fresh review found nine faults and two smaller ones, each fixed, the main ones
 - The Sample's tab at 375 px in dark: browsable, placing turned off, the reason shown.
 - After the review: "Draw a line" ends placing, and a tap on a point under a bench mark is taken as the point.
 
+## On production
+
+- #404 merged 2026-12-01 at 12:40 UTC. Production serves build `31cd926f2bf1`, the id of the merge `c9374c2a`.
+- On the yagoda3 live-19 test copy, signed in:
+  - an electric post placed free inside the lot;
+  - a gate tapped on the masonry wall, snapped onto it and turned 24.4° along it;
+  - a bench mark placed at corner 1;
+  - all three drawn, and the Reference listing Electric Post, Gate and Bench mark;
+  - saved as version 4, then reloaded: all three still there;
+  - History, comparing version 3 with 4, said each was placed;
+  - removed with Delete and saved as version 5, so the copy is as it was.
+
 ## Not yet verified
 
-- On production on a real plan: place, save, reopen, export the PDF and the DXF, and open the DXF in CAD.
+- The PDF and DXF of a plan with placed symbols on production. Live-19 can't be exported: its lot has no label and Farbaek's own check doubts it, and both stop export (409). The exports' contents are tested in `stage346.test.ts`.
+- The DXF opened in CAD.
