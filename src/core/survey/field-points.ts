@@ -194,7 +194,7 @@ export function fieldPointFacts(doc: SurveyDocument, points: readonly SurveyPoin
     const others = near.get(point.id) ?? [];
     // One shot of a mark on the plan and the other not: which one the plan should use is worth a look.
     const oneUsed = others.some((o) => (uses.get(o.point.id)?.length ?? 0) > 0 !== mine.length > 0);
-    return { point, uses: mine, status, hidden: hidden.has(point.id), near: others, codedUnused, findings: named, needsLook: named.length > 0 || codedUnused !== null || oneUsed };
+    return { point, uses: mine, status, hidden: hidden.has(point.id), near: others, codedUnused, findings: named, needsLook: named.some((f) => f.code !== "POINT_CORRECTED") || codedUnused !== null || oneUsed };
   });
   rows.sort((a, b) => naturalCompare(a.point.pointId, b.point.pointId));
   const summary: FieldPointsSummary = {

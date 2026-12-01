@@ -8,6 +8,7 @@
 import { canonicalize, sha256Hex } from "../trust/canonical-json";
 import { crsById, type CrsRecord } from "./crs";
 import { withConstructed } from "./construct";
+import { correctionFindings, type PointCorrection } from "./corrections";
 import { drawnPointIds, usedPointIds, type SurveyDocument } from "./document";
 import { fieldPointsFinding, onPlanIds, planPartOf, printsFieldPoints } from "./field-points";
 import { computeLots, type PlanLots } from "./lots";
@@ -28,6 +29,8 @@ export interface PlanInput {
   approval: { by: string; at: string } | null;
   /** The drawing version this plan is, for the plot stamp; absent for previews of unsaved edits. */
   version?: number;
+  /** The corrections to the points (stage 345), which `points` already carry: here only so the checks can say which were corrected. */
+  corrections?: readonly PointCorrection[];
 }
 
 export interface PlanView {
@@ -67,7 +70,7 @@ export function buildPlan(input: PlanInput): PlanView {
   const field = shown.fieldPoints ? withFieldPoints(composed, shown, input.points, onPlanIds(doc, input.points)) : null;
   const sheet = field ? field.sheet : composed;
   const said = field ? fieldPointsFinding(shown, field.drawn, field.tooMany) : null;
-  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null }), ...composed.findings, ...(said ? [said] : [])].sort(
+  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null }), ...composed.findings, ...(said ? [said] : []), ...correctionFindings(input.points, input.corrections ?? [])].sort(
     (x, y) => SEVERITY_ORDER.indexOf(x.severity) - SEVERITY_ORDER.indexOf(y.severity),
   );
   const blocksExport = blocked(findings, "export");

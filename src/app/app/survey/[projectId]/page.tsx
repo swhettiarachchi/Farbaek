@@ -5,10 +5,12 @@ import {
   ClockCounterClockwiseIcon,
   DownloadSimpleIcon,
   FileArrowUpIcon,
+  FloppyDiskIcon,
   GearSixIcon,
   ListChecksIcon,
   MapPinSimpleIcon,
   PenNibIcon,
+  PencilSimpleIcon,
   PolygonIcon,
   PrinterIcon,
   RulerIcon,
@@ -20,8 +22,9 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { fieldPointFacts, pointWords } from "@/core/survey/field-points";
+import { correctionReportLines, correctionsByPoint, isCorrected } from "@/core/survey/corrections";
 import { notFound } from "next/navigation";
-import { archiveSurveyProjectAction, bringBackSurveyVersionAction } from "../actions";
+import { archiveSurveyProjectAction, bringBackSurveyVersionAction, saveAgainForApprovalAction } from "../actions";
 import { ConfirmAction } from "@/components/ui/confirm-action";
 import { Card, CardTitle, Notice, PageHeader } from "@/components/app/primitives";
 import { LotsEditor } from "@/components/survey/boundary-editor";
@@ -154,6 +157,10 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
   const asked = step === "history" && !sample && sp.compare ? Number(sp.compare) : null;
   // A link to one surveyed point on the drawing (stage 344): only one of this project's points is taken.
   // What the plan does with each surveyed point, for the Points step (stage 344).
+  // Corrections to points (stage 345): which are corrected, and who made each, as the person reads it.
+  const byPoint = correctionsByPoint(data.corrections);
+  const corrected = new Set(data.points.filter((p) => isCorrected(p, byPoint.get(p.id) ?? [])).map((p) => p.id));
+  const correctionNames = Object.fromEntries([...new Set(data.corrections.flatMap((c) => (c.by ? [c.by] : [])))].map((id) => [id, personName(id, data.profiles, me)]));
   const pointFacts = step === "points" ? new Map(fieldPointFacts(doc, data.points, view.findings).rows.map((r) => [r.point.id, r])) : null;
   const focusPoint = step === "plan" && sp.point && data.points.some((p) => p.id === sp.point) ? sp.point : null;
   const compareWith = asked && Number.isInteger(asked) && asked !== data.drawing.version ? asked : null;
@@ -222,7 +229,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
         <div className="grid gap-6">
           <Card>
             <CardTitle icon={FileArrowUpIcon}>Import points</CardTitle>
-            <p className="mt-1 text-sm text-ink-2">Imported points are kept exactly as given and never edited. A corrected point is a new import with a new number.</p>
+            <p className="mt-1 text-sm text-ink-2">Imported points are kept exactly as given. A wrong value is corrected on a point&apos;s card on the Plan step, with a reason, and saved beside its field values; or the shot is imported again under a new number.</p>
             <p className="mt-1 text-sm text-ink-2">
               Or say them: on the{" "}
               <Link href={`${base}?step=plan`} className="font-medium text-accent underline-offset-2 hover:underline">
@@ -260,7 +267,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
         <Card>
           <CardTitle icon={MapPinSimpleIcon}>Points</CardTitle>
           <p className="mt-1 text-sm text-ink-2">
-            Coordinates in metres, as imported. {data.points.length > POINTS_SHOWN ? `The first ${POINTS_SHOWN} of ${data.points.length} are shown; exports include every point.` : ""}
+            Coordinates in metres, as imported{corrected.size > 0 ? ", except those marked corrected: a point's card on the drawing shows its field values and why it was corrected" : ""}. {data.points.length > POINTS_SHOWN ? `The first ${POINTS_SHOWN} of ${data.points.length} are shown; exports include every point.` : ""}
           </p>
           {data.points.length === 0 ? (
             <p className="mt-4 text-sm text-ink-2">No points yet. Import a file on the Import step.</p>
@@ -286,7 +293,10 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                     const f = pointFacts?.get(p.id);
                     return (
                       <tr key={p.id} className="[&>td]:border-t [&>td]:border-line">
-                        <td className="sticky left-0 bg-surface p-2 font-medium text-ink max-[18em]:static">{p.pointId}</td>
+                        <td className="sticky left-0 bg-surface p-2 font-medium text-ink max-[18em]:static">
+                          {p.pointId}
+                          {corrected.has(p.id) ? <span className="block text-xs font-normal text-ink-3">Corrected</span> : null}
+                        </td>
                         <td className="p-2 text-right font-mono tabular">{fmt(p.e, 3)}</td>
                         <td className="p-2 text-right font-mono tabular">{fmt(p.n, 3)}</td>
                         <td className="p-2 text-right font-mono tabular">{p.z === null ? "" : fmt(p.z, 3)}</td>
@@ -423,6 +433,8 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
         <PlanEditor
           key={focusPoint ? `${data.drawing.version}@${focusPoint}` : data.drawing.version}
           focusPoint={focusPoint}
+          corrections={data.corrections}
+          correctionNames={correctionNames}
           projectId={projectId}
           baseVersion={data.drawing.version}
           initialDocument={doc}
@@ -525,8 +537,26 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                   <Notice tone="warning">
                     {lapsed.reason === "crs_changed"
                       ? `The approval of version ${data.drawing.version} no longer applies: the project's coordinate system changed after it. The surveyor can review and approve it again.`
-                      : `The approval of version ${data.drawing.version} no longer matches the plan computed now. Save a new version, then the surveyor can approve that one.`}
+                      : `The approval of version ${data.drawing.version} no longer matches the plan computed now: a point it covers was corrected, or Farbaek's checks changed. Save it as a new version, then the surveyor can check and approve that one.`}
                   </Notice>
+                ) : null}
+                {lapsed?.reason === "content_changed" && !sample ? (
+                  <ConfirmAction
+                    action={saveAgainForApprovalAction}
+                    fields={{ projectId, baseVersion: data.drawing.version }}
+                    trigger={
+                      <>
+                        <FloppyDiskIcon size={16} weight="bold" aria-hidden />
+                        Save it as a new version
+                      </>
+                    }
+                    question={`Save version ${data.drawing.version} again as version ${data.drawing.version + 1}, so it can be checked and approved as the plan is computed now? Version ${data.drawing.version} and its approval stay in the history.`}
+                    confirmLabel={`Save as version ${data.drawing.version + 1}`}
+                    pendingLabel="Saving…"
+                    keepLabel="Not now"
+                    danger={false}
+                    disabledReason={readOnly}
+                  />
                 ) : null}
                 {approval ? (
                   <>
@@ -541,7 +571,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                 ) : !named ? (
                   <p className="text-sm text-ink-2">Choose the responsible surveyor in the Plan step. Only they can approve.</p>
                 ) : named === me ? (
-                  <ApproveForm projectId={projectId} version={data.drawing.version} confirms={drawnWithoutDoubt(doc, data.points, view.findings)} disabledReason={readOnly ?? (lapsed?.reason === "content_changed" ? "Save a new version first: this one already has an approval that no longer matches." : view.blocksApproval.length > 0 ? `First: ${view.blocksApproval[0]!.message}` : null)} />
+                  <ApproveForm projectId={projectId} version={data.drawing.version} confirms={drawnWithoutDoubt(doc, data.points, view.findings)} disabledReason={readOnly ?? (lapsed?.reason === "content_changed" ? "Save it as a new version first (above): this one already has an approval that no longer matches." : view.blocksApproval.length > 0 ? `First: ${view.blocksApproval[0]!.message}` : null)} />
                 ) : (
                   <>
                     <StatusBadge status="pending" label="Waiting" />
@@ -585,7 +615,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                   ))}
                 </div>
               )}
-              <p className="mt-4 text-sm text-ink-3">Coordinates never change between versions: imported points are kept as given.</p>
+              <p className="mt-4 text-sm text-ink-3">Versions change the drawing, never a point. A correction to a point applies to every version and is listed under Corrections to points.</p>
             </Card>
           ) : null}
           <Card>
@@ -618,7 +648,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                         </>
                       }
                       triggerVariant="ghost"
-                      question={`Make the plan as it was at version ${v.version}? It's saved as a new version; version ${data.drawing.version} and every other stay in the history, so you can bring them back too. The points stay as imported.`}
+                      question={`Make the plan as it was at version ${v.version}? It's saved as a new version; version ${data.drawing.version} and every other stay in the history, so you can bring them back too. The points don't change: a correction to one stays.`}
                       confirmLabel={`Bring back version ${v.version}`}
                       pendingLabel="Bringing it back…"
                       keepLabel="Keep the plan as it is"
@@ -647,6 +677,24 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                   </li>
                 ))}
               </ul>
+            )}
+          </Card>
+          <Card className="lg:col-span-2">
+            <CardTitle icon={PencilSimpleIcon}>Corrections to points</CardTitle>
+            {data.corrections.length === 0 ? (
+              <p className="mt-3 text-sm text-ink-2">None: every point has the values its file gave it.</p>
+            ) : (
+              <>
+                <p className="mt-1 text-sm text-ink-2">Newest first. Each point&apos;s field values are kept as imported, and its card on the drawing puts them back.</p>
+                <ul className="mt-3 grid gap-3">
+                  {correctionReportLines(data.points, data.corrections, (id) => personName(id, data.profiles, me)).map((c, i) => (
+                    <li key={i} className="grid gap-1 text-sm">
+                      <span className="text-ink">{c.line}</span>
+                      <span className="text-xs text-ink-3 tabular">{c.values}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
           </Card>
         </div>

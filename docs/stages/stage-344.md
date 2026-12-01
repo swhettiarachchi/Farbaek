@@ -51,4 +51,4 @@ A fresh review found five faults and a few smaller ones, each fixed and the main
 
 ## Open
 
-- **A coordinate correction kept beside the original shot,** as a new audited record. It needs a database change: a stage of its own if the owner wants it.
+- **A coordinate correction kept beside the original shot,** as a new audited record: done in stage 345 (ADR 0347).

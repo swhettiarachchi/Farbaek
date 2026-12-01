@@ -38,6 +38,7 @@ import { entityBounds, pointOf, selectable, viewAround } from "@/core/survey/she
 import { setFieldPointsShown } from "@/core/survey/field-points";
 import { reconnectPoint, type ReconnectTarget } from "@/core/survey/reconnect";
 import { FieldPointsPanel } from "./field-points-panel";
+import type { PointCorrection } from "@/core/survey/corrections";
 import { placeOnSheets } from "@/core/survey/sheet/field-points";
 import { drawingView, pinchView, scaleIn, sheetPoint, type Box, type View } from "@/core/survey/sheet/view-math";
 import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
@@ -76,6 +77,9 @@ export interface PlanEditorProps {
   assistantAiCost?: string | null;
   /** A surveyed point to open on (stage 344): selected on the Points tab and brought into view, from a link on another step. */
   focusPoint?: string | null;
+  /** The corrections to the points (stage 345), which the points already carry, and who made each, by user id, in words. */
+  corrections?: PointCorrection[];
+  correctionNames?: Record<string, string>;
 }
 
 
@@ -150,8 +154,8 @@ export function PlanEditor(props: PlanEditorProps) {
 
   // An approved, unedited version shows the surveyor's details as they approved them, as the PDF does.
   const plan = useMemo(
-    () => buildPlan({ points: props.points, document: shown, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: !dirty && props.approval && props.approvedSurveyor ? props.approvedSurveyor : (props.surveyors.find((s) => s.userId === doc.surveyorUserId) ?? null), approval: dirty ? null : props.approval, version: dirty ? undefined : baseVersion }),
-    [shown, doc.surveyorUserId, props.points, props.crsId, props.crsConfirmation, props.surveyors, props.approval, props.approvedSurveyor, dirty, baseVersion],
+    () => buildPlan({ points: props.points, corrections: props.corrections, document: shown, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: !dirty && props.approval && props.approvedSurveyor ? props.approvedSurveyor : (props.surveyors.find((s) => s.userId === doc.surveyorUserId) ?? null), approval: dirty ? null : props.approval, version: dirty ? undefined : baseVersion }),
+    [shown, doc.surveyorUserId, props.points, props.corrections, props.crsId, props.crsConfirmation, props.surveyors, props.approval, props.approvedSurveyor, dirty, baseVersion],
   );
   // A plan over several sheets (ADR 0275) is edited one sheet at a time, each with its own part of the drawing and viewport.
   const fronts = useMemo(() => plan.sheet.pages.filter((p) => p.role === "front"), [plan]);
@@ -900,6 +904,7 @@ export function PlanEditor(props: PlanEditorProps) {
             setPicking({ target, from });
           }}
           onDrawFrom={startDrawingFrom}
+          correction={{ projectId: props.projectId, corrections: props.corrections ?? [], names: props.correctionNames ?? {}, approved: props.approval && baseVersion === props.baseVersion ? { version: props.baseVersion, doc: props.initialDocument } : null, disabledReason: props.readOnly }}
           onOpen={(entity) => {
             setSelected(entity);
             setTab("selection");
