@@ -23,6 +23,9 @@ type Line = DrawingAnswer["lines"][number];
 const SAME_WRITING = 60;
 
 const label = (s: string) => s.trim();
+
+/** Two reads' places for one symbol drawn with no number are this close, photo pixels (the merge's measure for one writing). */
+const SYMBOL_SAME_PLACE = 60;
 /** A segment between two numbers, either way round, with the numbers as the engine matches them ("07" is 7); null when both ends are one number. */
 const edgeKey = (image: number, p: string, q: string): string | null => {
   const [a, b] = [numberKey(p), numberKey(q)].sort();
@@ -265,11 +268,16 @@ function splitByAgreement(lines: readonly Line[], votes: ReadonlyMap<string, num
 function mergeTwo(first: SketchReadOutput, second: SketchReadOutput): SketchReadOutput {
   const symbols = [...(first.symbols ?? [])];
   for (const s of second.symbols ?? []) {
-    const k = symbols.findIndex((x) => x.image === s.image && x.kind === s.kind && label(x.at) === label(s.at));
+    // Two boxes with no number are one only where they're drawn at one place (stage 338): a post at one corner and a post at another
+    // aren't one symbol for both having no number.
+    const samePlace = (x: typeof s) => label(x.at) !== "" || !x.place || !s.place || Math.hypot(x.place.x - s.place.x, x.place.y - s.place.y) <= SYMBOL_SAME_PLACE;
+    const k = symbols.findIndex((x) => x.image === s.image && x.kind === s.kind && label(x.at) === label(s.at) && samePlace(x));
     if (k < 0) symbols.push(s);
     // One symbol read with writing at it and once without (stage 331): the writing is kept, whichever read came first. A box with a dot
     // is a boundary stone only by its writing, so which read is first must never decide whether BS is read.
-    else if (!symbols[k]!.label.trim() && s.label.trim()) symbols[k] = s;
+    else if (!symbols[k]!.label.trim() && s.label.trim()) symbols[k] = { ...s, ...(s.near ?? symbols[k]!.near ? { near: s.near ?? symbols[k]!.near } : {}) };
+    // Where two shots of one mark are, as either read saw them (review of stage 338).
+    else if (!symbols[k]!.near && s.near) symbols[k] = { ...symbols[k]!, near: s.near };
   }
   const areas = [...(first.areas ?? [])];
   // An area by its corners; one without numbered corners, by its name.

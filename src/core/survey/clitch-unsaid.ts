@@ -8,7 +8,9 @@
  * asked about: full, a half on either side (named by the land there), or no clitch. Never guessed and never drawn by itself: whose a
  * boundary is, is the surveyor's to say. A line the sketch's reads put a clitch on is asked by that read's card instead.
  */
-import { landsBeside, type Clitch } from "./clitch";
+import { clitchLeg, landsBeside, type Clitch } from "./clitch";
+import { lookupCode } from "./codes";
+import { isGateWord } from "./sketchintel/classify";
 import { printedLine } from "./clitch-checks";
 import { withConstructed } from "./construct";
 import type { SurveyDocument } from "./document";
@@ -49,25 +51,35 @@ export function unsaidClitches(doc: SurveyDocument, points: readonly SurveyPoint
   const said = new Set((doc.clitches ?? []).flatMap((c: Clitch) => ("from" in c ? [line([c.from, c.to])] : [])));
   for (const r of readClitches(doc, all)) if (r.pair) said.add(line(r.pair));
   const asked = new Map<string, { pair: [string, string]; what: string; code: string; along?: [string, string] }>();
-  const ask = (legs: [string, string][], what: string, code: string, along?: [string, string]) => {
-    const usable = legs.filter((l) => len(l) >= 0.05);
-    if (usable.length === 0 || usable.some((l) => said.has(line(l))) || (along && said.has(line(along)))) return;
+  /**
+   * One question for a boundary line, unless a clitch is said on any of its legs or on the lot's side it runs along (`side`). A curved
+   * leg takes no clitch yet (CLITCH_ON_CURVE), so it's never offered (review of stage 337). `along` names a wall read in pieces by its side.
+   */
+  const ask = (legs: [string, string][], what: string, code: string, side?: [string, string] | null, along?: [string, string]) => {
+    if (legs.some((l) => said.has(line(l))) || (side && said.has(line(side)))) return;
+    const usable = legs.filter((l) => len(l) >= 0.05 && !clitchLeg(doc, l[0], l[1])?.curved);
+    if (usable.length === 0) return;
     const pair = usable.reduce((x, y) => (len(y) > len(x) ? y : x));
     const k = clitchKey(pair[0], pair[1]);
     if (!asked.has(k)) asked.set(k, { pair, what, code, ...(along ? { along } : {}) });
   };
+  // A boundary wall or fence, as the surveyor marks with a clitch: never a building's side, a gate (an opening), a drain, a road's edge
+  // or a utility line (review of stage 337).
+  const marked = (f: SurveyDocument["features"][number]) => (f.layer === "WALLS" || f.layer === "FENCES") && !isGateWord(f.code) && !/gate/i.test(lookupCode(doc.codes, f.code)?.meaning ?? "");
   // The lots' sides, by their corners: a wall read in pieces along one side is one wall, asked once, as a surveyor marks it once.
   const sides = doc.lots.flatMap((l) => l.points.map((id, i) => [id, l.points[(i + 1) % l.points.length]!] as [string, string]));
+  // The shortest side a place is on: where one lot's side runs along two others', the piece is theirs, whichever lot comes first.
   const sideOf = (q: { e: number; n: number }): [string, string] | null => {
+    let best: { side: [string, string]; l: number } | null = null;
     for (const [u0, v0] of sides) {
       const [u, v] = [byId.get(u0), byId.get(v0)];
       if (!u || !v) continue;
       const l = Math.hypot(v.e - u.e, v.n - u.n);
       if (l < 0.01) continue;
       const t = ((q.e - u.e) * (v.e - u.e) + (q.n - u.n) * (v.n - u.n)) / (l * l);
-      if (t >= -0.01 && t <= 1.01 && Math.abs((v.e - u.e) * (q.n - u.n) - (v.n - u.n) * (q.e - u.e)) / l <= ON_SIDE_M) return [u0, v0];
+      if (t >= -0.01 && t <= 1.01 && Math.abs((v.e - u.e) * (q.n - u.n) - (v.n - u.n) * (q.e - u.e)) / l <= ON_SIDE_M && (!best || l < best.l)) best = { side: [u0, v0], l };
     }
-    return null;
+    return best?.side ?? null;
   };
   const bySide = new Map<string, { legs: [string, string][]; code: string; side: [string, string] | null }>();
   // A line along the land's boundary: a leg whose ends and middle are at the lots' corners or on their sides. Not a building's side.
@@ -80,7 +92,7 @@ export function unsaidClitches(doc: SurveyDocument, points: readonly SurveyPoint
   // A strip's posts' line is asked as the strip's, below.
   const posts = new Set((doc.strips ?? []).map((s) => [s.from, s.to].sort().join("|")));
   for (const f of doc.features) {
-    if (f.layer === "BUILDINGS") continue;
+    if (!marked(f)) continue;
     const legs = legsOf(f.points, f.closed);
     const along = legs.filter((l) => onBoundary(l) && !posts.has([...l].sort().join("|")));
     for (const l of along) {
@@ -94,11 +106,24 @@ export function unsaidClitches(doc: SurveyDocument, points: readonly SurveyPoint
     // A line drawn double (a reservation strip on the road's far side, stage 335): as the surveyor's plans mark each side of a road.
     if (along.length === 0 && f.double) ask(legs, "double", f.code.trim());
   }
-  for (const g of bySide.values()) ask(g.legs, "boundary", g.code, g.legs.length > 1 && g.side ? g.side : undefined);
+  for (const g of bySide.values()) ask(g.legs, "boundary", g.code, g.side, g.legs.length > 1 && g.side ? g.side : undefined);
   // A reservation strip's posts' line (stage 336), whether or not a wall or fence is drawn on it: named by that line's code when one is.
+  // A clitch on any piece of a fence along the posts' line answers it (review of stage 337); one added goes on the posts' line, where it
+  // spans the strip.
+  const onPosts = (s: NonNullable<SurveyDocument["strips"]>[number], [a, b]: [string, string]) => {
+    const [u, v, p, q] = [byId.get(s.from), byId.get(s.to), byId.get(a), byId.get(b)];
+    if (!u || !v || !p || !q) return false;
+    const l = Math.hypot(v.e - u.e, v.n - u.n);
+    const near = (x: { e: number; n: number }) => {
+      const t = ((x.e - u.e) * (v.e - u.e) + (x.n - u.n) * (v.n - u.n)) / (l * l);
+      return l >= 0.01 && t >= -0.01 && t <= 1.01 && Math.abs((v.e - u.e) * (x.n - u.n) - (v.n - u.n) * (x.e - u.e)) / l <= ON_SIDE_M;
+    };
+    return near(p) && near(q);
+  };
   for (const s of doc.strips ?? []) {
-    const on = doc.features.find((f) => legsOf(f.points, f.closed).some(([a, b]) => (a === s.from && b === s.to) || (a === s.to && b === s.from)));
-    ask([[s.from, s.to]], "strip", on?.code.trim() ?? "");
+    const pieces = doc.features.filter(marked).flatMap((f) => legsOf(f.points, f.closed).filter((l) => onPosts(s, l)).map((l) => ({ l, code: f.code.trim() })));
+    if (pieces.some(({ l }) => said.has(line(l)))) continue;
+    ask([[s.from, s.to]], "strip", pieces[0]?.code ?? "");
   }
   const kept = new Set(doc.kept);
   return [...asked.entries()].map(([key, { pair, what, code, along }]) => {

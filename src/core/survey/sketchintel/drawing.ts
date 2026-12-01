@@ -59,10 +59,14 @@ export const SketchDrawingOutput = {
         image: z.number(),
         kind: z.enum(SKETCH_SYMBOLS).describe("well (a circle, often with a number or the word well), tree, post, gate, stone (a boundary stone: a small box with a dot inside), or other"),
         label: z.string().describe("Writing at the symbol, exactly as written, in the letters it's written in (EP, වික), or empty"),
-        at: z.string().describe("The point number written at or inside the symbol, exactly as written, or empty"),
+        at: z.string().describe("The point number written at or inside the symbol, exactly as written; ? when no number is written there at all, or it can't be read"),
+        place: z
+          .object({ x: z.number(), y: z.number() })
+          .optional()
+          .describe("Where the symbol itself (the box, dot or circle) is on the photo, in the photo's pixels as you see it, as photoX and photoY are given: so Farbaek can tell which surveyed point it's at when no number is written there. Approximate is fine."),
       }),
     )
-    .describe("Symbols drawn at points: wells, trees, posts, gates"),
+    .describe("Every symbol drawn: wells, trees, posts, gates and boundary stones, at a numbered point or not"),
   areas: z
     .array(
       z.object({
@@ -108,7 +112,18 @@ export const sketchLineSchema = z.object({
 });
 export type SketchLine = z.infer<typeof sketchLineSchema>;
 
-export const sketchSymbolSchema = z.object({ id: z.string().regex(/^s\d{1,3}$/), file: text(200), kind: z.enum(SKETCH_SYMBOLS), label: text(120), at: text(32) });
+export const sketchSymbolSchema = z.object({
+  id: z.string().regex(/^s\d{1,3}$/),
+  file: text(200),
+  kind: z.enum(SKETCH_SYMBOLS),
+  label: text(120),
+  at: text(32),
+  /**
+   * A symbol with no number at it, drawn where two shots of one mark are (a corner and the post beside it, stage 338): the points it may
+   * be at, from where it's drawn. Never which one: that's asked.
+   */
+  near: z.array(pointLabel).max(4).optional(),
+});
 export type SketchSymbol = z.infer<typeof sketchSymbolSchema>;
 
 export const sketchAreaSchema = z.object({ id: z.string().regex(/^a\d{1,3}$/), file: text(200), label: text(120).pipe(z.string().min(1)), around: z.array(pointLabel).max(DRAWING_LIMITS.pointsPerLine) });
@@ -147,7 +162,7 @@ export type SketchDrawing = z.infer<typeof sketchDrawingSchema>;
 export interface DrawingAnswer {
   /** `reads`: when the photos were read more than once and merged, how many of the reads drew the line (stage 257); never the model's. */
   lines: { image: number; points: string[]; label: string; style: string; closes: boolean; certain: boolean; reads?: number; runsOn?: string; places?: ({ x: number; y: number } | null)[] }[];
-  symbols: { image: number; kind: string; label: string; at: string }[];
+  symbols: { image: number; kind: string; label: string; at: string; place?: { x: number; y: number } | null; near?: string[] }[];
   areas: { image: number; label: string; around: string[] }[];
   /** `read`: which of the merged reads gave it (stage 333); never the model's. */
   clitches?: { image: number; from: string; to: string; kind: string; side: string; along: string; certain: boolean; read?: number; place?: { x: number; y: number } | null }[];
@@ -178,9 +193,12 @@ export function acceptDrawing(answer: DrawingAnswer, files: readonly string[], c
   const symbols: SketchSymbol[] = [];
   for (const s of answer.symbols) {
     if (symbols.length >= DRAWING_LIMITS.symbols || !onPhoto(s.image) || !(SKETCH_SYMBOLS as readonly string[]).includes(s.kind)) continue;
-    const [label, at] = [clean(s.label, 120), clean(s.at, 32)];
+    // A ? left over (no number written at it, and not settled by its place) is no number.
+    const [label, read] = [clean(s.label, 120), clean(s.at, 32)];
+    const at = [...read].every((c) => c === "?") ? "" : read;
     if (invisible(label) || invisible(at)) continue;
-    symbols.push({ id: `s${symbols.length + 1}`, file: files[s.image]!, kind: s.kind as SketchSymbolKind, label, at });
+    const near = !at && Array.isArray(s.near) ? labels(s.near).slice(0, 4) : [];
+    symbols.push({ id: `s${symbols.length + 1}`, file: files[s.image]!, kind: s.kind as SketchSymbolKind, label, at, ...(near.length >= 2 ? { near } : {}) });
   }
   const areas: SketchArea[] = [];
   for (const a of answer.areas) {

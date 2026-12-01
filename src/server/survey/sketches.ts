@@ -103,6 +103,8 @@ export async function readFieldSketches(
       const along = (s.along ?? []).filter(fits).slice(0, 4);
       return files[s.image] !== undefined && fits(s.read) && fits(s.to) ? [{ file: files[s.image]!, x: Math.round(s.x), y: Math.round(s.y), read: s.read, to: s.to, how: s.how, reads: Math.min(s.reads, 9), ...(along.length > 0 ? { along } : {}) }] : [];
     })
+    // A mark put at its point by its place goes first: without its entry the plan would say its number was written there (review of stage 338).
+    .sort((x, y) => Number(y.how === "mark") - Number(x.how === "mark"))
     .slice(0, 60);
   const outcome = { ok: true as const, output: rivals.output, usage: usage ?? worked[0]!.usage };
   let record: SketchRecord;

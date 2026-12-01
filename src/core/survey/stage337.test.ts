@@ -93,3 +93,31 @@ describe("a boundary line without a clitch", () => {
     expect(words.kind === "text" && segs.some((q) => quadsOverlap(textQuad(words), q))).toBe(false);
   });
 });
+
+describe("a boundary line without a clitch, after the review", () => {
+  const P21 = at("21", E0 + 19.85, N0 + 20.1);
+  const P31 = at("31", E0 + 0.15, N0 + 20.1);
+  const P13 = at("13", E0 + 10, N0);
+  const P14 = at("14", E0 + 12, N0);
+  const PTS = [...POINTS, P21, P31, P13, P14];
+  const has = (d: SurveyDocument, a: string, b: string) => unsaidClitches(d, PTS).some((u) => [...u.pair].sort().join("|") === [a, b].sort().join("|"));
+
+  it("isn't asked about a fence in one piece once a clitch is on the lot's side it runs along", () => {
+    const fence = { id: "top", layer: "FENCES" as const, code: "WF", closed: false, dashed: true, points: [P21.id, P31.id] };
+    expect(has(doc({ features: [fence] }), P21.id, P31.id)).toBe(true);
+    expect(has(doc({ features: [fence], clitches: [{ id: "c3", kind: "half", from: id("3"), to: id("4"), at: 0.5, side: "right" }] }), P21.id, P31.id)).toBe(false);
+  });
+
+  it("asks a strip's once, answered by a clitch on any piece of the fence on its posts", () => {
+    const fence = { id: "posts", layer: "FENCES" as const, code: "WF", closed: false, points: [id("1"), P13.id, id("2")] };
+    const r = addStrip(doc({ features: [fence] }), PTS, { from: id("1"), to: id("2"), m: 0.3, source: "deed" });
+    if ("problem" in r) throw new Error(r.problem);
+    expect(has(r.document, id("1"), id("2"))).toBe(true);
+    expect(has({ ...r.document, clitches: [{ id: "s2", kind: "full", from: id("1"), to: P13.id, at: 0.5 }] }, id("1"), id("2"))).toBe(false);
+  });
+
+  it("never asks about a gate in the boundary", () => {
+    const gate = { id: "gate", layer: "FENCES" as const, code: "Gate", closed: false, points: [P13.id, P14.id] };
+    expect(has(doc({ features: [gate] }), P13.id, P14.id)).toBe(false);
+  });
+});
