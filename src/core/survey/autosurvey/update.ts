@@ -212,6 +212,16 @@ export function pointConflicts(have: readonly PlanPoint[], read: Pick<FileRead, 
   return [...out.values()];
 }
 
+/**
+ * The clashes of a file with a plan whose points may be corrected (stage 345, ADR 0347): a repeat of a point may carry the values it was
+ * imported with or those it was corrected to, and is a clash only when it carries neither. Said against the values the plan has now.
+ * Its points are then imported as they were imported before (`asThePlanHasThem` with the imported values), which the database keeps once.
+ */
+export function repeatClashes(asImported: readonly PlanPoint[], now: readonly PlanPoint[], read: Pick<FileRead, "points">): PointConflict[] {
+  const field = new Set(pointConflicts(asImported, read).map((c) => c.pointId));
+  return pointConflicts(now, read).filter((c) => field.has(c.pointId));
+}
+
 /** A file's points to import: those the plan already has exactly as it has them, so the database keeps each once and changes none. */
 export function asThePlanHasThem<P extends { pointId: string; e: number; n: number; z: number | null; code?: string | null }>(have: readonly PlanPoint[], points: readonly P[]): P[] {
   const byNumber = new Map(have.map((p) => [p.pointId, p]));

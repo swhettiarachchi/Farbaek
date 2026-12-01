@@ -1,10 +1,11 @@
 import "server-only";
 import { checkSketch, readerName } from "@/core/survey/autosurvey/sketch";
+import { correctionReportLines } from "@/core/survey/corrections";
 import { provenanceLive } from "@/core/survey/document";
 import { filledCounts, sourceNotes, type ReportInput } from "@/core/survey/export/report";
 import { SURVEY_ENGINE_VERSION } from "@/core/survey/version";
 import type { PlanView } from "@/core/survey/view";
-import type { ApprovalStatus } from "./present";
+import { personName, type ApprovalStatus } from "./present";
 import { EXPORTS_READ, VERSIONS_READ, type SurveyExport, type SurveyProjectData } from "./read";
 
 /** What an export record holds, as people call it. */
@@ -47,6 +48,7 @@ export function reportInputFor(data: SurveyProjectData, input: { crsConfirmation
     lapsed: input.approvalStatus.lapsed?.reason ?? null,
     // The engine that checks the plan now. The draft's own engine version isn't recorded with the document, so it isn't named.
     engines: [SURVEY_ENGINE_VERSION],
+    corrections: correctionReportLines(data.points, data.corrections, (id) => personName(id, data.profiles)),
     sources: data.sources.map((s) => ({ name: s.file_name, format: s.format, sha256: s.sha256, sizeBytes: s.size_bytes, points: s.point_count, at: s.created_at, notes: sourceNotes(s.settings) })),
     filled,
     sketch,

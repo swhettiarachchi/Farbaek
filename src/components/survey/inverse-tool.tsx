@@ -54,7 +54,7 @@ export function InverseTool({ points }: { points: SurveyPoint[] }) {
           ) : null}
         </dl>
       ) : null}
-      <p className="text-sm text-ink-3">Whole-circle bearing from grid north and horizontal grid distance, from the points as imported. No scale factor is applied.</p>
+      <p className="text-sm text-ink-3">Whole-circle bearing from grid north and horizontal grid distance, from the points as they are now, with any corrections. No scale factor is applied.</p>
     </div>
   );
 }

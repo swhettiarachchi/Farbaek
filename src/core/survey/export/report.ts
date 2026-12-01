@@ -29,6 +29,8 @@ export interface ReportInput {
   /** The engines, with their versions, that worked out the checks and figures as the report gives them. */
   engines: readonly string[];
   sources: readonly { name: string; format: string; sha256: string; sizeBytes: number; points: number; at: string; notes: readonly string[] }[];
+  /** Corrections to surveyed points (stage 345), newest first, each in a sentence with its values before and after. */
+  corrections: readonly { line: string; values: string }[];
   /** Items on the plan someone other than the surveyor filled, and how many they've confirmed. */
   filled: Filled;
   /** The sketch read kept with this version, summed up, or null when none was read. */
@@ -92,6 +94,13 @@ const reductionSchema = z.object({ engine: z.string().max(40), points: z.number(
 export function sourceNotes(settings: Record<string, unknown>): string[] {
   const out: string[] = [];
   if (settings.by === "autosurvey") out.push("Imported by Generate Plan.");
+  // A field book measured from points corrected by hand (stage 345): the values they had then, since its points were worked out from them.
+  const from = z.array(z.object({ point: z.string().max(64), e: z.number(), n: z.number() })).max(500).safeParse(settings.fromCorrected);
+  if (from.success && from.data.length > 0) {
+    const shown = from.data.slice(0, 8).map((p) => `${p.point} (E ${p.e.toFixed(3)}, N ${p.n.toFixed(3)})`);
+    const more = from.data.length > 8 ? ` and ${from.data.length - 8} more` : "";
+    out.push(`Worked out from ${from.data.length === 1 ? "a point" : "points"} as corrected by hand at the time: ${shown.join(", ")}${more}.`);
+  }
   const r = reductionSchema.safeParse(settings.reduction);
   if (!r.success) return out;
   const { engine, points, stations, traverse: t } = r.data;
@@ -206,13 +215,22 @@ export function reportPages(r: ReportInput): SheetPage[] {
     w.gap(1.2);
   }
 
+  w.heading("Corrections to surveyed points");
+  if (r.corrections.length === 0) w.text("None: every point has the values its file gave it.", { color: "muted" });
+  else w.text("Made by hand in Farbaek, each with its reason. The field values stay in the project as imported, with their files.", { size: SIZE.small, color: "muted" });
+  for (const c of r.corrections) {
+    w.text(c.line, { indent: 4 });
+    w.text(c.values, { size: SIZE.small, color: "muted", indent: 8 });
+    w.gap(0.8);
+  }
+
   w.heading("Who filled what");
   const { drawn, ai } = r.filled;
   const rest = r.approval ? "the approval confirmed the rest" : "the rest are confirmed when the surveyor approves the plan";
   w.text(drawn.total === 0 ? "Nothing was drawn automatically from the field codes." : `${plural(drawn.total, "item was", "items were")} drawn by tested code from the field codes; the surveyor confirmed ${drawn.confirmed} of them one by one, and ${rest}.`);
   w.text(ai.total === 0 ? "No item was filled by AI." : `${plural(ai.total, "item was", "items were")} suggested by AI; the surveyor confirmed ${ai.confirmed} of them.`);
   w.text(
-    "Coordinates are the imported files' own, worked out from the instrument's observations by tested code where a source says so. Distances, bearings and areas are worked out from them by tested code. AI reads documents, sketches and the surveyor's words, and suggests text and which points make a lot, road or line, for the surveyor to check.",
+    `Coordinates are the imported files' own, worked out from the instrument's observations by tested code where a source says so${r.corrections.length > 0 ? ", except where a correction above says otherwise" : ""}. Distances, bearings and areas are worked out from them by tested code. AI reads documents, sketches and the surveyor's words, and suggests text and which points make a lot, road or line, for the surveyor to check.`,
     { size: SIZE.small, color: "muted" },
   );
 

@@ -3,36 +3,41 @@
 /**
  * The Points tab beside the drawing (stage 344, ADR 0346): the field data, point by point, with what the plan does with each, so a
  * surveyor checks every shot against the linework the way a CAD office does, then hides the field points for the final plan. Every change
- * here is an edit of the plan like any other (undone, redone, saved as a version). Nothing here changes a surveyed point.
+ * here is an edit of the plan like any other (undone, redone, saved as a version), except a correction to a point's values (stage 345,
+ * ADR 0347): that is saved at once, beside the point's field values, which are never changed.
  */
 import { EyeIcon, EyeSlashIcon, LineSegmentsIcon, LinkBreakIcon, MagnifyingGlassIcon, SwapIcon } from "@/components/icons";
 import { useMemo, useState } from "react";
-import { FIELD_POINT_LABELS, type FieldPointLabel, type SurveyDocument } from "@/core/survey/document";
-import { factLines, fieldPointFacts, naturalCompare, pointWords, setFieldPointsHidden, setFieldPointsLabel, setFieldPointsOnly, setFieldPointsShown, showAllFieldPoints, summaryWords, type FieldPointFact } from "@/core/survey/field-points";
+import { correctionsByPoint, isCorrected, type PointCorrection } from "@/core/survey/corrections";
+import { FIELD_POINT_LABELS, usedPointIds, type FieldPointLabel, type SurveyDocument } from "@/core/survey/document";
+import { factLines, fieldPointFacts, naturalCompare, pointWords, printsFieldPoints, setFieldPointsHidden, setFieldPointsLabel, setFieldPointsOnly, setFieldPointsShown, showAllFieldPoints, summaryWords, type FieldPointFact } from "@/core/survey/field-points";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import type { Finding } from "@/core/survey/qc";
 import { applyTakeOff, checkTakeOff, type ReconnectTarget } from "@/core/survey/reconnect";
 import { buttonClasses } from "@/components/ui/button";
 import { inputClasses, LABEL_CLASSES } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { PointCorrectionCard } from "./point-correction";
 
-export type FieldFilter = "all" | "off_plan" | "look" | "hidden";
+export type FieldFilter = "all" | "off_plan" | "look" | "hidden" | "corrected";
 const FILTERS: { id: FieldFilter; words: string }[] = [
   { id: "all", words: "All" },
   { id: "off_plan", words: "Not on the plan" },
   { id: "look", words: "Needs a look" },
   { id: "hidden", words: "Hidden" },
+  { id: "corrected", words: "Corrected" },
 ];
 const LABEL_WORDS: Record<FieldPointLabel, string> = { number: "Its number", "number-code": "Number and code", "number-height-code": "Number, height and code", none: "Nothing" };
 const PAGE = 100;
 
 /** The rows a filter and a search keep: a search matches a point's number, or its code from the start. */
-export function filterRows(rows: readonly FieldPointFact[], which: FieldFilter, query: string): FieldPointFact[] {
+export function filterRows(rows: readonly FieldPointFact[], which: FieldFilter, query: string, corrected: ReadonlySet<string> = new Set()): FieldPointFact[] {
   const q = query.trim().toLowerCase();
   return rows.filter((r) => {
     if (which === "off_plan" && r.status !== "not_on_plan") return false;
     if (which === "look" && !r.needsLook) return false;
     if (which === "hidden" && !r.hidden) return false;
+    if (which === "corrected" && !corrected.has(r.point.id)) return false;
     if (!q) return true;
     return r.point.pointId.toLowerCase().includes(q) || (r.point.code ?? "").toLowerCase().startsWith(q);
   });
@@ -60,6 +65,8 @@ export function FieldPointsPanel(props: {
   onPick: (target: ReconnectTarget, from: string) => void;
   onDrawFrom: (id: string) => void;
   onOpen: (entity: string) => void;
+  /** Correcting a point's values (stage 345): the project's corrections, who made them, the saved plan's approval, and why it can't be done here. */
+  correction?: Correcting;
 }) {
   const { doc, update, readOnly } = props;
   // The plan is changed only by someone who can; the field points' setting also on a screen of its own.
@@ -69,7 +76,9 @@ export function FieldPointsPanel(props: {
   const [shownCount, setShownCount] = useState(PAGE);
   const [said, setSaid] = useState<string | null>(null);
   const facts = useMemo(() => fieldPointFacts(doc, props.points, props.findings), [doc, props.points, props.findings]);
-  const rows = useMemo(() => filterRows(facts.rows, filter, query), [facts.rows, filter, query]);
+  const byPoint = useMemo(() => correctionsByPoint(props.correction?.corrections ?? []), [props.correction?.corrections]);
+  const correctedIds = useMemo(() => new Set(props.points.filter((p) => isCorrected(p, byPoint.get(p.id) ?? [])).map((p) => p.id)), [props.points, byPoint]);
+  const rows = useMemo(() => filterRows(facts.rows, filter, query, correctedIds), [facts.rows, filter, query, correctedIds]);
   const fp = doc.fieldPoints;
   const on = fp?.shown === true;
   const selected = props.selectedPoint ? (facts.rows.find((r) => r.point.id === props.selectedPoint) ?? null) : null;
@@ -143,11 +152,11 @@ export function FieldPointsPanel(props: {
         </div>
       ) : null}
 
-      {selected ? <SelectedPoint key={selected.point.id} marked={!props.limits?.tooMany && !(fp?.only === "unused" && selected.uses.length > 0)} fact={selected} doc={doc} update={update} readOnly={readOnly} canToggle={field} drawn={props.drawnIds.has(selected.point.id)} on={on} onToggle={(hide) => toggle([selected.point.id], hide)} onPick={props.onPick} onDrawFrom={props.onDrawFrom} onOpen={props.onOpen} /> : null}
+      {selected ? <SelectedPoint key={selected.point.id} marked={!props.limits?.tooMany && !(fp?.only === "unused" && selected.uses.length > 0)} fact={selected} doc={doc} update={update} readOnly={readOnly} canToggle={field} drawn={props.drawnIds.has(selected.point.id)} on={on} onToggle={(hide) => toggle([selected.point.id], hide)} onPick={props.onPick} onDrawFrom={props.onDrawFrom} onOpen={props.onOpen} correction={props.correction ? { ...props.correction, mine: byPoint.get(selected.point.id) ?? [], points: props.points } : undefined} /> : null}
 
       <div className="grid gap-2">
         <div role="group" aria-label="Which points" className="flex flex-wrap gap-1.5">
-          {FILTERS.map((f) => (
+          {FILTERS.filter((f) => f.id !== "corrected" || correctedIds.size > 0 || filter === "corrected").map((f) => (
             <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => (setFilter(f.id), setShownCount(PAGE))} className={`tap inline-flex min-h-10 items-center rounded-full border px-3.5 text-label font-medium transition-colors duration-150 ${filter === f.id ? "border-accent bg-surface text-ink ring-1 ring-accent" : "border-line bg-canvas-2 text-ink-2 hover:text-ink"}`}>
               {f.words}
             </button>
@@ -184,6 +193,7 @@ export function FieldPointsPanel(props: {
                     {r.point.code ? <span className="text-sm text-ink-2">{r.point.code}</span> : null}
                     <span className={`min-w-0 truncate text-sm ${r.uses.length === 0 ? "text-ink" : "text-ink-3"}`}>{rowWords(r)}</span>
                     {r.needsLook ? <StatusBadge status="attention" label="Needs a look" /> : null}
+                    {correctedIds.has(r.point.id) ? <StatusBadge status="info" label="Corrected" /> : null}
                   </span>
                   <span className="mt-0.5 block font-mono text-xs text-ink-3 tabular">
                     E {coord(r.point.e)} N {coord(r.point.n)}
@@ -212,9 +222,20 @@ export function FieldPointsPanel(props: {
         </div>
       ) : null}
       {props.screenOnly ? <p className="text-sm text-ink-3">Only on this screen: you can&apos;t change this plan here, and its PDF prints it as saved.</p> : null}
-      <p className="text-sm text-ink-3">Hiding a point only stops it being drawn. The field data keeps every point, and a point is never moved here.</p>
+      <p className="text-sm text-ink-3">Hiding a point only stops it being drawn: the field data keeps every point, and hiding never moves one.</p>
     </section>
   );
+}
+
+/** What correcting a point needs from the editor (stage 345). */
+export interface Correcting {
+  projectId: string;
+  corrections: readonly PointCorrection[];
+  /** Who made each correction, by user id, in words. */
+  names: Readonly<Record<string, string>>;
+  /** The saved version's approval, when it stands, and the saved plan it covers. */
+  approved: { version: number; doc: SurveyDocument } | null;
+  disabledReason: string | null;
 }
 
 /** The point picked on the drawing or in the list: its field data, what the plan does with it, and what can be changed. */
@@ -232,8 +253,11 @@ function SelectedPoint(props: {
   onPick: (target: ReconnectTarget, from: string) => void;
   onDrawFrom: (id: string) => void;
   onOpen: (entity: string) => void;
+  correction?: Correcting & { mine: readonly PointCorrection[]; points: readonly SurveyPoint[] };
 }) {
   const { fact: f, readOnly } = props;
+  const c = props.correction;
+  const covered = c?.approved ? printsFieldPoints(c.approved.doc) || usedPointIds(c.approved.doc).has(f.point.id) : false;
   const [problem, setProblem] = useState<string | null>(null);
   const lines = factLines(f);
   const uses = [...f.uses].sort((a, b) => naturalCompare(a.words, b.words));
@@ -312,8 +336,9 @@ function SelectedPoint(props: {
           </button>
         ) : null}
       </div>
+      {c ? <PointCorrectionCard projectId={c.projectId} point={f.point} mine={c.mine} names={c.names} doc={props.doc} points={c.points} approvedVersion={covered ? c.approved!.version : null} disabledReason={c.disabledReason} /> : null}
       <p className="text-sm text-ink-3">
-        Field data is never edited here. A shot that&apos;s wrong is imported again under a new number (Add to this plan, above the drawing), then used with Use another point here.
+        The field data is kept as imported. A wrong value is corrected here, with your reason, and saved beside it; or the shot is imported again under a new number and used with Use another point here.
       </p>
     </div>
   );

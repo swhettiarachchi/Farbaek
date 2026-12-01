@@ -78,7 +78,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ proj
 
   const input = await planInputFor(data);
   const view = buildPlan(input);
-  // The CSV is the points exactly as imported. The GeoJSON waits for checks on the coordinates and the parcel;
+  // The CSV is every point as it is now: as imported, or as corrected by hand (stage 345). The GeoJSON waits for checks on the coordinates and the parcel;
   // the PDF and DXF also wait for the sheet's.
   const blockers = kind === "csv" || kind === "report" ? [] : kind === "geojson" || kind === "lots" || kind === "blockout" ? view.blocksData : view.blocksExport;
   if (blockers.length > 0) {

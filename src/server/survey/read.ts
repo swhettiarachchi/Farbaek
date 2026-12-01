@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { emptyDocument, parseSurveyDocument, type SurveyDocument } from "@/core/survey/document";
 import type { EarlierTurn } from "@/core/survey/assistant/ops";
+import { CORRECTIONS_MAX, withCorrections, type PointCorrection } from "@/core/survey/corrections";
 import type { SurveyPoint } from "@/core/survey/parcel";
 
 /**
@@ -111,7 +112,15 @@ export const EXPORTS_READ = 50;
 
 export interface SurveyProjectData {
   project: SurveyProject;
+  /** Every surveyed point as it is now: with its latest correction (stage 345), else as its file gave it. */
   points: SurveyPoint[];
+  /** The corrections to the points, oldest first. A point's field values are its first correction's "was". */
+  corrections: PointCorrection[];
+  /**
+   * Every surveyed point as its file gave it, uncorrected: only for comparing a new file with what the database holds (an import
+   * compares with these). Everything a plan shows reads `points`.
+   */
+  asImported: SurveyPoint[];
   sources: SurveySource[];
   drawing: SurveyDrawing;
   versions: { version: number; note: string | null; createdBy: string | null; createdAt: string }[];
@@ -135,6 +144,56 @@ async function readPoints(client: SupabaseClient, projectId: string): Promise<Su
   return out;
 }
 
+const correctionRow = z.object({
+  id: z.string(),
+  point_row: z.string(),
+  e: z.coerce.number(),
+  n: z.coerce.number(),
+  z: z.coerce.number().nullable(),
+  code: z.string().nullable(),
+  was_e: z.coerce.number(),
+  was_n: z.coerce.number(),
+  was_z: z.coerce.number().nullable(),
+  was_code: z.string().nullable(),
+  restores: z.boolean(),
+  reason: z.string(),
+  corrected_by: z.string().nullable(),
+  created_at: z.string(),
+});
+
+/**
+ * Every correction to a project's points (v110), oldest first, or null when they can't be read: a project is then not shown at all,
+ * since showing the field values while corrections exist would put points where the surveyor said they aren't.
+ */
+async function readCorrections(client: SupabaseClient, projectId: string): Promise<PointCorrection[] | null> {
+  const { data, error } = await client
+    .from("survey_point_corrections")
+    .select("id, point_row, e, n, z, code, was_e, was_n, was_z, was_code, restores, reason, corrected_by, created_at")
+    .eq("project_id", projectId)
+    .order("created_at")
+    .order("id")
+    .limit(CORRECTIONS_MAX + 100);
+  return correctionsRead(data, error);
+}
+
+/**
+ * The corrections a read gave, or null when they can't be trusted. Before schema v110 there is no table, and so no correction can
+ * exist: that reads as none, so projects keep working until it's applied. Any other error, or a row that can't be read, is null.
+ */
+export function correctionsRead(data: unknown[] | null, error: { code?: string; message?: string } | null): PointCorrection[] | null {
+  if (error) return error.code === "PGRST205" || error.code === "42P01" ? [] : null;
+  if (!data) return null;
+  const out: PointCorrection[] = [];
+  for (const raw of data) {
+    const r = correctionRow.safeParse(raw);
+    // A row that can't be read is never skipped quietly: the points would be shown without it.
+    if (!r.success) return null;
+    const c = r.data;
+    out.push({ id: c.id, point: c.point_row, e: c.e, n: c.n, z: c.z, code: c.code, was: { e: c.was_e, n: c.was_n, z: c.was_z, code: c.was_code }, restores: c.restores, reason: c.reason, by: c.corrected_by, at: c.created_at });
+  }
+  return out;
+}
+
 /** One saved version of a project's drawing, read as the person (row security keeps it to their workspace), or null. */
 export async function loadSurveyDrawing(client: SupabaseClient, projectId: string, version: number): Promise<SurveyDrawing | null> {
   if (!z.string().uuid().safeParse(projectId).success || !Number.isInteger(version) || version < 1) return null;
@@ -150,8 +209,9 @@ export async function loadSurveyProject(client: SupabaseClient, orgId: string, p
   const project = projectRow.safeParse(p);
   if (!project.success) return null;
   const drawingQuery = client.from("survey_drawings").select("id, version, document, note, created_by, created_at").eq("project_id", projectId);
-  const [points, sources, drawing, versions, approvals, exports, profiles] = await Promise.all([
+  const [points, corrections, sources, drawing, versions, approvals, exports, profiles] = await Promise.all([
     readPoints(client, projectId),
+    readCorrections(client, projectId),
     client.from("survey_sources").select("id, file_name, format, sha256, size_bytes, point_count, settings, created_by, created_at").eq("project_id", projectId).order("created_at"),
     (version ? drawingQuery.eq("version", version) : drawingQuery.order("version", { ascending: false }).limit(1)).maybeSingle(),
     client.from("survey_drawings").select("version, note, created_by, created_at").eq("project_id", projectId).order("version", { ascending: false }).limit(VERSIONS_READ),
@@ -160,10 +220,12 @@ export async function loadSurveyProject(client: SupabaseClient, orgId: string, p
     client.from("survey_surveyor_profiles").select("user_id, full_name, designation, registration, address, contact, updated_at").eq("org_id", orgId),
   ]);
   const d = drawingRow.safeParse(drawing.data);
-  if (!points || !d.success) return null;
+  if (!points || !corrections || !d.success) return null;
   return {
     project: toProject(project.data),
-    points,
+    points: withCorrections(points, corrections),
+    corrections,
+    asImported: points,
     sources: (sources.data ?? []).map((s) => sourceRow.safeParse(s)).filter((r) => r.success).map((r) => r.data),
     drawing: toDrawing(d.data),
     versions: (versions.data ?? []).map((v) => z.object({ version: z.number(), note: z.string().nullable(), created_by: z.string().nullable(), created_at: z.string() }).safeParse(v)).filter((r) => r.success).map((r) => ({ version: r.data.version, note: r.data.note, createdBy: r.data.created_by, createdAt: r.data.created_at })),

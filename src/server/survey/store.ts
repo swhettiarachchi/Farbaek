@@ -16,13 +16,15 @@ export const SURVEY_MESSAGES = {
   NOT_FOUND: "That survey project isn't in this workspace, or it has been archived.",
   PLAN_TYPE_NOT_AVAILABLE: "Only land survey (cadastral) plans can be made in this version of Survey Studio.",
   QUOTA_EXCEEDED: "This workspace has reached a Survey Studio limit (200 projects, 20,000 points or 5,000 versions per project).",
-  POINT_CONFLICT: "Some point numbers are already in this project with different coordinates. Imported points are never changed: give corrected points new numbers.",
+  POINT_CONFLICT: "Some point numbers are already in this project with different coordinates. An import never changes a point already there: give corrected points new numbers, or correct a point on the Points tab beside the drawing.",
   VERSION_CONFLICT: "Someone saved a newer version of this plan while you were working. Reload to see it, then make your change again.",
   NOT_THE_SURVEYOR: "Only the surveyor this plan names can approve it.",
   NO_SURVEYOR_PROFILE: "Enter your surveyor details before approving a plan.",
   ALREADY_APPROVED: "This version is already approved.",
   CRS_CHANGED: "The project's coordinate system changed while you were working. Reload, check it, and try again. Nothing was changed.",
   INVALID_REQUEST: "That request wasn't valid. Nothing was changed.",
+  NO_CHANGE: "The point already has these values, so nothing was saved.",
+  CORRECTIONS_NOT_READY: "Points can be corrected once Farbaek's database update v110 is applied. Meanwhile, import the corrected shot under a new number.",
   NOT_CONFIGURED: "Farbaek's server isn't set up to save changes yet. Write to support@farbaek.com.",
   FORMAT_NOT_READY: "This kind of file can be imported once Farbaek's database update v104 is applied. Upload the job's .sdr or a points CSV meanwhile.",
   PROFILES_NOT_READY: "Office profiles can be saved once Farbaek's database update v105 is applied. New plans start from your recent plans meanwhile.",
@@ -41,6 +43,8 @@ export function surveyErrorFrom(message: string): { ok: false; code: SurveyError
   if (message.includes("survey_sources_format_check")) return surveyError("FORMAT_NOT_READY");
   // Office profiles before schema v105 (stage 248): the functions aren't there yet.
   if (message.includes("app_survey_profile_")) return surveyError("PROFILES_NOT_READY");
+  // Corrections before schema v110 (stage 345): the function isn't there yet.
+  if (message.includes("app_survey_correct_point")) return surveyError("CORRECTIONS_NOT_READY");
   const code = (Object.keys(SURVEY_MESSAGES) as SurveyErrorCode[]).find((c) => message.includes(c)) ?? "UNKNOWN";
   if (code === "POINT_CONFLICT") {
     const ids = /POINT_CONFLICT: ([^\n]+)/.exec(message)?.[1]?.slice(0, 120);
@@ -89,5 +93,8 @@ export const surveyStore = {
   /** One read's sketch photos, kept with the project (v103, ADR 0240). */
   keepSketches: (admin: SupabaseClient, a: Actor, i: { projectId: string; readAt: string; photos: { name: string; mime: string; sha256: string; content: string }[] }) =>
     rpc(admin, "app_survey_keep_sketches", { p_org: a.orgId, p_actor: a.userId, p_project: i.projectId, p_read_at: i.readAt, p_photos: i.photos }, z.number().int()),
+  /** A correction to one surveyed point, or back to its field values (v110, stage 345): kept beside the point, never over it. */
+  correctPoint: (admin: SupabaseClient, a: Actor, i: { projectId: string; point: string; e: number | null; n: number | null; z: number | null; code: string | null; reason: string; restore: boolean }) =>
+    rpc(admin, "app_survey_correct_point", { p_org: a.orgId, p_actor: a.userId, p_project: i.projectId, p_point: i.point, p_e: i.e, p_n: i.n, p_z: i.z, p_code: i.code, p_reason: i.reason, p_restore: i.restore }, z.string().uuid()),
   archive: (admin: SupabaseClient, a: Actor, projectId: string) => rpc(admin, "app_survey_archive_project", { p_org: a.orgId, p_actor: a.userId, p_project: projectId }, z.unknown()),
 };

@@ -55,6 +55,18 @@ export interface FieldBookRead {
 /** Splits a field-book line on commas; a code may hold anything after the fifth comma. */
 const cells = (t: string) => t.split(",").map((c) => c.trim());
 
+/** The point numbers a field book starts from, runs legs from or closes on (stage 345): which of the project's points it uses. */
+export function fieldBookPointNumbers(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const l of numberedLines(text)) {
+    const c = cells(l.text);
+    const kind = (c[0] ?? "").toLowerCase();
+    if (kind === "start" && c[1]) out.add(c[1]);
+    if (kind === "leg") for (const id of [c[1], c[2]]) if (id) out.add(id);
+  }
+  return out;
+}
+
 /**
  * Reads a field book. `known` are the project's points (by number), which legs may start from or close on; the starting point is
  * imported only when it isn't one of them.

@@ -64,6 +64,7 @@ export async function planInputFor(data: SurveyProjectData): Promise<PlanInput &
     surveyor,
     approval: approval ? { by: text(approval.surveyor.name) || "the surveyor", at: isoDate(approval.approved_at) } : null,
     version: data.drawing.version,
+    corrections: data.corrections,
     approvalStatus: status,
   };
 }

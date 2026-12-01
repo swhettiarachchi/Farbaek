@@ -12,7 +12,7 @@ import { codesAreCommonList, dsrCodes } from "@/core/survey/codes";
 import { KEEP_KEY } from "@/core/survey/keep-keys";
 import { LIBRARY_LIMITS, libraryFor, parseCodeLibrary } from "@/core/survey/codelib";
 import { withDefaults } from "@/core/survey/autosurvey/defaults";
-import { asThePlanHasThem, conflictSaid, pointConflicts, updateForNewPoints } from "@/core/survey/autosurvey/update";
+import { asThePlanHasThem, conflictSaid, repeatClashes, updateForNewPoints } from "@/core/survey/autosurvey/update";
 import { withDrawnBoundaries } from "@/core/survey/autosurvey/boundaries";
 import { officeProfileBodySchema, profileFromPlan, profilePrecision, withProfile, type OfficeProfile } from "@/core/survey/profile";
 import { numberKey, redrawFromCorrection } from "@/core/survey/sketchintel/correct";
@@ -31,9 +31,11 @@ import { SKETCH_LIMITS } from "@/core/survey/autosurvey/sketch";
 import { crsById } from "@/core/survey/crs";
 import { lotName, newPlanDocument, provenanceLive, pruneConstructed, pruneProvenance, surveyDocumentSchema, usedPointIds, type SurveyDocument } from "@/core/survey/document";
 import { setFieldPointsShown, unknownFieldPoints } from "@/core/survey/field-points";
+import { CODE_MAX, COORD_LIMIT, CORRECTIONS_MAX, HEIGHT_LIMIT, REASON_MAX, correctionsByPoint, fieldValueOf, hasControl, isCorrected, reasonProblem, sameValues } from "@/core/survey/corrections";
 import { itemOf, quietSketchItems } from "@/core/survey/exceptions";
 import { IMPORT_LIMITS, type ColumnRole, type Delimiter, type ImportIssue } from "@/core/survey/import/delimited";
 import { unreadableFile } from "@/core/survey/import/detect";
+import { fieldBookPointNumbers } from "@/core/survey/import/fieldbook";
 import { readPoints } from "@/core/survey/import/read";
 import { approvalHash, buildPlan } from "@/core/survey/view";
 import { createSupabaseAdminClient } from "@/server/supabase/admin";
@@ -44,6 +46,7 @@ import { applySuggestion, declineSuggestion } from "@/core/survey/learning";
 import { loadOfficeProfiles } from "@/server/survey/profiles";
 import { JobTracker, loadJob } from "@/server/survey/jobs";
 import { SURVEY_MESSAGES, surveyStore, type Actor } from "@/server/survey/store";
+import { approvalStatus } from "@/server/survey/present";
 import { loadAppContext } from "@/server/workspace/context";
 import { CONTRIBUTOR_ROLES } from "@/server/workspace/types";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -146,7 +149,11 @@ export async function importSurveyPointsAction(input: z.input<typeof importInput
   const unreadable = unreadableFile(i.fileName, i.content);
   if (unreadable) return { status: "error", message: unreadable };
   // A field book's legs may start from or close on points already in the project: read them first.
-  const known = i.format === "fieldbook" ? ((await loadSurveyProject(g.w.user, g.w.actor.orgId, i.projectId))?.points ?? []) : [];
+  // They're used as they are now: a station corrected by hand (stage 345) is measured from where the surveyor put it, and the source
+  // records which, with the values it had, so the report never says those points came from the files alone.
+  const stations = i.format === "fieldbook" ? await loadSurveyProject(g.w.user, g.w.actor.orgId, i.projectId) : null;
+  const known = stations?.points ?? [];
+  const fromCorrected = stations ? correctedAmong(stations, fieldBookPointNumbers(i.content)) : [];
   const result = readPoints(i.format, i.content, { delimiter: i.delimiter as Delimiter, hasHeader: i.hasHeader, columns: i.columns as ColumnRole[], crs: crsById(crsId) ?? null, known, adjust: i.adjust });
   const errors = result.issues.filter((x) => x.severity === "error");
   // A traverse rule that can't be used is said as itself, not as rows that can't be read (ADR 0241).
@@ -159,7 +166,7 @@ export async function importSurveyPointsAction(input: z.input<typeof importInput
     fileName: i.fileName,
     format: i.format,
     content: i.content,
-    settings: { delimiter: i.delimiter, hasHeader: i.hasHeader, columns: i.columns, units: i.units, crs: crsId, ...(result.reduction ? { reduction: result.reduction } : {}) },
+    settings: { delimiter: i.delimiter, hasHeader: i.hasHeader, columns: i.columns, units: i.units, crs: crsId, ...(result.reduction ? { reduction: result.reduction } : {}), ...(fromCorrected.length > 0 ? { fromCorrected } : {}) },
     points: result.points.map((p) => ({ point_id: p.pointId, e: p.e, n: p.n, z: p.z, code: p.code ?? "", line: p.line })),
   });
   if (!r.ok) return { status: "error", message: r.message };
@@ -440,7 +447,8 @@ export async function addToSurveyPlanAction(input: z.input<typeof addInput>): Pr
   if (grid) problems.push(grid);
   // A point the plan already has, given somewhere else: the database would refuse the whole file, so each is said first.
   for (const r of reads) {
-    const clash = pointConflicts(data.points, r);
+    // A repeat with the values a point was imported with, or those it was corrected to, is no clash (stage 345).
+    const clash = repeatClashes(data.asImported, data.points, r);
     if (clash.length > 0) problems.push({ file: r.name, problem: `${clash.slice(0, 4).map(conflictSaid).join(" ")}${clash.length > 4 ? ` And ${clash.length - 4} more.` : ""} Points are never changed once imported: if a point was shot again, give it a new number in the file.` });
   }
   if (problems.length > 0) return { status: "error", message: problems.length === 1 ? "One thing needs you before these files can be added. Nothing was changed." : `${problems.length} things need you before these files can be added. Nothing was changed.`, problems };
@@ -457,7 +465,7 @@ export async function addToSurveyPlanAction(input: z.input<typeof addInput>): Pr
       format: r.format,
       content: contents[reads.indexOf(r)]!,
       settings: { delimiter: r.delimiter, hasHeader: r.hasHeader, columns: r.columns, units: "metre", crs: crs.id, by: "update", ...(r.reduction ? { reduction: r.reduction } : {}), ...(r.surveyDate ? { surveyDate: r.surveyDate } : {}) },
-      points: asThePlanHasThem(data.points, importPointsOf(ordered, index, together.kept)).map((p) => ({ point_id: p.pointId, e: p.e, n: p.n, z: p.z, code: p.code ?? "", line: p.line })),
+      points: asThePlanHasThem(data.asImported, importPointsOf(ordered, index, together.kept)).map((p) => ({ point_id: p.pointId, e: p.e, n: p.n, z: p.z, code: p.code ?? "", line: p.line })),
     });
     if (!imported.ok) {
       failed = ` ${r.name} wasn't added: ${imported.message}${index + 1 < ordered.length ? " Nor were the files after it." : ""} Add ${index + 1 < ordered.length ? "them" : "it"} again once ${r.name} is fixed.`;
@@ -658,6 +666,91 @@ export async function setKeptAsSurveyedAction(input: { projectId: string; baseVe
   if (!r.ok) return { status: "error", message: r.message };
   revalidatePath(`/app/survey/${input.projectId}`);
   return { status: "done", message: `Saved as version ${r.value}.`, version: r.value };
+}
+
+/**
+ * "Save it as a new version" (stage 345): a version whose approval no longer matches the plan computed now (a point it covers was
+ * corrected, or the engine changed) can't be approved again, since each version is approved once. This saves the same drawing as a new
+ * version, which the surveyor can check and approve. The earlier version and its approval stay in the history.
+ */
+export async function saveAgainForApprovalAction(_prev: { status: string }, form: FormData): Promise<{ status: "idle" } | { status: "error"; message: string } | { status: "done"; message: string }> {
+  const projectId = String(form.get("projectId") ?? "");
+  const baseVersion = Number(form.get("baseVersion"));
+  if (!uuid.safeParse(projectId).success || !Number.isInteger(baseVersion) || baseVersion < 1) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const g = await writer();
+  if (!g.ok) return { status: "error", message: g.message };
+  const data = await loadSurveyProject(g.w.user, g.w.actor.orgId, projectId);
+  if (!data) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
+  if (data.drawing.version !== baseVersion) return { status: "error", message: SURVEY_MESSAGES.VERSION_CONFLICT };
+  if (!data.drawing.readable) return { status: "error", message: "This version's saved settings can't be read, so it can't be saved again. Reload, or ask support." };
+  const status = await approvalStatus(data);
+  if (status.lapsed?.reason !== "content_changed") return { status: "error", message: `Version ${baseVersion} doesn't need saving again: nothing about its approval has changed. Reload to see it as it is now.` };
+  const next = tidy(pruneProvenance(structuredClone(data.drawing.document)), data);
+  if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const saved = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId, baseVersion, document: next, note: `Saved again for approval: version ${baseVersion}'s approval no longer matched the plan` });
+  if (!saved.ok) return { status: "error", message: saved.message };
+  revalidatePath(`/app/survey/${projectId}`);
+  return { status: "done", message: `Saved as version ${saved.value}. Check it, then approve it. Version ${baseVersion} and its approval stay in the history.` };
+}
+
+/** The project's points among these numbers that are corrected now, with the values they have: what a field book measured from. */
+function correctedAmong(data: SurveyProjectData, numbers: ReadonlySet<string>): { point: string; e: number; n: number }[] {
+  const by = correctionsByPoint(data.corrections);
+  return data.points.filter((p) => numbers.has(p.pointId) && isCorrected(p, by.get(p.id) ?? [])).map((p) => ({ point: p.pointId, e: p.e, n: p.n }));
+}
+
+const pointCorrectionInput = z.object({
+  projectId: uuid,
+  point: uuid,
+  restore: z.boolean(),
+  e: z.number().gt(-COORD_LIMIT).lt(COORD_LIMIT).nullable(),
+  n: z.number().gt(-COORD_LIMIT).lt(COORD_LIMIT).nullable(),
+  z: z.number().gt(-HEIGHT_LIMIT).lt(HEIGHT_LIMIT).nullable(),
+  code: z.string().max(CODE_MAX).nullable(),
+  reason: z.string().max(REASON_MAX * 2),
+});
+
+/**
+ * A correction to one surveyed point, or back to its field values (stage 345, ADR 0347). The point's own record never changes: the
+ * correction is kept beside it, with the values before, the reason, who and when, and audited by the database. Every version of the
+ * plan uses the corrected values from then on, so an approval that covers the point stops counting, and the person is told so.
+ */
+export async function correctSurveyPointAction(raw: z.input<typeof pointCorrectionInput>): Promise<SurveyFormState> {
+  const parsed = pointCorrectionInput.safeParse(raw);
+  if (!parsed.success) return { status: "error", message: "Give the easting and northing in metres, and a height only if the point has one. Nothing was changed." };
+  const i = parsed.data;
+  const why = reasonProblem(i.reason);
+  if (why) return { status: "error", message: why };
+  const code = i.code === null || i.code.trim() === "" ? null : i.code.trim();
+  if (code !== null && hasControl(code)) return { status: "error", message: `A code is at most ${CODE_MAX} characters, on one line.` };
+  if (!i.restore && (i.e === null || i.n === null)) return { status: "error", message: "Give the easting and northing in metres. Nothing was changed." };
+  const g = await writer();
+  if (!g.ok) return { status: "error", message: g.message };
+  const data = await loadSurveyProject(g.w.user, g.w.actor.orgId, i.projectId);
+  if (!data) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
+  const point = data.points.find((p) => p.id === i.point);
+  if (!point) return { status: "error", message: "That point isn't in this project. Reload to see its points as they are now." };
+  const mine = correctionsByPoint(data.corrections).get(point.id) ?? [];
+  const next = i.restore ? fieldValueOf(point, mine) : { e: i.e!, n: i.n!, z: i.z, code };
+  if (sameValues(next, point)) return { status: "error", message: i.restore ? `Point ${point.pointId} has its field values already.` : SURVEY_MESSAGES.NO_CHANGE };
+  const r = await surveyStore.correctPoint(g.w.admin, g.w.actor, { projectId: i.projectId, point: point.id, e: i.restore ? null : next.e, n: i.restore ? null : next.n, z: i.restore ? null : next.z, code: i.restore ? null : next.code, reason: i.reason.trim(), restore: i.restore });
+  if (!r.ok) return { status: "error", message: r.code === "QUOTA_EXCEEDED" ? `This project keeps at most ${CORRECTIONS_MAX} corrections, and has them. Import the corrected shots under new numbers instead.` : r.message };
+  // Whether the version shown was approved, and its approval covered this point: said, so it's never a surprise on the Approve step.
+  const before = await approvalStatus(data);
+  const after = await approvalStatus({ ...data, points: data.points.map((p) => (p.id === point.id ? { ...p, ...next } : p)) });
+  const lapsed =
+    before.current && !after.current
+      ? ` The approval of version ${data.drawing.version} no longer counts, since it covered this point. To approve the plan again, save it as a new version on the Approve step, check it and approve that.`
+      : !before.current && after.current
+        ? ` The approval of version ${data.drawing.version} counts again: it covered these values.`
+        : "";
+  revalidatePath(`/app/survey/${i.projectId}`);
+  return {
+    status: "done",
+    message: i.restore
+      ? `Point ${point.pointId} has its field values again. The correction stays in its history.${lapsed}`
+      : `Point ${point.pointId} is corrected: the plan and its checks use the new values, and its field values are kept.${lapsed}`,
+  };
 }
 
 /**

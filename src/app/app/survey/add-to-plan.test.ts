@@ -10,7 +10,7 @@ import { emptyDocument, type SurveyDocument } from "@/core/survey/document";
 const { saved, imported, store } = vi.hoisted(() => ({
   saved: [] as Record<string, unknown>[],
   imported: [] as Record<string, unknown>[],
-  store: { points: [] as { id: string; pointId: string; e: number; n: number; z: number | null; code: string | null }[], document: null as unknown, version: 5 },
+  store: { points: [] as { id: string; pointId: string; e: number; n: number; z: number | null; code: string | null }[], document: null as unknown, version: 5, corrected: {} as Record<string, number> },
 }));
 
 vi.mock("server-only", () => ({}));
@@ -47,7 +47,10 @@ vi.mock("@/server/survey/store", async () => {
 vi.mock("@/server/survey/read", () => ({
   loadSurveyProject: async () => ({
     project: { id: "11111111-1111-4111-8111-111111111111", crsId: "LOCAL", crsConfirmedAt: "2026-11-23T10:00:00.000Z" },
-    points: store.points.map((p) => ({ ...p })),
+    // A point corrected by hand (stage 345) has its corrected easting here, and its imported one below.
+    points: store.points.map((p) => ({ ...p, e: store.corrected[p.pointId] ?? p.e })),
+    corrections: [],
+    asImported: store.points.map((p) => ({ ...p })),
     sources: [],
     drawing: { readable: true, document: store.document, version: store.version },
     versions: [],
@@ -72,6 +75,7 @@ beforeEach(() => {
   saved.length = 0;
   imported.length = 0;
   store.version = 5;
+  store.corrected = {};
   store.points = first.map(([pointId, e, n, code], k) => ({ id: `00000000-0000-4000-8000-${String(k + 1).padStart(12, "0")}`, pointId, e, n, z: null, code }));
   store.document = autoDraft({ points: store.points, document: emptyDocument(), surveyorUserId: null, surveyDate: null }).document;
 });
@@ -85,6 +89,23 @@ describe("adding to a plan already drawn", () => {
     expect(r.problems[0]!.problem).toContain("Point 3 is already in this plan; this file gives it 0.200 m from where the plan has it.");
     expect(imported).toEqual([]);
     expect(saved).toEqual([]);
+  });
+
+  it("takes a repeat of a corrected point with its imported or its corrected values, sending the imported ones (stage 345)", async () => {
+    store.corrected = { "3": 1040.5 };
+    for (const [e, fresh] of [[1040, "4"], [1040.5, "5"]] as const) {
+      imported.length = 0;
+      const r = await addToSurveyPlanAction({ projectId: PROJECT, crsId: "LOCAL", baseVersion: 5, files: [{ name: "day2.csv", content: csv([["3", e, 1025, "CP"], [fresh, 1000, 1025, "CP"]]) }] });
+      expect(r).toMatchObject({ status: "done", newPoints: 1 });
+      const sent = (imported[0] as { points: { point_id: string; e: number }[] }).points;
+      expect(sent.find((p) => p.point_id === "3")!.e).toBe(1040);
+    }
+    // Anywhere else is a clash, said against where the plan has it now.
+    imported.length = 0;
+    const r = await addToSurveyPlanAction({ projectId: PROJECT, crsId: "LOCAL", baseVersion: 5, files: [{ name: "day3.csv", content: csv([["3", 1041, 1025, "CP"]]) }] });
+    expect(r.status).toBe("error");
+    if (r.status === "error") expect(r.problems[0]!.problem).toContain("Point 3 is already in this plan; this file gives it 0.500 m from where the plan has it.");
+    expect(imported).toEqual([]);
   });
 
   it("refuses an update on a version the surveyor didn't see", async () => {
