@@ -21,6 +21,7 @@ import { withLinePutBack } from "@/core/survey/sketchintel/second-reading";
 import { joinWords } from "@/core/survey/sketchintel/interpret";
 import { withJoin, withoutJoin } from "@/core/survey/sketchintel/joins";
 import { readClitches, withSketchClitches } from "@/core/survey/sketchintel/clitch-reads";
+import { unsaidClitches } from "@/core/survey/clitch-unsaid";
 import { withConstructed } from "@/core/survey/construct";
 import { CLITCHES_MAX, clitchName } from "@/core/survey/clitch";
 import { HABIT_STYLES, HABIT_TAKES, STYLE_WORDS, habitEntry, habitSaid } from "@/core/survey/sketchintel/classify";
@@ -745,9 +746,12 @@ export async function addSketchClitchAction(input: z.input<typeof sketchClitchIn
   const doc = structuredClone(data.drawing.document);
   // With the corners worked out from surveyed points, as the plan's card was made (review of stage 333).
   const all = withConstructed(data.points, doc);
-  const offer = readClitches(doc, all)
+  const match = (o: { from: string; to: string; kind: string; side?: string }) => o.from === i.from && o.to === i.to && o.kind === i.kind && o.side === i.side;
+  const read = readClitches(doc, all)
     .flatMap((r) => r.offers)
-    .find((o) => o.from === i.from && o.to === i.to && o.kind === i.kind && o.side === i.side);
+    .find(match);
+  // Or a boundary line the sketch says nothing about, asked (stage 337): the surveyor's own choice.
+  const offer = read ?? unsaidClitches(doc, data.points).flatMap((u) => u.offers).find(match);
   if (!offer) return { status: "error", message: "That clitch isn't offered on this plan any more. Reload to see the plan as it is now." };
   if ((doc.clitches ?? []).length >= CLITCHES_MAX) return { status: "error", message: `The plan holds ${CLITCHES_MAX} clitches, its most.` };
   const id = `cl-${crypto.randomUUID().slice(0, 8)}`;
@@ -756,7 +760,7 @@ export async function addSketchClitchAction(input: z.input<typeof sketchClitchIn
   const next = tidy(pruneProvenance(doc), data);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
   const num = (id: string) => all.find((p) => p.id === id)?.pointId;
-  const said = `Added the ${clitchName(made, num).replace(/^(Half|Full) on/, (_, k: string) => `${k.toLowerCase()} clitch on`)} the sketch draws, ${offer.words}`;
+  const said = `Added the ${clitchName(made, num).replace(/^(Half|Full) on/, (_, k: string) => `${k.toLowerCase()} clitch on`)} ${read ? "the sketch draws" : "you chose"}, ${offer.words}`;
   const saved = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId: i.projectId, baseVersion: i.baseVersion, document: next, note: said.slice(0, 200) });
   if (!saved.ok) return { status: "error", message: saved.message };
   revalidatePath(`/app/survey/${i.projectId}`);

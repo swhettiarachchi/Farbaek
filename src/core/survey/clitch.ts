@@ -84,7 +84,7 @@ function inRun(runs: readonly { from: number; to: number }[] | undefined, k: num
  * The line a clitch on the points `from` and `to` is drawn across, or null when they aren't next to each other on any line the plan
  * draws. A building's side comes first (it takes a full clitch), then any other line, then a lot's side, then a road's edge.
  */
-export function clitchLeg(doc: Pick<SurveyDocument, "features" | "lots" | "roads">, from: string, to: string): ClitchLeg | null {
+export function clitchLeg(doc: Pick<SurveyDocument, "features" | "lots" | "roads"> & { strips?: SurveyDocument["strips"] }, from: string, to: string): ClitchLeg | null {
   if (from === to) return null;
   const buildings = doc.features.filter((f) => f.layer === "BUILDINGS");
   const others = doc.features.filter((f) => f.layer !== "BUILDINGS");
@@ -102,6 +102,8 @@ export function clitchLeg(doc: Pick<SurveyDocument, "features" | "lots" | "roads
       const k = legOf(edge, false, from, to);
       if (k >= 0) return { kind: "road", layer: "ROADS", code: "", leg: k, curved: false };
     }
+  // A reservation strip's posts' line (stage 336), drawn with the lots' boundary.
+  if ((doc.strips ?? []).some((s) => (s.from === from && s.to === to) || (s.from === to && s.to === from))) return { kind: "lot", layer: "BOUNDARY", code: "", leg: 0, curved: false };
   return null;
 }
 
@@ -226,6 +228,19 @@ export function clitchTwin(f: { points: readonly string[]; double?: { side: "lef
   if (!f?.double) return null;
   const forward = f.points[leg] === from;
   return { m: f.double.m, onLeft: (f.double.side === "left") === forward };
+}
+
+/**
+ * The strip's outer edge beside a reservation strip's posts' line (stage 336, ADR 0339): the road side is drawn as two lines there, so a
+ * clitch on the posts' line spans the strip as it spans a line drawn double. Its width, and whether the edge lies to the left looking
+ * from the clitch's first point to its second.
+ */
+export function stripTwin(doc: { strips?: SurveyDocument["strips"] }, byId: ReadonlyMap<string, Pick<SurveyPoint, "e" | "n">>, from: string, to: string): { m: number; onLeft: boolean } | null {
+  const s = (doc.strips ?? []).find((x) => (x.from === from && x.to === to) || (x.from === to && x.to === from));
+  if (!s) return null;
+  const [a, b, edge] = [byId.get(from), byId.get(to), byId.get(from === s.from ? s.corners[0] : s.corners[1])];
+  if (!a || !b || !edge) return null;
+  return { m: s.m, onLeft: (b.e - a.e) * (edge.n - a.n) - (b.n - a.n) * (edge.e - a.e) > 0 };
 }
 
 /** A clitch named in a list: "Half on 2 to 4", "Full on the well at 7". */

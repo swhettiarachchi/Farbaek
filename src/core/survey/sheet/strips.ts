@@ -5,6 +5,7 @@
  */
 import type { SurveyPoint } from "../parcel";
 import { postsCovered } from "../strips";
+import { clitchHalfHeight } from "../clitch";
 import { atPage, besideSegment, placeText, visible, type DrawCtx } from "./draw";
 
 export function drawStrips(ctx: DrawCtx): void {
@@ -28,7 +29,12 @@ export function drawStrips(ctx: DrawCtx): void {
     const [inner, outer] = [atPage(ctx, mid(a, b)), atPage(ctx, mid(oa, ob))];
     const away: [number, number] = [outer[0] - inner[0], outer[1] - inner[1]];
     const size = ctx.sizes.small;
-    const tries = [0.5, 0.35, 0.65, 0.25, 0.75].map((along) => besideSegment(qa[0], qa[1], qb[0], qb[1], away, size, along));
+    const near = [0.5, 0.35, 0.65, 0.25, 0.75].map((along) => besideSegment(qa[0], qa[1], qb[0], qb[1], away, size, along));
+    // Then a row farther out, past a clitch's S on the strip (stage 337): a short strip has no room for its words beside the S.
+    const al = Math.hypot(away[0], away[1]) || 1;
+    const out = clitchHalfHeight(ctx.sizes.small, {}) * 2 + 0.5;
+    const far = near.map((t) => ({ ...t, x: t.x + (away[0] / al) * out, y: t.y + (away[1] / al) * out }));
+    const tries = [...near, ...far];
     placeText(ctx, "BOUNDARY", entity, words, size, tries);
   }
 }
