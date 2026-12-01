@@ -219,7 +219,7 @@ export const sketchRecordSchema = z.object({
         y: z.number().int().min(0).max(PHOTO_MAX),
         read: short(32).pipe(z.string().min(1)),
         to: short(32).pipe(z.string().min(1)),
-        how: z.enum(["unread", "misread", "rival", "corner"]),
+        how: z.enum(["unread", "misread", "rival", "corner", "mark"]),
         reads: z.number().int().min(1).max(9),
         /** For a number on a line: the numbers beside it there, so only a line between them says it was settled. */
         along: z.array(short(32)).max(4).optional(),
@@ -229,11 +229,11 @@ export const sketchRecordSchema = z.object({
     .optional(),
   /**
    * Neighbours' lines the sketch draws that Farbaek left off (stage 336, ADR 0339): a wall or fence carrying on from a corner of the land,
-   * outside it. A plan shows only the boundary between this land and theirs. Kept with the reading, by point numbers and words, so the plan
+   * outside it; and a mark on one, by its one point (stage 338). A plan shows only the boundary between this land and theirs. Kept with the reading, by point numbers and words, so the plan
    * says so and an independent check doesn't ask for them back. Absent until the first.
    */
   neighbours: z
-    .array(z.object({ points: z.array(short(32)).min(2).max(60), label: short(40) }))
+    .array(z.object({ points: z.array(short(32)).min(1).max(60), label: short(40) }))
     .max(30)
     .optional(),
 });

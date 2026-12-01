@@ -95,15 +95,17 @@ export function neighbourFindings(doc: SurveyDocument, points: readonly SurveyPo
       }),
     ),
   );
-  const drawn = (l: NeighbourLine) => l.points.slice(0, -1).every((p, i) => legs.has([p, l.points[i + 1]].sort().join("|")));
+  // A mark left off (one point) is drawn once a symbol of its code is at that point.
+  const marks = new Set((doc.symbols ?? []).map((s) => `${num.get(s.point)}|${s.code.trim().toLowerCase()}`));
+  const drawn = (l: NeighbourLine) => (l.points.length === 1 ? marks.has(`${l.points[0]}|${l.label.trim().toLowerCase()}`) : l.points.slice(0, -1).every((p, i) => legs.has([p, l.points[i + 1]].sort().join("|"))));
   const shown = left.filter((l) => !drawn(l));
   if (shown.length === 0) return [];
-  const each = shown.map((l) => `${l.points.join(" to ")}${l.label ? ` (${l.label})` : ""}`);
+  const each = shown.map((l) => (l.points.length === 1 ? `the ${l.label || "mark"} at ${l.points[0]}` : `${l.points.join(" to ")}${l.label ? ` (${l.label})` : ""}`));
   return [
     {
       code: "SKETCH_NEIGHBOURS_LEFT_OFF",
       severity: "information",
-      message: `${shown.length === 1 ? "A neighbour's line wasn't drawn" : `${shown.length} neighbours' lines weren't drawn`}: ${each.join("; ")}. The plan shows only the boundary between this land and theirs.`,
+      message: `${shown.length === 1 ? (shown[0]!.points.length === 1 ? "A neighbour's mark wasn't drawn" : "A neighbour's line wasn't drawn") : `${shown.length} of the neighbours' lines and marks weren't drawn`}: ${each.join("; ")}. The plan shows only the boundary between this land and theirs.`,
       target: { kind: "project" },
       detail: "Each carries on from a corner of the land, outside it, as the sketch draws it.",
       action: "Nothing to do. If one is part of this land's boundary after all, draw it on the Plan step.",

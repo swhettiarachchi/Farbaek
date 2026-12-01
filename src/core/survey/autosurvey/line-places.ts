@@ -53,7 +53,7 @@ export const SETTLE = {
   oneMark: 0.25,
 } as const;
 
-export type SettleHow = "unread" | "misread" | "rival" | "corner";
+export type SettleHow = "unread" | "misread" | "rival" | "corner" | "mark";
 
 /** The angle at c between the legs to a and to b, degrees. */
 const angleAt = (a: { e: number; n: number }, c: { e: number; n: number }, b: { e: number; n: number }) => {
@@ -150,7 +150,23 @@ function photoFit(readingsOfAll: readonly SketchOutputReading[], image: number, 
     const p = pointOf(label);
     return p ? (ownPlaces.get(p.id) ?? []) : [];
   };
-  return { clearlyAt, cornerAt, offOwn, pointOf, predicted, writtenAtOwn };
+  /**
+   * The shots of one mark the fit puts at a place (stage 338): two or more points within `oneMark` of each other on the ground, nearest
+   * there, with every other point clearly farther. A symbol drawn there with no number may be at any of them. Null otherwise.
+   */
+  const oneMarkAt = (at: { x: number; y: number }) => {
+    const free = predicted
+      .filter((x) => notElsewhere(x, at))
+      .map((x) => ({ p: x.p, d: dist(x.at, at) }))
+      .sort((a, b) => a.d - b.d);
+    const first = free[0];
+    if (!first || first.d > SETTLE.near) return null;
+    const group = free.filter((x) => Math.hypot(x.p.e - first.p.e, x.p.n - first.p.n) <= SETTLE.oneMark);
+    const rest = free.find((x) => !group.includes(x));
+    if (group.length < 2 || (rest && rest.d < SETTLE.clearly * Math.max(...group.map((x) => x.d), 1))) return null;
+    return group.map((x) => x.p);
+  };
+  return { clearlyAt, cornerAt, offOwn, oneMarkAt, pointOf, predicted, writtenAtOwn };
 }
 
 /**
@@ -234,7 +250,6 @@ export function settleRead(
   output = {
     ...output,
     readings: output.readings.filter((r) => !(r.kind === "point" && isUnread(r.text))),
-    ...(output.symbols ? { symbols: output.symbols.map((s) => (isUnread(s.at) ? { ...s, at: "" } : s)) } : {}),
     ...(output.areas ? { areas: output.areas.map((a) => (a.around.some(isUnread) ? { ...a, around: [] } : a)) } : {}),
   };
   // Point readings first, against the fit of every reading on the photo.
@@ -247,6 +262,26 @@ export function settleRead(
     settled.push({ image: r.image, ...at, read: r.text.trim(), to, how: "misread" });
     return { ...r, text: to, certain: false, doubt: `read as ${r.text.trim()}, written where ${to} is` };
   });
+  // A post's box, a peg or a stone drawn with no number at it, or one that can't be read (stage 338): the surveyed point the fit clearly puts
+  // where it's drawn, as a line's ? is, unless a symbol of its kind is already drawn at that point. Where the fit puts two shots of one mark
+  // there (a corner and the post beside it), they're kept as the points it may be at, and asked. Otherwise it stays without a number, and
+  // is asked.
+  const symbols = output.symbols?.map((s) => {
+    if (s.at.trim() && !isUnread(s.at)) return s;
+    const blank = { ...s, at: "" };
+    const at = photoPlace(s.place?.x, s.place?.y);
+    const fit = at ? fitOf(s.image) : null;
+    if (!fit || !at) return blank;
+    const there = fit.clearlyAt(at);
+    const drawn = there && (output.symbols ?? []).some((o) => o !== s && o.kind === s.kind && numberKey(o.at) === numberKey(there.p.pointId));
+    if (there && !drawn) {
+      settled.push({ image: s.image, ...at, read: "?", to: there.p.pointId, how: "mark" });
+      return { ...s, at: there.p.pointId };
+    }
+    const near = fit.oneMarkAt(at);
+    return near ? { ...blank, near: near.map((p) => p.pointId) } : blank;
+  });
+  if (symbols) output = { ...output, symbols };
   // Each line's numbers first; then its corners, which rest on what the read's other lines draw once their numbers are settled.
   const work = ((output.lines ?? []) as Line[]).map((raw) => {
     const places = Array.isArray(raw.places) && raw.places.length === raw.points.length ? raw.places : null;

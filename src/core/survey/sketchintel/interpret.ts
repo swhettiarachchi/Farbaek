@@ -23,7 +23,7 @@ import { roadWidth } from "../roads";
 import { sinhalaEntry } from "../sinhala-codes";
 import { printable } from "./apply";
 import { asThing, buildingEntry, classifyArea, classifyLine, habitSaid, isRoadName, LAYER_OF, namesKind, symbolEntry, type HabitStyle, type LineKind, type SketchHabit } from "./classify";
-import type { SketchArea, SketchDrawing, SketchLine } from "./drawing";
+import type { SketchArea, SketchDrawing, SketchLine, SketchSymbol } from "./drawing";
 import { numbersBeside } from "./beside";
 import { numberKey } from "./corrected";
 import { indexPoints, matchNote, matchPoint, type PointIndex } from "./match";
@@ -52,7 +52,7 @@ export interface InterpretOptions {
    * Numbers Farbaek settled by where they're written (stage 312, ADR 0316), from the sketch record: a line through one says so, asks the
    * surveyor to look, and never joins the lines confirmed together in one press.
    */
-  settled?: readonly { file: string; read: string; to: string; how: "unread" | "misread" | "rival" | "corner"; reads?: number; along?: readonly string[] }[];
+  settled?: readonly { file: string; read: string; to: string; how: "unread" | "misread" | "rival" | "corner" | "mark"; reads?: number; along?: readonly string[] }[];
   /** The words written along lines where they are on the photo, and the other way a read gave one (stage 314). */
   words?: readonly { text: string; file: string; x: number; y: number; rival?: string; certain?: boolean }[];
   /** Roads read on the sketch written only as a code of the plan's list that could also be short for a road (stage 311): drawn without a name. */
@@ -246,9 +246,10 @@ export const MARK_BESIDE = 60;
 export const MARK_NEARER = 2;
 
 /** What a number settled by its place (stage 312) rests on, for the card of a line through it. */
-function placeWords(s: { read: string; to: string; how: "unread" | "misread" | "rival" | "corner"; reads?: number }): string {
+function placeWords(s: { read: string; to: string; how: "unread" | "misread" | "rival" | "corner" | "mark"; reads?: number }): string {
   const where = `it's written where point ${s.to} is, going by where the other numbers are written`;
   if (s.how === "corner") return `It turns a square corner with no number written at it, drawn where point ${s.to} is, going by where the other numbers are written, so Farbaek takes the corner as ${s.to}.`;
+  if (s.how === "mark") return `A mark is drawn with no number written at it where point ${s.to} is, going by where the other numbers are written, so Farbaek takes it as ${s.to}.`;
   if (s.how === "unread") return `The number at ${s.to} couldn't be read on the sketch: ${where}, so Farbaek takes it as ${s.to}.`;
   if (s.how === "rival") return `The reads gave ${s.read} and ${s.to} for one number: ${where}, so Farbaek reads it as ${s.to}.`;
   return `${s.to} was read as ${s.read}${(s.reads ?? 1) > 1 ? ` by ${s.reads} reads` : ""}, but ${where}, far from where ${s.read} is, so Farbaek reads it as ${s.to}.`;
@@ -1442,6 +1443,9 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     return near ? `the sketch names a mark at ${near.pointId}, ${m(distance(near, at))} away, which may be this one` : null;
   };
 
+  /** A symbol Farbaek put at its point by where it's drawn, with no number written at it (stage 338). */
+  const placedMark = (s: SketchSymbol) => (options.settled ?? []).some((x) => x.how === "mark" && x.file === s.file && numberKey(x.to) === numberKey(s.at));
+
   // ---- Symbols: a well drawn at a numbered point.
   for (const s of drawing.symbols) {
     // A symbol whose own label names no code, at a number with a mark's code written beside it (a post read as BS, after the box labelled
@@ -1471,7 +1475,16 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     const { entry, fromLabel, candidates } = beside ? { entry: beside, fromLabel: false, candidates: [beside] } : named;
     const fromHabit = !beside && named.fromHabit === true;
     if (!s.at) {
-      ask([s.id], s.file, `A ${s.kind}${s.label ? ` ("${s.label}")` : ""} is drawn on the sketch with no point number at it.`, ["Its place can't come from the sketch. Survey it, or give the point it's at."]);
+      // Drawn where two shots of one mark are (stage 338): which of them it's at is asked, never chosen.
+      const near = (s.near ?? []).flatMap((n) => matchPoint(n, index).point ?? []);
+      ask(
+        [s.id],
+        s.file,
+        near.length >= 2
+          ? `A ${s.kind}${s.label ? ` ("${s.label}")` : ""} is drawn on the sketch with no point number at it, where ${list(near.map((p) => p.pointId))} are: one mark on the ground, ${m(Math.max(...near.map((p) => distance(p, near[0]!))))} apart.`
+          : `A ${s.kind}${s.label ? ` ("${s.label}")` : ""} is drawn on the sketch with no point number at it.`,
+        [near.length >= 2 ? "Which of them it's at can't come from the sketch. Give the point it's at." : "Its place can't come from the sketch. Survey it, or give the point it's at."],
+      );
       continue;
     }
     const r = matchPoint(s.at, index);
@@ -1550,7 +1563,9 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       from: [s.id],
       file: s.file,
       evidence: [
-        `A ${s.kind} is drawn on ${s.file} at point ${s.at}${s.label ? `, with "${s.label}" written at it` : ""}.`,
+        placedMark(s)
+          ? `A ${s.kind} is drawn on ${s.file} with no number written at it${s.label ? `, with "${s.label}" written at it` : ""}: Farbaek put it at ${s.at}, the surveyed point the sketch's other numbers place there.`
+          : `A ${s.kind} is drawn on ${s.file} at point ${s.at}${s.label ? `, with "${s.label}" written at it` : ""}.`,
         ...(matchNote(r) ? [matchNote(r)!] : []),
         ...(beside
           ? [`${beside.code} is written beside ${s.at} on the sketch: drawn as ${beside.meaning.toLowerCase()} (${beside.code}).`]
@@ -1568,7 +1583,8 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       // surveyor's own habit for a plain box (stage 330), as their word for a line drawn a way is. A code written beside its number, where
       // the symbol's own label said something else, waits for a look.
       // A box a read saw a dot in, drawn by the habit (stage 331), waits for a look: the reads may have seen a boundary stone.
-      level: r.how === "exact" && !beside && (fromLabel || (fromHabit && s.kind !== "stone") || (s.label !== "" && namesKind(s.kind, s.label))) ? "strong" : "check",
+      // A mark put at its point by where it's drawn (stage 338) waits for a look, as a line's number settled so does.
+      level: r.how === "exact" && !beside && !placedMark(s) && (fromLabel || (fromHabit && s.kind !== "stone") || (s.label !== "" && namesKind(s.kind, s.label))) ? "strong" : "check",
       code: entry.code,
       meaning: entry.meaning,
       point: r.point,

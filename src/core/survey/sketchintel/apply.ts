@@ -173,6 +173,8 @@ function withoutNeighbours(next: SurveyDocument, interpretation: SketchInterpret
   const fresh = new Set(added.filter((x) => x.key.startsWith("feature:")).map((x) => x.key.slice("feature:".length)));
   const gone = new Set<string>();
   const left: NeighbourLine[] = [];
+  // The points of what's left off past our corners: a mark this read put at one is the neighbour's too (stage 338: a post on their fence).
+  const beyond = new Set<string>();
   let trimmed = 0;
   for (const f of next.features) {
     if (!fresh.has(f.id) || f.closed) continue;
@@ -183,6 +185,7 @@ function withoutNeighbours(next: SurveyDocument, interpretation: SketchInterpret
     if (cut?.drop) {
       gone.add(f.id);
       left.push({ points: pts.map((q) => q.pointId).slice(0, 60), label });
+      for (const q of pts) if (placeOnLand(q, rings) === "outside") beyond.add(q.id);
       continue;
     }
     // A line with curves keeps its points as read: its curves are counted by them.
@@ -190,6 +193,7 @@ function withoutNeighbours(next: SurveyDocument, interpretation: SketchInterpret
       const [a, b] = cut.keep;
       if (a > 0) left.push({ points: pts.slice(0, a + 1).map((q) => q.pointId), label });
       if (b < pts.length - 1) left.push({ points: pts.slice(b).map((q) => q.pointId), label });
+      for (const q of [...pts.slice(0, a), ...pts.slice(b + 1)]) if (placeOnLand(q, rings) === "outside") beyond.add(q.id);
       f.points = f.points.slice(a, b + 1);
       trimmed++;
     }
@@ -208,6 +212,18 @@ function withoutNeighbours(next: SurveyDocument, interpretation: SketchInterpret
     for (const id of gone) delete next.provenance[`feature:${id}`];
     for (let i = added.length - 1; i >= 0; i--) if (added[i]!.key.startsWith("feature:") && gone.has(added[i]!.key.slice("feature:".length))) added.splice(i, 1);
     skipped.push(gone.size === 1 ? "A neighbour's line carrying on from a corner of the land wasn't drawn: only the boundary is." : `${gone.size} neighbours' lines carrying on from corners of the land weren't drawn: only the boundary is.`);
+  }
+  // A mark this read drew at a point only the neighbour's part uses: left off with it, and said.
+  const kept = new Set([...next.features.flatMap((f) => f.points), ...next.lots.flatMap((l) => l.points), ...next.roads.flatMap((r) => [...r.edgeA, ...r.edgeB])]);
+  const freshMarks = new Set(added.filter((x) => x.key.startsWith("symbol:")).map((x) => x.key.slice("symbol:".length)));
+  const marksGone = (next.symbols ?? []).filter((s) => freshMarks.has(s.id) && beyond.has(s.point) && !kept.has(s.point));
+  if (marksGone.length > 0) {
+    const ids = new Set(marksGone.map((s) => s.id));
+    next.symbols = (next.symbols ?? []).filter((s) => !ids.has(s.id));
+    for (const id of ids) delete next.provenance[`symbol:${id}`];
+    for (let i = added.length - 1; i >= 0; i--) if (added[i]!.key.startsWith("symbol:") && ids.has(added[i]!.key.slice("symbol:".length))) added.splice(i, 1);
+    for (const s of marksGone) left.push({ points: [at.get(s.point)?.pointId ?? "?"], label: s.code.slice(0, 40) });
+    skipped.push(marksGone.length === 1 ? "A mark on a neighbour's line past the land's corner wasn't drawn: only the boundary is." : `${marksGone.length} marks on neighbours' lines past the land's corners weren't drawn: only the boundary is.`);
   }
   if (trimmed > 0) skipped.push(trimmed === 1 ? "A line along the boundary stops at the land's corner: its neighbour's part beyond wasn't drawn." : `${trimmed} lines along the boundary stop at the land's corners: their neighbours' parts beyond weren't drawn.`);
   if (left.length > 0 && next.sketch) {
