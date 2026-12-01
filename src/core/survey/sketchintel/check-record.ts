@@ -34,6 +34,11 @@ export const sketchCheckSchema = z.object({
         note: text(CHECK_LIMITS.note),
         /** The writing the check reads along the line, letter by letter (stage 339): absent on checks from before it. */
         written: text(120).optional(),
+        /**
+         * The writing read the right way up at each place it's written along this item's line, on close-ups turned along it (stage 349), in
+         * the order the places were sent; empty where the check couldn't tell which way up. Absent when none was, and on checks from before it.
+         */
+        uprights: z.array(text(120)).min(1).max(4).optional(),
         /** The S marks the check sees on the line (stage 339): absent on checks from before it. */
         clitches: z.array(z.object({ kind: z.enum(CHECK_CLITCH_KINDS), side: z.enum(CHECK_CLITCH_SIDES) })).max(6).optional(),
       }),

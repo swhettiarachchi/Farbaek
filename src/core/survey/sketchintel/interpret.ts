@@ -65,6 +65,8 @@ export interface InterpretOptions {
   standsFor?: readonly { line: string; leftOut: readonly string[] }[];
   /** The words written along lines where they are on the photo, and the other way a read gave one (stage 314). */
   words?: readonly { text: string; file: string; x: number; y: number; rival?: string; certain?: boolean }[];
+  /** Words Farbaek settled by the check's reading the right way up (stage 349): the sketch's lines, the word, and what the reads gave. */
+  checkedWords?: readonly { lines: readonly string[]; word: string; was: string }[];
   /** Roads read on the sketch written only as a code of the plan's list that could also be short for a road (stage 311): drawn without a name. */
   roadAsCode?: readonly string[];
   /**
@@ -112,6 +114,11 @@ export interface LineProposal extends Base {
   dashed: boolean;
   /** Its word as the record has it, when Farbaek settled the word another way by how the sketch draws walls (stage 314). */
   readAs?: string;
+  /**
+   * The reads weren't sure of its word (stage 349, ADR 0351): it has one, but no writing of its own was read clearly as it (each with a
+   * doubt, or read two ways), or Farbaek settled it another way. Only then may the check's reading of it the right way up decide it.
+   */
+  wordUnsure?: true;
   /**
    * The other word a writing along it was read as, when Farbaek kept the reads' word because it's written again along the line (stage
    * 320): the same line already drawn under that word (by the field codes, say) isn't drawn again.
@@ -735,6 +742,17 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
     return { label: word, read: label, why: `The word along it was read as both ${a} and ${b}. This sketch draws its walls double (${along}, with ${shown.label.trim()} written clearly along it), and this line is drawn ${line.style}, so it's read as ${word}.` };
   };
   /**
+   * A word the reads weren't sure of, settled by the independent check's reading of it the right way up, on a close-up turned along its
+   * line (stage 349, ADR 0351): Farbaek's record of it (`check-words.ts`) says which lines and what word. Before the style rules, as the
+   * nearer look. Said, and the line waits for the surveyor's look.
+   */
+  const checkedWord = (line: SketchLine): { label: string; read: string; why: string; kept?: string } | null => {
+    const c = (options.checkedWords ?? []).find((x) => x.lines.includes(line.id));
+    const label = line.label.trim();
+    if (!c || !label || sameWord(c.word, label)) return null;
+    return { label: c.word, read: label, why: `An independent check of the sketch read ${c.word} along it the right way up, on a close-up turned along the line, where the reads gave ${c.was} without being sure of it, so it's drawn as ${c.word}. Check it on the sketch.` };
+  };
+  /**
    * A wall's word and a fence's word both written along one side, at two places (stage 325, ADR 0328): two writings, neither one read two
    * ways. The side is drawn as the wall, the boundary where both are written, and the line waits for the surveyor's look. On the owner's
    * second real job, WF is written along the south side's middle and MW near its end, beside a short double stroke: the reads gave the
@@ -835,7 +853,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   const wordOf = (l: SketchLine) => {
     let word = words.get(l);
     if (word === undefined) {
-      const w = wordByStyle(l) ?? wallAndFence(l);
+      const w = checkedWord(l) ?? wordByStyle(l) ?? wallAndFence(l);
       word = (w && !w.kept ? w.label : l.label).trim().toLowerCase();
       words.set(l, word);
     }
@@ -861,7 +879,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
   const alike = (a: SketchLine, b: SketchLine) => a !== b && a.file === b.file && a.style === b.style && wordOf(a) !== "" && wordOf(a) === wordOf(b);
   /** Its word as it will be drawn, to say, with a space after it; nothing when it has none. */
   const said = (l: SketchLine) => {
-    const w = wordByStyle(l) ?? wallAndFence(l);
+    const w = checkedWord(l) ?? wordByStyle(l) ?? wallAndFence(l);
     const word = (w && !w.kept ? w.label : l.label).trim();
     return word ? `${word} ` : "";
   };
@@ -927,7 +945,12 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       retraced.push(twice);
       continue;
     }
-    const settledWord = wordByStyle(given) ?? wallAndFence(given);
+    const settledWord = checkedWord(given) ?? wordByStyle(given) ?? wallAndFence(given);
+    // The reads weren't sure of its word (stage 349): settled another way (not kept as read), or its own writing was read with a doubt or
+    // two ways and never clearly as it (review of stage 349: a line with no writing of its own read isn't one the reads doubted).
+    const word = given.label.trim();
+    const ownWords = own(given);
+    const wordUnsure = Boolean(word) && ((settledWord !== null && !settledWord.kept) || (ownWords.some((w) => !clear(w)) && !ownWords.some((w) => clear(w) && sameWord(w.text, word))));
     const line = settledWord && !settledWord.kept ? { ...given, label: settledWord.label } : given;
     const mt = matchLine(line, index);
     if (mt.unmatched.length === 0) for (const [a, b] of mt.corners) if (a.id !== b.id) squares.push({ a, b, line });
@@ -1042,6 +1065,7 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       label: line.label,
       ...(settledWord && !settledWord.kept ? { readAs: settledWord.read } : {}),
       ...(settledWord?.kept ? { alsoReadAs: settledWord.kept } : {}),
+      ...(wordUnsure ? { wordUnsure: true as const } : {}),
       // A closed line of unknown kind, or a building's wall, is drawn round to its start, never as a closed outline: on its layer that
       // would be a building, which only its label and the lines round it make (stage 254).
       points: (cls.kind === "line" || cls.kind === "building") && mt.closes ? [...mt.points, mt.points[0]!] : mt.points,

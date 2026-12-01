@@ -48,8 +48,8 @@ describe("where the check looks closely", () => {
   it("is the writing along each wall and fence first, then each lot corner and each marked point", () => {
     const places = closeUpPlaces(doc, POINTS, ["s.jpg"]);
     // The wall's word where the sketch writes it; the fence's at the middle of its leg, where no writing was read.
-    expect(places[0]).toEqual({ image: 0, x: 300, y: 430, what: "the writing along the line through 2, 3" });
-    expect(places[1]).toEqual({ image: 0, x: 200, y: 580, what: "the writing along the line through 1, 2" });
+    expect(places[0]).toEqual({ image: 0, x: 300, y: 430, what: "the writing along the line through 2, 3", key: "feature:wall", turn: 0 });
+    expect(places[1]).toEqual({ image: 0, x: 200, y: 580, what: "the writing along the line through 1, 2", key: "feature:fence", turn: 90 });
     expect(places.slice(2).map((p) => p.what)).toEqual(["point 1", "point 2", "point 3", "point 4", "point 8"]);
     expect(places.length).toBeLessThanOrEqual(CLOSE_UPS.max);
   });

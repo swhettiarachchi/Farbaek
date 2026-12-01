@@ -37,6 +37,7 @@ import { JobTracker, loadJob } from "@/server/survey/jobs";
 import { SKETCH_PHOTOS, checkPlanAgainstSketch, readFieldSketches } from "@/server/survey/sketches";
 import { checkItems, inkItems, sketchInkFindings, type SketchCheck } from "@/core/survey/sketchintel/verify";
 import { withCarriedLines, withSecondReading } from "@/core/survey/sketchintel/second-reading";
+import { withCheckedWords } from "@/core/survey/sketchintel/check-words";
 import { imageSize } from "@/core/chat/files";
 import { createAnthropicSketchChecker } from "@/server/ai/sketch-checker";
 import { SECOND_CHECK_OFF, createOpenAiSketchChecker, secondCheckKey } from "@/server/ai/openai-sketch-checker";
@@ -360,6 +361,15 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   // What adjoins each side, from the drawing as the check left it (stage 311): only empty descriptions, each waiting for the surveyor.
   // The second check goes with the record as it is: it corrects nothing by itself, it only doubts.
   const withCross = (d: SurveyDocument): SurveyDocument => (crossCheck && d.sketch ? { ...d, sketch: { ...d.sketch, crossCheck } } : d);
+  // A word the reads weren't sure of, settled by a check's reading of it the right way up on a close-up turned along its line (stage 349,
+  // ADR 0351): after both checks, so a second check that reads another word stops it, and before lines are carried on.
+  let wordsSettled = 0;
+  const withWords = (d: SurveyDocument, pts: readonly SurveyPoint[]): SurveyDocument => {
+    const c = withCheckedWords(d, pts, new Date());
+    wordsSettled = c.words.length;
+    if (wordsSettled > 0) asked = sketchQuestionFindings(interpretDocument(c.document, pts), c.document).length;
+    return c.document;
+  };
   // A line the sketch draws running on, carried to the surveyed point straight on where a check finds it drawn or a post is drawn there
   // (stage 342, ADR 0344): after both checks, so either one's finding counts, and before what adjoins each side is worked out.
   let carriedOn = 0;
@@ -372,9 +382,9 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     }
     return c.document;
   };
-  const next = withDrawnBoundaries(withCarry(withCross(withCheck(withInk(drafted), p.data.points)), p.data.points), p.data.points);
+  const next = withDrawnBoundaries(withCarry(withWords(withCross(withCheck(withInk(drafted), p.data.points)), p.data.points), p.data.points), p.data.points);
   // Said from the version actually saved: the retry below works the drawing out again on the newest version.
-  const noteFor = () => `Read ${photos} with Claude: ${record.readings.length} things as written${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}${corrected.length > 0 ? `; Farbaek read ${corrected.join(" and ")}` : ""}${check ? "; checked against the sketch" : ""}${leftOut > 0 ? `; left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} the check doesn't find` : ""}${carriedOn > 0 ? `; carried ${carriedOn} ${carriedOn === 1 ? "line" : "lines"} on to a point` : ""}`.slice(0, 200);
+  const noteFor = () => `Read ${photos} with Claude: ${record.readings.length} things as written${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}${corrected.length > 0 ? `; Farbaek read ${corrected.join(" and ")}` : ""}${check ? "; checked against the sketch" : ""}${leftOut > 0 ? `; left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} the check doesn't find` : ""}${carriedOn > 0 ? `; carried ${carriedOn} ${carriedOn === 1 ? "line" : "lines"} on to a point` : ""}${wordsSettled > 0 ? `; took the check's word on ${wordsSettled} ${wordsSettled === 1 ? "line" : "lines"}` : ""}`.slice(0, 200);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: "The readings didn't pass the plan's own checks, so nothing was saved." };
   let saved = await surveyStore.saveDrawing(p.admin, actor, { projectId, baseVersion, document: next, note: noteFor() });
   if (!saved.ok) {
@@ -382,7 +392,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     // the newest version once, rather than being lost after the read was counted.
     const latest = await loadSurveyProject(p.user, p.common.orgId, projectId);
     if (latest && latest.drawing.readable && latest.drawing.version !== baseVersion) {
-      const again = withDrawnBoundaries(withCarry(withCross(withCheck(withInk(withReadings(latest.drawing.document, latest.points)), latest.points)), latest.points), latest.points);
+      const again = withDrawnBoundaries(withCarry(withWords(withCross(withCheck(withInk(withReadings(latest.drawing.document, latest.points)), latest.points)), latest.points), latest.points), latest.points);
       if (surveyDocumentSchema.safeParse(again).success) saved = await surveyStore.saveDrawing(p.admin, actor, { projectId, baseVersion: latest.drawing.version, document: again, note: noteFor() });
     }
   }
@@ -407,7 +417,8 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   const carriedSaid = carriedOn > 0 ? ` Farbaek carried ${carriedOn === 1 ? "a line" : `${carriedOn} lines`} the sketch draws running on to the next surveyed point straight on, where a check finds ${carriedOn === 1 ? "it" : "them"} drawn or the sketch draws a post or stone there: check ${carriedOn === 1 ? "it" : "them"} on the plan.` : "";
   const bare = sketchInkFindings(next, p.data.points).filter((f) => f.code === "SKETCH_INK_MISSING").length;
   const inkSaid = bare > 0 ? ` The photos show no pen line along ${bare === 1 ? "a line" : `${bare} lines`} drawn from them, where ${bare === 1 ? "its" : "their"} numbers are written: ${bare === 1 ? "it's" : "they're"} in the checks.` : "";
-  const checked = (check ? ` ${checkSummary(check)}` : checkNote) + crossSaid + (check ? leftSaid : "") + carriedSaid + inkSaid;
+  const wordsSaid = wordsSettled > 0 ? ` Farbaek drew ${wordsSettled === 1 ? "a line" : `${wordsSettled} lines`} with the word the check read along ${wordsSettled === 1 ? "it" : "them"} the right way up, where the reads weren't sure of it: check ${wordsSettled === 1 ? "it" : "them"} on the plan.` : "";
+  const checked = (check ? ` ${checkSummary(check)}` : checkNote) + crossSaid + (check ? leftSaid + wordsSaid : "") + carriedSaid + inkSaid;
   await end("done", `${record.readings.length} things read${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}, saved as version ${saved.value}.${keptNote}`);
   revalidatePath(`/app/survey/${projectId}`);
   return { status: "done", message: `Read ${record.readings.length} things from the ${photos}, saved as version ${saved.value}.${otherJob}${fromDrawing}${fixed}${questions}${checked}${keptNote}`, version: saved.value, readings: record.readings.length, unreadable: record.unreadable.length, drawn, questions: asked };
