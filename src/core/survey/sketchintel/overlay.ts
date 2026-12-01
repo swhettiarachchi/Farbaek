@@ -14,12 +14,13 @@ import type { SurveyPoint } from "../parcel";
 import { correctedReadings, numberKey } from "./corrected";
 import { placedNumbers } from "./findings";
 import { photoPlaces } from "./placement";
+import { checkPlaces } from "./places";
 import { checkItems } from "./verify";
 import { seenFrame } from "./frame";
 
 type Place = [number, number];
 
-/** A check's verdict on a point is about where it's drawn only when the check looked this close to it, in the photo's pixels (stage 343). */
+/** A check's verdict on a point counts only when it looked this close to where it would be asked to look now, in the photo's pixels (stage 343). */
 const LOOKED_HERE_PX = 40;
 
 export interface OverlayPoint {
@@ -87,11 +88,12 @@ export function planOnSketch(doc: SurveyDocument, points: readonly SurveyPoint[]
     const c = carried.get(id);
     return own ?? (c ? [Math.round(c.x), Math.round(c.y)] : ownOrFit(p));
   };
-  const idOf = new Map(points.map((p) => [numberKey(p.pointId), p.id]));
-  // Where a check looked for a point is where it's drawn now: a verdict from elsewhere (a point placed again since) says nothing about it.
+  // A check's verdict on a point counts where the check would be asked to look at it now (`checkPlaces`), as the findings take it: a
+  // verdict from elsewhere (a point placed again since, as one a line was carried to) says nothing about it. Compared with where the check
+  // is asked, not where the point is drawn, so a point drawn at its settled place keeps the doubt the findings raise (review of stage 343).
+  const asked = new Map(checkPlaces(doc, points, [file]).map((v) => [numberKey(v.point), [v.x, v.y] as const]));
   const lookedHere = (v: { point: string; x: number; y: number }) => {
-    const id = idOf.get(numberKey(v.point));
-    const q = id ? at(id) : null;
+    const q = asked.get(numberKey(v.point));
     return !q || Math.hypot(q[0] - v.x, q[1] - v.y) <= LOOKED_HERE_PX;
   };
   // Both checks' verdicts (ADR 0342), by item where its numbers haven't changed since, and by point as the findings take them: only another

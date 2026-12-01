@@ -79,7 +79,7 @@ function leaveOut(doc: SurveyDocument, interpretation: SketchInterpretation | nu
       if (!once) otherShot.add(id);
       // Left out for the other shot (stage 343, ADR 0345): the line the check finds drawn there is named, so the reads that drew this one
       // count for it. The reads agree on the stroke; they differ only on which shot of the post it ends at, and the check looked there.
-      const instead = shot ? shot.from.filter((x) => /^l\d{1,3}$/.test(x)).slice(0, 4) : [];
+      const instead = shot && !once ? shot.from.filter((x) => /^l\d{1,3}$/.test(x)).slice(0, 4) : [];
       out.push({ line: id, points: line.points.slice(0, 60), note: v.note.slice(0, 200), at: at.toISOString(), ...(instead.length > 0 ? { instead } : {}) });
     }
   }

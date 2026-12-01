@@ -102,6 +102,28 @@ describe("a line left out for the other shot of a post", () => {
     expect(sketchRecordSchema.safeParse({ ...record, leftOut: [{ line: "l8", points: ["4", "6"], note: "", at, instead: ["x4"] }] }).success).toBe(false);
     expect(sketchRecordSchema.safeParse({ ...record, leftOut: [{ line: "l8", points: ["4", "6"], note: "", at, instead: [] }] }).success).toBe(false);
   });
+
+  it("counts reads only while the named line is still its twin and has fewer reads, and says only what's true (review of stage 343)", () => {
+    const at = AT.toISOString();
+    const left = { line: "l8", points: ["4", "6"], note: "", at, instead: ["l4"] };
+    const leftSaid = (d: SurveyDocument, pts: readonly SurveyPoint[]) => sketchCheckFindings({ ...d, sketch: { ...d.sketch!, check: { model: "claude-opus-5-5", at, items: [], missing: [] } } }, pts).find((f) => f.code === "SKETCH_LEFT_OUT")?.message;
+    const lotNow = (d: SurveyDocument, pts: readonly SurveyPoint[]) => (interpretDocument(d, pts)!.proposals.find((p) => p.kind === "lot") as { corners: SurveyPoint[] } | undefined)?.corners.map((c) => c.pointId).sort().join(" ");
+    // The surveyor corrects 5 to 9, a point 13 m from 6: 4 to 9 is no longer 4 to 6's twin, so nothing is counted for it.
+    const P9 = pointsOf({ 1: [0, 0], 2: [0, 12], 4: [20, 12], 5: [20, 0], 6: [19.88, 0], 11: [-1, 16], 9: [30, -8] });
+    const base = read(P9, [...LINES, L("l10", ["9", "1"], "WF", 3)]);
+    const corrected: SurveyDocument = { ...base, sketch: { ...base.sketch!, leftOut: [left], corrections: [{ file: "s.jpg", label: "5", to: "9", by: null, at }] } };
+    expect(lotNow(corrected, P9)).not.toBe("1 2 4 9");
+    expect(interpretDocument(corrected, P9)!.proposals.some((p) => p.evidence.some((e) => e.startsWith("The reads that drew")))).toBe(false);
+    expect(leftSaid(corrected, P9)).toBe("Farbaek left out the line through 4, 6: an independent check of the sketch doesn't find it drawn.");
+    // Its twin drawn by more reads than it: counting changes nothing, so it isn't said, and the twin isn't held back for it.
+    const more = read(P, LINES.map((l) => (l.id === "l4" ? { ...l, reads: 3 } : l)));
+    const twinFirst: SurveyDocument = { ...more, sketch: { ...more.sketch!, leftOut: [left] } };
+    expect(leftSaid(twinFirst, P)).toBe("Farbaek left out the line through 4, 6: an independent check of the sketch finds the line through 4, 5 drawn instead, ending at the other shot of the same post, and doesn't find this one.");
+    expect(interpretDocument(twinFirst, P)!.proposals.find((p) => p.kind === "line" && p.from.includes("l4"))!.evidence.some((e) => e.startsWith("The reads that drew"))).toBe(false);
+    // A line left out once, with doubt, names no twin when the second reading leaves it out.
+    const once = checked(read(P, LINES.map((l) => (l.id === "l8" ? { ...l, reads: 1 } : l))));
+    expect(withSecondReading(once, P, AT).leftOut.every((l) => l.instead === undefined)).toBe(true);
+  });
 });
 
 describe("a point a line was carried to, on the photo", () => {
@@ -149,5 +171,23 @@ describe("a point a line was carried to, on the photo", () => {
     // Looked where the fit put it, before the line was carried: says nothing about where 7 is drawn now.
     expect(seen(withPlace(fit.x, fit.y))).toBeUndefined();
     expect(seen(withPlace(140, 460))).toEqual({ what: "nothing", written: "" });
+  });
+
+  it("keeps the doubt at a point drawn at its settled place, where the check was asked to look (review of stage 343)", () => {
+    const d = plan();
+    const asked = checkPlaces(d, P, ["s.jpg"]).find((v) => v.point === "9")!;
+    // 9 settled 60 px right of where the check is asked about it: drawn there, and the check's "nothing" there still shows.
+    const settled: SurveyDocument = {
+      ...d,
+      sketch: {
+        ...d.sketch!,
+        settled: [{ file: "s.jpg", x: asked.x + 60, y: asked.y, read: "?", to: "9", how: "mark", reads: 1 }],
+        check: { model: "claude-opus-5-5", at: AT.toISOString(), items: [], missing: [], places: [{ point: "9", file: "s.jpg", x: asked.x, y: asked.y, seen: "nothing", written: "", note: "", used: true }] },
+      },
+    };
+    const o = planOnSketch(settled, P, "s.jpg")!;
+    const q = o.points.find((x) => x.label === "9");
+    expect(q?.at).toEqual([asked.x + 60, asked.y]);
+    expect(q?.seen).toEqual({ what: "nothing", written: "" });
   });
 });

@@ -12,6 +12,7 @@ import type { SurveyPoint } from "../parcel";
 import type { Finding } from "../qc";
 import { same, sketchItemId } from "./apply";
 import { carriedDrawing, carrySeenWords } from "./carry";
+import { otherShotTwins } from "./other-shot";
 import { classifyArea, classifyLine, isGateWord, isRoadName } from "./classify";
 import { correctedDrawing, correctedReadings } from "./corrected";
 import { interpretSketch, joinKey, writtenWidth, type Question, type SketchInterpretation } from "./interpret";
@@ -26,10 +27,10 @@ export function interpretDocument(doc: SurveyDocument, points: readonly SurveyPo
   // Without the lines Farbaek left out because the independent check doesn't find them drawn (stage 302, ADR 0308). One left out for the
   // other shot of a post (stage 343, ADR 0345) has its reads counted for the line the check finds drawn there instead: the reads drew the
   // stroke, and differ only on which shot of the post it ends at.
+  // Only while the named line is still its twin, as corrected now, and counting adds reads (review of stage 343).
   const leftOut = doc.sketch?.leftOut ?? [];
   const out = new Set(leftOut.map((l) => l.line));
-  const readsOf = new Map(raw.lines.flatMap((l) => (l.reads !== undefined ? [[l.id, l.reads] as const] : [])));
-  const standsFor = leftOut.flatMap((l) => (l.instead ?? []).flatMap((id) => (!out.has(id) && readsOf.has(id) && readsOf.has(l.line) ? [{ line: id, leftOut: l.points, reads: readsOf.get(l.line)! }] : [])));
+  const standsFor = [...otherShotTwins(doc.sketch, points).values()].flatMap((t) => (t.counts && t.reads !== null ? [{ line: t.twin, leftOut: t.leftOut, reads: t.reads }] : []));
   const counted = (l: (typeof raw.lines)[number]) => {
     const by = standsFor.filter((s) => s.line === l.id);
     return by.length > 0 && l.reads !== undefined ? { ...l, reads: Math.max(l.reads, ...by.map((s) => s.reads)) } : l;
