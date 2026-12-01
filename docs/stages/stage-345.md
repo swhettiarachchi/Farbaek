@@ -44,9 +44,25 @@ A fresh review found three faults and two smaller ones, each fixed and tested:
 ## The migration
 
 - File: `supabase/migrations/20270120090000_survey_point_corrections.sql`.
-- Apply before the merge, with the SHA-256 and the read-back given in the PR.
-- Read back on production: not yet.
+- SHA-256 (Unix line endings) `dd899a3f6087a7f642ba48e3b462632d6d63a172a271a8abd2fc0252c5067191`.
+- Applied on production by the owner before the merge of #402, 2026-12-01, with `apply-migration.ps1` and its `-Check`: the table, the function with its 10 arguments, and no insert for signed-in people. Read back `t`.
+
+## On production
+
+- #402 merged 2026-12-01 at 10:36 UTC. Production serves build `7a3eef7a01a8`, the id of the merge `093462ff`.
+- Looked at signed in, on the latest plan 2936 project, without saving anything:
+  - the project loads with its corrections read, and History says there are none;
+  - a point's card has "Correct its values", turned on;
+  - on lot corner 1, the form opened with its exact values. A 0.1 m change east showed the move and the lot going from 248.33 m² to 247.36 m². Cancelled, and the plan had no unsaved changes.
+
+- Then, on the owner's go, one correction saved and put back on that test copy (live-19):
+  - point 1's easting 990.108 to 990.118, with a reason saying it was a test;
+  - the card showed the new value, the Corrected mark, the field values and the check's note. The Points step marked it, and the Points tab's Corrected filter appeared;
+  - the Check step had `POINT_CORRECTED` with the reason, and the lot followed (248.33 m² to 248.24 m², as the preview said);
+  - History listed it with both sets of values. The points CSV had 990.118, and the checks and sources report was made (a 30 KB PDF);
+  - "Back to the field values" put 990.108 back everywhere: the card, the Points step, the CSV and the lot's 248.33 m². The check's note went, and History kept both entries.
 
 ## Not yet verified
 
-- On production after v110 and the merge: a correction made, approved and exported on a real plan.
+- Approving again with "Save it as a new version" on production. Live-19 can't be approved: its lot has no label and Farbaek's own check doubts it, and both stop approval and the PDF and DXF. It's tested in `point-correction.test.ts`, and waits for a real job with an approved plan.
+- The report PDF's text: it was made, but not read on production. Its contents are tested in `point-corrections.test.ts`.
