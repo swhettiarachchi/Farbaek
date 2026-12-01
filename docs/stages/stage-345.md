@@ -44,9 +44,17 @@ A fresh review found three faults and two smaller ones, each fixed and tested:
 ## The migration
 
 - File: `supabase/migrations/20270120090000_survey_point_corrections.sql`.
-- Apply before the merge, with the SHA-256 and the read-back given in the PR.
-- Read back on production: not yet.
+- SHA-256 (Unix line endings) `dd899a3f6087a7f642ba48e3b462632d6d63a172a271a8abd2fc0252c5067191`.
+- Applied on production by the owner before the merge of #402, 2026-12-01, with `apply-migration.ps1` and its `-Check`: the table, the function with its 10 arguments, and no insert for signed-in people. Read back `t`.
+
+## On production
+
+- #402 merged 2026-12-01 at 10:36 UTC. Production serves build `7a3eef7a01a8`, the id of the merge `093462ff`.
+- Looked at signed in, on the latest plan 2936 project, without saving anything:
+  - the project loads with its corrections read, and History says there are none;
+  - a point's card has "Correct its values", turned on;
+  - on lot corner 1, the form opened with its exact values. A 0.1 m change east showed the move and the lot going from 248.33 m² to 247.36 m². Cancelled, and the plan had no unsaved changes.
 
 ## Not yet verified
 
-- On production after v110 and the merge: a correction made, approved and exported on a real plan.
+- A correction saved on production, the plan approved again with "Save it as a new version", and exported. It writes to a real project, so it waits for the owner's go.
