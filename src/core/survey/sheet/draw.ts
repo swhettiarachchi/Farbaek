@@ -1048,7 +1048,7 @@ export function cornerCode(doc: SurveyDocument, p: SurveyPoint): string {
 }
 
 /** Whether a point is drawn as a mark or symbol by its code, or by the symbol the plan gives it: what `drawLoosePoints` draws. */
-function drawnAsMark(doc: SurveyDocument, p: SurveyPoint): boolean {
+export function drawnAsMark(doc: SurveyDocument, p: SurveyPoint): boolean {
   const given = (doc.symbols ?? []).find((x) => x.point === p.id)?.code;
   const entry = lookupCode(doc.codes, given ?? codeOf(p.code));
   return Boolean(entry && (entry.kind === "mark" || entry.kind === "symbol"));

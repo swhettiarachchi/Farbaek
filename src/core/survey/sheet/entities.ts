@@ -17,15 +17,27 @@ export function entityGroup(entity: string): string {
   if (kind === "lot-extent") return `lot:${rest.join(":")}`;
   if (kind === "road-width" || kind === "road-dir-0" || kind === "road-dir-1") return `road:${rest.join(":")}`;
   if (kind === "mark") return `pt:${rest.join(":")}`;
+  // A field point's words are its point (stage 344).
+  if (kind === "fp") return `pt:${rest.join(":")}`;
   return entity;
 }
+
+/** The surveyed or worked-out point an entity is (a point, its mark, its corner or its field label), or null (stage 344). */
+export function pointOf(entity: string): string | null {
+  const m = /^(pt|mark|corner|fp):(.+)$/.exec(entity);
+  return m ? m[2]! : null;
+}
+
+/** What selecting an entity selects: a field point's words select the point (stage 344). */
+export const selectable = (entity: string): string => (entity.startsWith("fp:") ? `pt:${entity.slice(3)}` : entity);
 
 /** Sheet parts that always print where the layout puts them: they never move. */
 const FIXED = new Set(["north", "scalebar", "checkline"]);
 
 /** Whether a scene item is a label that can be moved on paper (the layer's lock is checked by the caller). */
 export function movableLabel(item: SceneItem): boolean {
-  return item.kind === "text" && Boolean(item.entity) && item.layer !== "SHEET" && !FIXED.has(item.entity!);
+  // A field point's words are placed afresh each time they're drawn (stage 344): never dragged.
+  return item.kind === "text" && Boolean(item.entity) && item.layer !== "SHEET" && item.layer !== "FIELD_LABELS" && !FIXED.has(item.entity!);
 }
 
 /** The page area an entity (or everything in its group) covers, in millimetres: [x, y, width, height], or null when it isn't drawn. */

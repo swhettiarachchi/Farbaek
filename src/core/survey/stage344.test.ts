@@ -1,0 +1,221 @@
+/**
+ * Field points, checked on the plan and put away when done (stage 344, ADR 0346). SYNTHETIC: the Sample's points and plan (fixtures.ts),
+ * and a few points made up here. Nothing is read from a real job.
+ */
+import { describe, expect, it } from "vitest";
+import { emptyDocument, FIELD_HIDDEN_MAX, newPlanDocument, parseSurveyDocument, surveyDocumentSchema, type SurveyDocument } from "./document";
+import {
+  factLines,
+  FIELD_ONE_MARK_M,
+  fieldPointFacts,
+  naturalCompare,
+  onPlanIds,
+  pointUses,
+  printsFieldPoints,
+  setFieldPointsHidden,
+  setFieldPointsLabel,
+  setFieldPointsOnly,
+  setFieldPointsShown,
+  showAllFieldPoints,
+  summaryWords,
+  unknownFieldPoints,
+} from "./field-points";
+import { SAMPLE_POINTS, sampleDocument } from "./fixtures";
+import type { SurveyPoint } from "./parcel";
+import { applyTakeOff, checkTakeOff, reconnectPoint } from "./reconnect";
+import { crossCentre } from "./sheet/field-points";
+import { toPage, type ScenePath, type SceneText } from "./sheet/scene";
+import { approvalHash, buildPlan } from "./view";
+import { ONE_MARK_M } from "./sketchintel/interpret";
+
+const plan = (document: SurveyDocument, points: readonly SurveyPoint[] = SAMPLE_POINTS) => buildPlan({ points, document, crsId: "LOCAL", crsConfirmation: "Confirmed for this test", surveyor: null, approval: null });
+const shown = (d: SurveyDocument = sampleDocument()) => setFieldPointsShown(d, true);
+const field = (d: SurveyDocument, points: readonly SurveyPoint[] = SAMPLE_POINTS) =>
+  plan(d, points).sheet.pages.flatMap((p) => p.items.filter((i) => i.layer === "FIELD_POINTS" || i.layer === "FIELD_LABELS"));
+const crosses = (d: SurveyDocument, points: readonly SurveyPoint[] = SAMPLE_POINTS) => field(d, points).filter((i): i is ScenePath => i.kind === "path");
+const labelsOf = (d: SurveyDocument, points: readonly SurveyPoint[] = SAMPLE_POINTS) => field(d, points).filter((i): i is SceneText => i.kind === "text");
+const id = (n: number) => SAMPLE_POINTS.find((p) => p.pointId === String(n))!.id;
+
+describe("the field points setting", () => {
+  it("is absent on plans made before it and on every empty document, and shown on a new plan", () => {
+    expect(emptyDocument().fieldPoints).toBeUndefined();
+    expect(sampleDocument().fieldPoints).toBeUndefined();
+    expect(newPlanDocument().fieldPoints).toEqual({ shown: true, label: "number", hidden: [] });
+    // A plan saved before stage 344 reads back without it, and draws none.
+    const saved = JSON.parse(JSON.stringify(sampleDocument()));
+    expect(parseSurveyDocument(saved)?.fieldPoints).toBeUndefined();
+    expect(field(sampleDocument())).toEqual([]);
+  });
+
+  it("keeps each hidden point once, and at most 2,000", () => {
+    const d = shown();
+    expect(surveyDocumentSchema.safeParse({ ...d, fieldPoints: { ...d.fieldPoints!, hidden: [id(1), id(1)] } }).success).toBe(false);
+    expect(surveyDocumentSchema.safeParse({ ...d, fieldPoints: { ...d.fieldPoints!, hidden: ["x"] } }).success).toBe(false);
+    const many = Array.from({ length: FIELD_HIDDEN_MAX + 1 }, (_, k) => `00000000-0000-4000-9000-${String(k).padStart(12, "0")}`);
+    expect(surveyDocumentSchema.safeParse({ ...d, fieldPoints: { ...d.fieldPoints!, hidden: many } }).success).toBe(false);
+    expect(setFieldPointsHidden(d, many, true).ok).toBe(false);
+  });
+
+  it("is changed only where it's asked, never anything else in the plan", () => {
+    const d = shown();
+    const rest = (x: SurveyDocument) => ({ ...x, fieldPoints: undefined });
+    for (const changed of [setFieldPointsShown(d, false), setFieldPointsLabel(d, "number-code"), setFieldPointsOnly(d, "unused"), (setFieldPointsHidden(d, [id(3)], true) as { doc: SurveyDocument }).doc, showAllFieldPoints(d)]) {
+      expect(rest(changed)).toEqual(rest(d));
+      expect(surveyDocumentSchema.safeParse(changed).success).toBe(true);
+    }
+    expect(setFieldPointsOnly(setFieldPointsOnly(d, "unused"), null).fieldPoints).toEqual(d.fieldPoints);
+    expect(unknownFieldPoints({ ...d, fieldPoints: { ...d.fieldPoints!, hidden: [id(2), "00000000-0000-4000-8000-000000000999"] } }, new Set(SAMPLE_POINTS.map((p) => p.id)))).toEqual(["00000000-0000-4000-8000-000000000999"]);
+  });
+});
+
+describe("the field points on the sheet", () => {
+  it("changes nothing else the plan draws, whichever way they're set", () => {
+    for (const settings of [{}, { faceDimensions: false }, { template: "panel" as const }]) {
+      const base = { ...sampleDocument(), settings: { ...sampleDocument().settings, ...settings } };
+      const [off, on] = [plan(base), plan(shown(base))];
+      const strip = (items: readonly { layer: string }[]) => items.filter((i) => i.layer !== "FIELD_POINTS" && i.layer !== "FIELD_LABELS");
+      expect(on.sheet.pages.map((p) => strip(p.items))).toEqual(off.sheet.pages.map((p) => p.items));
+      expect(on.sheet.scale).toBe(off.sheet.scale);
+      expect(on.lots).toEqual(off.lots);
+      expect(on.findings.filter((f) => f.code !== "FIELD_POINTS_SHOWN")).toEqual(off.findings);
+    }
+  });
+
+  it("draws an X at every surveyed point in the drawing, where its coordinates put it, and not at those hidden", () => {
+    const d = shown();
+    const page = plan(d).sheet.pages[0]!;
+    const xs = crosses(d);
+    expect(new Set(xs.map((x) => x.entity))).toEqual(new Set(SAMPLE_POINTS.map((p) => `pt:${p.id}`)));
+    for (const x of xs) {
+      const p = SAMPLE_POINTS.find((q) => `pt:${q.id}` === x.entity)!;
+      const [px, py] = toPage(page.drawing!.viewport, p.e, p.n);
+      expect(crossCentre(x)[0]).toBeCloseTo(px, 6);
+      expect(crossCentre(x)[1]).toBeCloseTo(py, 6);
+    }
+    const hid = (setFieldPointsHidden(d, [id(13)], true) as { doc: SurveyDocument }).doc;
+    expect(crosses(hid).some((x) => x.entity === `pt:${id(13)}`)).toBe(false);
+    expect(crosses(setFieldPointsShown(d, false))).toEqual([]);
+    // Only those not on the plan: the building's corners and the road's edges are on it, and lose their X.
+    const only = setFieldPointsOnly(d, "unused");
+    const on = onPlanIds(d, SAMPLE_POINTS);
+    expect(crosses(only).every((x) => !on.has(x.entity!.slice(3)))).toBe(true);
+  });
+
+  it("numbers a point only where the plan doesn't already, and keeps the words inside the drawing", () => {
+    const d = shown();
+    const page = plan(d).sheet.pages[0]!;
+    const numbered = new Set(page.items.flatMap((i) => (i.kind === "text" && i.layer === "POINT_NUMBERS" && i.entity?.startsWith("pt:") ? [i.entity.slice(3)] : [])));
+    const words = labelsOf(d);
+    expect(words.length).toBeGreaterThan(0);
+    for (const t of words) {
+      expect(numbered.has(t.entity!.slice(3))).toBe(false);
+      expect(t.entity!.startsWith("fp:")).toBe(true);
+      const [x0, y0, x1, y1] = page.drawing!.area;
+      expect(t.x >= x0 && t.x <= x1 && t.y >= y0 && t.y <= y1).toBe(true);
+    }
+    // The words asked for: the number, then the height and code.
+    const full = labelsOf(setFieldPointsLabel(d, "number-height-code")).filter((t) => t.entity === `fp:${id(13)}`).map((t) => t.text);
+    expect(full).toEqual(["13", "P"]);
+    expect(labelsOf(setFieldPointsLabel(d, "none"))).toEqual([]);
+    // Never moved by a saved label offset.
+    const dragged = { ...d, labelOffsets: { [`fp:${id(13)}`]: { dx: 40, dy: 40 } } };
+    expect(labelsOf(dragged).filter((t) => t.entity === `fp:${id(13)}`).map((t) => [t.x, t.y])).toEqual(labelsOf(d).filter((t) => t.entity === `fp:${id(13)}`).map((t) => [t.x, t.y]));
+  });
+
+  it("opens a plan that draws nothing yet on its surveyed points, as a CAD drawing opens on an import", () => {
+    const bare = setFieldPointsShown(emptyDocument(), true);
+    expect(plan(emptyDocument()).sheet.pages[0]!.drawing).toBeUndefined();
+    const v = plan(bare);
+    expect(v.sheet.pages[0]!.drawing).toBeDefined();
+    expect(crosses(bare)).toHaveLength(SAMPLE_POINTS.length);
+  });
+
+  it("says while they're shown, without holding anything back", () => {
+    const f = plan(shown()).findings.find((x) => x.code === "FIELD_POINTS_SHOWN")!;
+    expect(f.severity).toBe("warning");
+    expect(f.blocks).toEqual([]);
+    expect(f.message).toBe("The field points are on the drawing: 18 surveyed points print with an X and the words beside it.");
+    expect(plan(setFieldPointsShown(shown(), false)).findings.some((x) => x.code === "FIELD_POINTS_SHOWN")).toBe(false);
+  });
+
+  it("is covered by the approval: every surveyed point while they print, and as before while they don't", async () => {
+    const base = sampleDocument();
+    const extra: SurveyPoint = { id: "00000000-0000-4000-8000-000000000099", pointId: "99", e: 500_060, n: 600_060, z: null, code: null };
+    const hash = (document: SurveyDocument, points: readonly SurveyPoint[]) => approvalHash({ document, crsId: "LOCAL", points });
+    expect(await hash(base, [...SAMPLE_POINTS, extra])).toBe(await hash(base, SAMPLE_POINTS));
+    expect(await hash(shown(base), [...SAMPLE_POINTS, extra])).not.toBe(await hash(shown(base), SAMPLE_POINTS));
+  });
+});
+
+describe("what the plan does with each point", () => {
+  it("names every use, and the points not on the plan", () => {
+    const d = sampleDocument();
+    const uses = pointUses(d, SAMPLE_POINTS);
+    expect(uses.get(id(1))!.some((u) => u.kind === "corner" && /^Corner of lot B/.test(u.words) && u.reconnect?.owner === "lot")).toBe(true);
+    expect(uses.get(id(18))!.map((u) => u.words)).toContain("Mark EP, by its code");
+    const { rows, summary } = fieldPointFacts(d, SAMPLE_POINTS, []);
+    expect(rows.map((r) => r.point.pointId)).toEqual(SAMPLE_POINTS.map((p) => p.pointId).sort(naturalCompare));
+    expect(summary.total).toBe(18);
+    expect(summary.onPlan + summary.marks + summary.notOnPlan).toBe(18);
+    expect(summaryWords(summary)).toMatch(/^18 surveyed points/);
+  });
+
+  it("finds two shots of one mark, and a line's code with no line through it", () => {
+    const pts: SurveyPoint[] = [
+      { id: "00000000-0000-4000-8000-000000000001", pointId: "1", e: 0, n: 0, z: null, code: null },
+      { id: "00000000-0000-4000-8000-000000000002", pointId: "2", e: 0.12, n: 0, z: null, code: null },
+      { id: "00000000-0000-4000-8000-000000000003", pointId: "3", e: 5, n: 5, z: null, code: "MW" },
+      { id: "00000000-0000-4000-8000-000000000004", pointId: "4", e: 0.3, n: 0, z: null, code: null },
+    ];
+    const { rows } = fieldPointFacts(emptyDocument(), pts, []);
+    const one = rows.find((r) => r.point.pointId === "1")!;
+    expect(one.near.map((n) => [n.point.pointId, Number(n.m.toFixed(2))])).toEqual([["2", 0.12]]);
+    expect(factLines(one)).toContain("1 is 0.12 m from 2: two shots of one mark, as a corner and the post beside it are.");
+    expect(rows.find((r) => r.point.pointId === "3")!.codedUnused).toMatch(/^Coded MW/);
+    expect(rows.find((r) => r.point.pointId === "3")!.needsLook).toBe(true);
+    expect(FIELD_ONE_MARK_M).toBe(ONE_MARK_M);
+  });
+
+  it("sorts point numbers as a surveyor reads them", () => {
+    expect(["10", "2", "10B", "10A", "1", "A2", "A10"].sort(naturalCompare)).toEqual(["1", "2", "10", "10A", "10B", "A2", "A10"]);
+  });
+
+  it("is shown only while the setting says so", () => {
+    expect(printsFieldPoints(sampleDocument())).toBe(false);
+    expect(printsFieldPoints(shown())).toBe(true);
+  });
+});
+
+describe("using another point, never moving one", () => {
+  it("uses another surveyed point at a lot's corner and says so, and refuses its neighbour", () => {
+    const d = sampleDocument();
+    const lot = d.lots[0]!;
+    const r = reconnectPoint(d, SAMPLE_POINTS, { owner: "lot", id: lot.id, index: 0 }, id(8));
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.doc.lots[0]!.points[0]).toBe(id(8));
+      expect(r.words).toMatch(/^Corner \d+ is now 8: the area, the legs and the checks are worked out again\.$/);
+      expect(surveyDocumentSchema.safeParse(r.doc).success).toBe(true);
+    }
+    const neighbour = lot.points[1]!;
+    const bad = reconnectPoint(d, SAMPLE_POINTS, { owner: "lot", id: lot.id, index: 0 }, neighbour);
+    expect(bad.ok).toBe(false);
+    expect(reconnectPoint(d, SAMPLE_POINTS, { owner: "lot", id: lot.id, index: 0 }, "00000000-0000-4000-8000-000000000999").ok).toBe(false);
+    // The surveyed points are untouched.
+    expect(SAMPLE_POINTS.find((p) => p.pointId === "1")!.e).toBe(500_000.0);
+  });
+
+  it("takes a point off a line only while the line keeps enough points", () => {
+    const d = sampleDocument();
+    const line = d.features.find((f) => !f.closed && f.points.length >= 3) ?? d.features[0]!;
+    const minimum = line.closed ? 3 : 2;
+    if (line.points.length > minimum) {
+      expect(checkTakeOff(d, line.id, 0)).toBeNull();
+      const next = structuredClone(d);
+      applyTakeOff(next, line.id, 0);
+      expect(next.features.find((f) => f.id === line.id)!.points).toHaveLength(line.points.length - 1);
+    }
+    const short = { ...d, features: [{ ...line, points: line.points.slice(0, minimum) }] };
+    expect(checkTakeOff(short, line.id, 0)).toMatch(/keeps (two|three) points at least/);
+  });
+});

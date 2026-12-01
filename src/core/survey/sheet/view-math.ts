@@ -70,10 +70,15 @@ export function drawingView(page: SheetPage): View {
     maxX = Math.max(maxX, x);
     maxY = Math.max(maxY, y);
   };
-  for (const item of page.items) {
-    if (!item.entity || !DRAWN.test(entityGroup(item.entity))) continue;
-    if (item.kind === "path") for (const [x, y] of item.points) take(x, y);
-    else if (item.kind === "circle") take(item.cx, item.cy);
+  // The plan's own drawing first: far-off field points (stage 344) open the view only on a plan that draws nothing else yet.
+  for (const field of [false, true]) {
+    for (const item of page.items) {
+      if (!item.entity || !DRAWN.test(entityGroup(item.entity))) continue;
+      if ((item.layer === "FIELD_POINTS" || item.layer === "FIELD_LABELS") !== field) continue;
+      if (item.kind === "path") for (const [x, y] of item.points) take(x, y);
+      else if (item.kind === "circle") take(item.cx, item.cy);
+    }
+    if (Number.isFinite(minX)) break;
   }
   if (!Number.isFinite(minX)) return [0, 0, page.widthMm, page.heightMm];
   const v = viewAround([minX, minY, maxX - minX, maxY - minY], page, 0.12);

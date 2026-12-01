@@ -7,7 +7,8 @@
 import type { LayerId } from "../document";
 
 export type SceneColor = "ink" | "muted" | "faint" | "red" | "paper";
-export type SceneLayer = LayerId | "SHEET";
+/** The plan's layers, the sheet's own parts, and the field points drawn for checking (stage 344): their X marks and their labels. */
+export type SceneLayer = LayerId | "SHEET" | "FIELD_POINTS" | "FIELD_LABELS";
 
 interface Tagged {
   layer: SceneLayer;
@@ -67,6 +68,20 @@ export interface SheetPage {
   /** For one of several sheets (ADR 0275): how the model maps onto this sheet, and which sheet it is. */
   viewport?: Viewport;
   sheet?: { n: number; of: number };
+  /** Where the drawing is on a front page (stage 344): what the field points are drawn into, after the plan is composed. */
+  drawing?: SheetDrawing;
+}
+
+/** A front page's drawing, for what's drawn over it once the plan is composed (stage 344): the field points. */
+export interface SheetDrawing {
+  /** Where the drawing and its words may go on this page, mm: x0, y0, x1, y1. */
+  area: [number, number, number, number];
+  /** The page's items before this index are the frame and the drawing; the title block, legend and panels after it paint over them. */
+  end: number;
+  viewport: Viewport;
+  /** The sheet's small lettering and thin line, mm. */
+  small: number;
+  thin: number;
 }
 
 /** How model coordinates map onto the front page. */
