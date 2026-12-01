@@ -34,7 +34,20 @@ export interface ReportInput {
   /** Items on the plan someone other than the surveyor filled, and how many they've confirmed. */
   filled: Filled;
   /** The sketch read kept with this version, summed up, or null when none was read. */
-  sketch: { reader: string; at: string; photos: number; readings: number; agree: number; close: number; differ: number; unmatched: number; unchecked: number; unreadable: number } | null;
+  sketch: {
+    reader: string;
+    at: string;
+    photos: number;
+    readings: number;
+    agree: number;
+    close: number;
+    differ: number;
+    unmatched: number;
+    unchecked: number;
+    unreadable: number;
+    /** The lines whose pen ink was measured on the photos (stage 347), by what was found; absent when none was. */
+    ink?: { ink: number; bare: number; unclear: number };
+  } | null;
   findings: readonly Finding[];
   versions: readonly { version: number; note: string | null; at: string }[];
   /** True when the project holds more versions or exports than were read, so the lists stop short of the oldest. */
@@ -246,6 +259,16 @@ export function reportPages(r: ReportInput): SheetPage[] {
     ].filter(Boolean);
     const listed = parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
     w.text(`${plural(k.photos, "photo was", "photos were")} read by ${k.reader} on ${utcText(k.at)}: ${plural(k.readings, "reading", "readings")}${listed ? `, of which ${listed}` : ""}.${k.unreadable > 0 ? ` ${plural(k.unreadable, "piece of writing was", "pieces of writing were")} seen but not read.` : ""}`);
+    if (k.ink) {
+      const n = k.ink.ink + k.ink.bare + k.ink.unclear;
+      const found = [
+        k.ink.ink > 0 ? `${k.ink.ink} with a pen line the whole way` : "",
+        k.ink.bare > 0 ? `${k.ink.bare} with bare paper where ${k.ink.bare === 1 ? "it was" : "they were"} read` : "",
+        k.ink.unclear > 0 ? `${k.ink.unclear} unclear` : "",
+      ].filter(Boolean);
+      const said = found.length <= 1 ? found.join("") : `${found.slice(0, -1).join(", ")} and ${found.at(-1)}`;
+      w.text(`Farbaek measured the pen ink on the photos along ${plural(n, "line", "lines")} drawn from them, from the photos' pixels with no model: ${said}.`);
+    }
     w.text("Sketches are read only to check the survey: nothing on the plan was drawn or measured from them.", { size: SIZE.small, color: "muted" });
   }
 

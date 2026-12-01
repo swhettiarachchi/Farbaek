@@ -11,7 +11,7 @@
 import { z } from "zod";
 import { correctedReadings } from "../sketchintel/corrected";
 import { SketchDrawingOutput, acceptDrawing, sketchDrawingSchema, type DrawingAnswer } from "../sketchintel/drawing";
-import { PHOTO_MAX, sketchCheckSchema } from "../sketchintel/check-record";
+import { PHOTO_MAX, sketchCheckSchema, sketchInkSchema } from "../sketchintel/check-record";
 import { bearingFromDeltas, formatDms, parseBearing, toDms } from "../angles";
 import type { CrsRecord } from "../crs";
 import { gridScaleFactor } from "../scale";
@@ -189,6 +189,12 @@ export const sketchRecordSchema = z.object({
    * families of model misread a hand sketch differently. Absent until one is made.
    */
   crossCheck: sketchCheckSchema.optional(),
+  /**
+   * Ink evidence (stage 347, ADR 0349): the pen ink measured along each line on the photos when they were read, by plain arithmetic on
+   * the photo, no model. A third opinion, beside the checks: a line the check doubts that ink confirms isn't left out, and a line drawn
+   * with no ink along it is asked. Absent until one is made.
+   */
+  ink: sketchInkSchema.optional(),
   /**
    * Lines Farbaek left out of the drawing (stage 302, ADR 0308): read once, with doubt, and not found drawn by the independent check. Kept
    * here, with the line's numbers as read and what the check said, because only reading writes this record; the surveyor puts one back in

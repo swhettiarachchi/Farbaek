@@ -14,9 +14,10 @@ import { applyReview, type AcceptedItem } from "@/core/survey/ai-draft";
 import { saveSurveyDrawingAction } from "./actions";
 import { withSketchSurveyDate } from "@/core/survey/autosurvey/plan-details";
 import { withDrawnBoundaries } from "@/core/survey/autosurvey/boundaries";
-import { checkPlaces } from "@/core/survey/sketchintel/places";
+import { checkPlaces, inkPlaces } from "@/core/survey/sketchintel/places";
 import { closeUpPlaces } from "@/core/survey/sketchintel/close-ups";
 import { cutCloseUps } from "@/server/survey/close-ups";
+import { measureInk } from "@/server/survey/ink";
 import { sketchFileNames, sketchTooSmall } from "@/core/survey/autosurvey/sketch";
 import { pruneProvenance, surveyDocumentSchema, type SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
@@ -34,7 +35,7 @@ import { BRIEF_LIMITS, PHOTO_LIMITS, draftSurveyPlan, imageTypeOf, pdfPages, rea
 import { loadSurveyProject, type SurveyProjectData } from "@/server/survey/read";
 import { JobTracker, loadJob } from "@/server/survey/jobs";
 import { SKETCH_PHOTOS, checkPlanAgainstSketch, readFieldSketches } from "@/server/survey/sketches";
-import { checkItems, type SketchCheck } from "@/core/survey/sketchintel/verify";
+import { checkItems, inkItems, sketchInkFindings, type SketchCheck } from "@/core/survey/sketchintel/verify";
 import { withCarriedLines, withSecondReading } from "@/core/survey/sketchintel/second-reading";
 import { imageSize } from "@/core/chat/files";
 import { createAnthropicSketchChecker } from "@/server/ai/sketch-checker";
@@ -292,7 +293,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     const corrections = again(earlierRecord?.corrections) as NonNullable<typeof record.corrections>;
     const joins = again(earlierRecord?.joins) as NonNullable<typeof record.joins>;
     const carried = { ...record, ...(corrections.length > 0 ? { corrections } : {}), ...(joins.length > 0 ? { joins } : {}) };
-    const read = pruneProvenance({ ...withoutWaitingSketchItems(document), sketch: carried, kept: document.kept.filter((k) => !k.startsWith("sketch:") && !k.startsWith("check:") && !k.startsWith("xcheck:") && !k.startsWith("left:") && !(k.startsWith("join:") && !earlierRecord) && !(k.startsWith("clitch:") && !earlierRecord)) });
+    const read = pruneProvenance({ ...withoutWaitingSketchItems(document), sketch: carried, kept: document.kept.filter((k) => !k.startsWith("sketch:") && !k.startsWith("check:") && !k.startsWith("xcheck:") && !k.startsWith("ink:") && !k.startsWith("left:") && !(k.startsWith("join:") && !earlierRecord) && !(k.startsWith("clitch:") && !earlierRecord)) });
     // The plain misreads the engine would offer to correct in one press are corrected now, as Farbaek's, before anything is drawn, when
     // that helps (ADR 0260): what they draw waits for the surveyor as everything from a sketch does, and each is put back in one press.
     const auto = withAutoCorrections(read, points, new Date());
@@ -321,6 +322,10 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   const secondKey = wantsSecond ? secondCheckKey(p.ai) : null;
   if (wantsSecond && !secondKey) crossNote = ` ${SECOND_CHECK_OFF}`;
   const items = checkItems(drafted, p.data.points);
+  // The pen ink along each line drawn from the photos (stage 347, ADR 0349), measured on Farbaek's own server while the checks wait for
+  // their models: no model makes it and nothing leaves the server. One that can't run leaves no record, and the read goes on as before:
+  // what it measures is worked out inside the same guard (review of stage 347).
+  const inkRun = (async () => measureInk(images, inkItems(drafted, p.data.points), inkPlaces(drafted, p.data.points, images.map((im) => im.name)), new Date()))().catch(() => null);
   if (items.length > 0) {
     const checkSource = { family: "anthropic" as const, create: (s: { model: string }) => createAnthropicSketchChecker({ model: s.model, client: p.client }) };
     // Where Farbaek puts each surveyed point on the photos (stage 315): the check says what the sketch has at each place.
@@ -335,6 +340,9 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     if (x?.ok) crossCheck = x.value;
     else if (x) crossNote = ` The second check by OpenAI's model didn't run: ${x.message}`;
   }
+  const ink = await inkRun;
+  // The ink record goes with the sketch's record before the check's corrections, so a line the photo shows a pen line along stays.
+  const withInk = (d: SurveyDocument): SurveyDocument => (ink && d.sketch ? { ...d, sketch: { ...d.sketch, ink } } : d);
   // The check's verdicts, and what they correct by themselves (stage 302, ADR 0308): a line drawn from one doubtful read that the check
   // doesn't find drawn is left out, and what it drew redrawn, each said on the plan with a press to put it back.
   let leftOut = 0;
@@ -364,7 +372,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     }
     return c.document;
   };
-  const next = withDrawnBoundaries(withCarry(withCross(withCheck(drafted, p.data.points)), p.data.points), p.data.points);
+  const next = withDrawnBoundaries(withCarry(withCross(withCheck(withInk(drafted), p.data.points)), p.data.points), p.data.points);
   // Said from the version actually saved: the retry below works the drawing out again on the newest version.
   const noteFor = () => `Read ${photos} with Claude: ${record.readings.length} things as written${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}${corrected.length > 0 ? `; Farbaek read ${corrected.join(" and ")}` : ""}${check ? "; checked against the sketch" : ""}${leftOut > 0 ? `; left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} the check doesn't find` : ""}${carriedOn > 0 ? `; carried ${carriedOn} ${carriedOn === 1 ? "line" : "lines"} on to a point` : ""}`.slice(0, 200);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: "The readings didn't pass the plan's own checks, so nothing was saved." };
@@ -374,7 +382,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     // the newest version once, rather than being lost after the read was counted.
     const latest = await loadSurveyProject(p.user, p.common.orgId, projectId);
     if (latest && latest.drawing.readable && latest.drawing.version !== baseVersion) {
-      const again = withDrawnBoundaries(withCarry(withCross(withCheck(withReadings(latest.drawing.document, latest.points), latest.points)), latest.points), latest.points);
+      const again = withDrawnBoundaries(withCarry(withCross(withCheck(withInk(withReadings(latest.drawing.document, latest.points)), latest.points)), latest.points), latest.points);
       if (surveyDocumentSchema.safeParse(again).success) saved = await surveyStore.saveDrawing(p.admin, actor, { projectId, baseVersion: latest.drawing.version, document: again, note: noteFor() });
     }
   }
@@ -397,7 +405,9 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   const crossSaid = crossCheck ? ` ${check ? "Checked again" : "Checked"} by OpenAI's model: ${checkSummary(crossCheck)}` : crossNote;
   const leftSaid = leftOut > 0 ? ` Farbaek left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} that the check doesn't find drawn, and redrew the plan without ${leftOut === 1 ? "it" : "them"}: put ${leftOut === 1 ? "it" : "any"} back in one press.` : "";
   const carriedSaid = carriedOn > 0 ? ` Farbaek carried ${carriedOn === 1 ? "a line" : `${carriedOn} lines`} the sketch draws running on to the next surveyed point straight on, where a check finds ${carriedOn === 1 ? "it" : "them"} drawn or the sketch draws a post or stone there: check ${carriedOn === 1 ? "it" : "them"} on the plan.` : "";
-  const checked = (check ? ` ${checkSummary(check)}` : checkNote) + crossSaid + (check ? leftSaid : "") + carriedSaid;
+  const bare = sketchInkFindings(next, p.data.points).filter((f) => f.code === "SKETCH_INK_MISSING").length;
+  const inkSaid = bare > 0 ? ` The photos show no pen line along ${bare === 1 ? "a line" : `${bare} lines`} drawn from them, where ${bare === 1 ? "its" : "their"} numbers are written: ${bare === 1 ? "it's" : "they're"} in the checks.` : "";
+  const checked = (check ? ` ${checkSummary(check)}` : checkNote) + crossSaid + (check ? leftSaid : "") + carriedSaid + inkSaid;
   await end("done", `${record.readings.length} things read${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}, saved as version ${saved.value}.${keptNote}`);
   revalidatePath(`/app/survey/${projectId}`);
   return { status: "done", message: `Read ${record.readings.length} things from the ${photos}, saved as version ${saved.value}.${otherJob}${fromDrawing}${fixed}${questions}${checked}${keptNote}`, version: saved.value, readings: record.readings.length, unreadable: record.unreadable.length, drawn, questions: asked };
@@ -446,7 +456,10 @@ export async function checkSketchAgainAction(form: FormData): Promise<SketchChec
   const places = checkPlaces(doc, p.data.points, images.map((im) => im.name));
   const closeUps = items.length > 0 ? await cutCloseUps(images, closeUpPlaces(doc, p.data.points, images.map((im) => im.name))).catch(() => []) : [];
   const input = { orgId: p.common.orgId, userId: p.common.userId, projectId, images, items, now: new Date(), places, closeUps };
+  // The pen ink measured again along the lines still waiting (stage 347), on Farbaek's own server while the checks run.
+  const inkRun = (async () => measureInk(images, inkItems(doc, p.data.points), inkPlaces(doc, p.data.points, images.map((im) => im.name)), new Date()))().catch(() => null);
   const [c, x] = await Promise.all([checkPlanAgainstSketch(p.ai.deps, checkSource, input), secondKey ? checkPlanAgainstSketch(p.ai.deps, checkSource, input, { checker: createOpenAiSketchChecker({ key: secondKey }) }) : Promise.resolve(null)]);
+  const ink = await inkRun;
   if (!c.ok && !x?.ok) return { status: "error", message: `${c.message}${x ? ` The second check by OpenAI's model didn't run either: ${x.message}` : ""}` };
   // A new check answers for itself: answers to the last one's doubts go. The last second check goes with them whether or not one ran this
   // time, since what it didn't repeat was measured against the last first check (review of stage 339). When only the second check ran,
@@ -457,8 +470,8 @@ export async function checkSketchAgainAction(form: FormData): Promise<SketchChec
     void _old;
     return {
       ...d,
-      kept: d.kept.filter((k) => !k.startsWith("xcheck:") && !(c.ok && k.startsWith("check:"))),
-      sketch: { ...rest, ...(c.ok ? { check: c.value } : {}), ...(x?.ok ? { crossCheck: x.value } : {}) },
+      kept: d.kept.filter((k) => !k.startsWith("xcheck:") && !(c.ok && k.startsWith("check:")) && !(ink && k.startsWith("ink:"))),
+      sketch: { ...rest, ...(c.ok ? { check: c.value } : {}), ...(x?.ok ? { crossCheck: x.value } : {}), ...(ink ? { ink } : {}) },
     };
   };
   const next = withCheck(doc);

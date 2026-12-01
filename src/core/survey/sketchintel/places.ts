@@ -8,7 +8,7 @@ import { drawnPointIds, type SurveyDocument } from "../document";
 import type { SurveyPoint } from "../parcel";
 import { correctedReadings } from "./corrected";
 import { placedNumbers } from "./findings";
-import { photoPlaces } from "./placement";
+import { photoPlacesRead } from "./placement";
 import { PHOTO_MAX } from "./check-record";
 import { checkItems } from "./verify";
 import { seenFrame } from "./frame";
@@ -33,14 +33,27 @@ export interface CheckPlace {
  * the rest, so a mark the plan leaves out is looked at too.
  */
 export function checkPlaces(doc: SurveyDocument, points: readonly SurveyPoint[], files: readonly string[]): CheckPlace[] {
+  return placesOnPhotos(doc, points, files).slice(0, PLACES_LIMIT).map(({ point, image, x, y, used }) => ({ point, image, x, y, used }));
+}
+
+/**
+ * The same places for the ink check (stage 347, ADR 0349), each with whether it's where the point's own number is read written: a place
+ * only the fit gives, or one a line was carried to, isn't, and the ink check never says a line is missing between such places. Every point,
+ * not the check's first 120: a point left off would make the end beside it look clear of others (review of stage 347).
+ */
+export function inkPlaces(doc: SurveyDocument, points: readonly SurveyPoint[], files: readonly string[]): (CheckPlace & { read: boolean })[] {
+  return placesOnPhotos(doc, points, files);
+}
+
+function placesOnPhotos(doc: SurveyDocument, points: readonly SurveyPoint[], files: readonly string[]): (CheckPlace & { read: boolean })[] {
   const sketch = doc.sketch;
   if (!sketch) return [];
   const placed = placedNumbers(correctedReadings(sketch.readings, sketch.corrections ?? []));
   const drawn = drawnPointIds(doc);
   const used = new Set([...checkItems(doc, points).flatMap((it) => it.points), ...points.filter((p) => drawn.has(p.id)).map((p) => p.pointId)]);
-  const out: CheckPlace[] = [];
+  const out: (CheckPlace & { read: boolean })[] = [];
   files.forEach((file, image) => {
-    const place = photoPlaces(placed, points, file);
+    const place = photoPlacesRead(placed, points, file);
     if (!place) return;
     // On the photo: within its size in pixels when the read kept it (stage 316), else within the largest Farbaek keeps.
     const size = sketch.sizes?.find((s) => s.file === file);
@@ -50,10 +63,11 @@ export function checkPlaces(doc: SurveyDocument, points: readonly SurveyPoint[],
     // A point a line was carried to is looked at where the sketch's stroke carries on to, not where the fit puts it (stage 343).
     const carried = carriedOnPhoto(doc, points, file, place);
     for (const p of points) {
-      const at = carried.get(p.id) ?? place(p);
+      const moved = carried.get(p.id);
+      const at = moved ? { ...moved, read: false } : place(p);
       const [x, y] = [Math.round(at.x), Math.round(at.y)];
-      if (x >= 0 && x <= w && y >= 0 && y <= h) out.push({ point: p.pointId, image, x, y, used: used.has(p.pointId) });
+      if (x >= 0 && x <= w && y >= 0 && y <= h) out.push({ point: p.pointId, image, x, y, used: used.has(p.pointId), read: at.read });
     }
   });
-  return out.sort((a, b) => Number(b.used) - Number(a.used)).slice(0, PLACES_LIMIT);
+  return out.sort((a, b) => Number(b.used) - Number(a.used));
 }

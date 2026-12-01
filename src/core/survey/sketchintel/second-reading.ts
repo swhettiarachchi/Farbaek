@@ -20,16 +20,17 @@ import { interpretDocument, placedNumbers } from "./findings";
 import { misplacedNumbers } from "./placement";
 import { linesToCarry, type Carried } from "./carry";
 import { ONE_MARK_M, type LineProposal, type SketchInterpretation } from "./interpret";
+import { inkConfirms } from "./verify";
 
 type LeftOut = NonNullable<NonNullable<SurveyDocument["sketch"]>["leftOut"]>[number];
 
 /** The sketch's lines to leave out: each drawn once with doubt, as a line on the plan the check doesn't find drawn so. */
-export function linesToLeaveOut(doc: SurveyDocument, interpretation: SketchInterpretation | null, at: Date): LeftOut[] {
-  return leaveOut(doc, interpretation, at).list;
+export function linesToLeaveOut(doc: SurveyDocument, interpretation: SketchInterpretation | null, at: Date, points: readonly SurveyPoint[]): LeftOut[] {
+  return leaveOut(doc, interpretation, at, points).list;
 }
 
 /** The lines to leave out, and which of them go only because the check finds them at the other shot of a post (stage 319). */
-function leaveOut(doc: SurveyDocument, interpretation: SketchInterpretation | null, at: Date): { list: LeftOut[]; otherShot: Set<string> } {
+function leaveOut(doc: SurveyDocument, interpretation: SketchInterpretation | null, at: Date, points: readonly SurveyPoint[]): { list: LeftOut[]; otherShot: Set<string> } {
   const none = { list: [] as LeftOut[], otherShot: new Set<string>() };
   const sketch = doc.sketch;
   const check = sketch?.check;
@@ -71,6 +72,10 @@ function leaveOut(doc: SurveyDocument, interpretation: SketchInterpretation | nu
     const mark = doc.provenance[`feature:${p.id}`];
     if (!mark || mark.source !== "ai_photo" || mark.reviewed) continue;
     const shot = atOtherShot(p);
+    // Pen ink along the whole of it on the photo, between numbers read where it ends and clear of every other point (stage 347, ADR
+    // 0349): the check missed a line the photo shows, so it stays, and the check's doubt is asked with the measure beside it. Never when
+    // the check finds it drawn to the other shot of the same post: ink can't tell the two shots apart.
+    if (!shot && inkConfirms(doc, points, v)) continue;
     for (const id of p.from) {
       const line = sketch.drawing.lines.find((l) => l.id === id);
       if (!line || already.has(id) || out.some((o) => o.line === id)) continue;
@@ -115,7 +120,7 @@ export interface SecondReading {
 export function withSecondReading(doc: SurveyDocument, points: readonly SurveyPoint[], at: Date): SecondReading {
   const unchanged: SecondReading = { document: doc, leftOut: [], removed: [], added: [] };
   const before = interpretDocument(doc, points);
-  const { list: leave, otherShot } = leaveOut(doc, before, at);
+  const { list: leave, otherShot } = leaveOut(doc, before, at, points);
   const sketch = doc.sketch;
   if (leave.length === 0 || !sketch) return unchanged;
   const lots = (i: SketchInterpretation | null) => i?.proposals.filter((p) => p.kind === "lot").length ?? 0;

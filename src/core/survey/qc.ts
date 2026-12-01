@@ -8,7 +8,7 @@ import { auditFindings } from "./sketchintel/audit";
 import type { HabitStyle } from "./sketchintel/classify";
 import { accountFinding } from "./sketchintel/account";
 import { fitArc } from "./arcs";
-import { sketchCheckFindings } from "./sketchintel/verify";
+import { sketchCheckFindings, sketchInkFindings } from "./sketchintel/verify";
 import { neighbourFindings } from "./sketchintel/neighbours";
 import { cornerFits, neighbours } from "./construct";
 import { clitchFindings } from "./clitch-checks";
@@ -600,6 +600,8 @@ export function checkSurvey(input: QcInput): Finding[] {
   out.push(...sketchQuestionFindings(interpretDocument(doc, points), doc));
   // An independent check of the plan against the sketch (ADR 0271): its doubts and the lines it found missing, from the plan as it is now.
   out.push(...sketchCheckFindings(doc, points));
+  // The pen ink measured along the lines drawn from the sketch (stage 347, ADR 0349): a line with bare paper where it was read, said.
+  out.push(...sketchInkFindings(doc, points));
   // Neighbours' lines the sketch draws that the plan leaves off, as a plan shows only the boundary (stage 336, ADR 0339): said.
   out.push(...neighbourFindings(doc, points));
   // Farbaek's own audit of the lots it drew (stage 313, ADR 0317): a lot the evidence says can't be right is a must-fix.

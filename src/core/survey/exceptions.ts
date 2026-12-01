@@ -17,6 +17,7 @@ import { interpretDocument, settledSketchLine, sketchEvidence } from "./sketchin
 import { habitChoices, habitEntry, isHabitStyle, lineThing, type HabitStyle } from "./sketchintel/classify";
 import type { ClitchOffer } from "./sketchintel/clitch-reads";
 import { clitchLeg } from "./clitch";
+import { sketchInkFindings } from "./sketchintel/verify";
 
 /** A road whose surveyed edges are further apart in one place than another by more than this may have an edge point on the wrong side. */
 export const ROAD_WIDTH_DOUBT_M = 0.5;
@@ -156,8 +157,10 @@ export function drawnWithoutDoubt(doc: SurveyDocument, points: readonly SurveyPo
 export function quietSketchItems(doc: SurveyDocument, points: readonly SurveyPoint[]): string[] {
   const sketch = interpretDocument(doc, points);
   if (!sketch) return [];
+  // A line the photo shows no pen ink along (stage 347) has something against it: it keeps a card of its own beside that note.
+  const bare = new Set(sketchInkFindings(doc, points).flatMap((f) => (f.code === "SKETCH_INK_MISSING" && f.target.id ? [`feature:${f.target.id}`] : [])));
   return unreviewed(doc).filter((key) => {
-    if (doc.provenance[key]?.source !== "ai_photo" || !provenanceLive(doc, key) || !key.startsWith("feature:")) return false;
+    if (doc.provenance[key]?.source !== "ai_photo" || !provenanceLive(doc, key) || !key.startsWith("feature:") || bare.has(key)) return false;
     const found = sketchEvidence(sketch, key);
     if (!found || found.questions.length > 0 || found.fixes.length > 0 || !settledSketchLine(sketch, doc, key)) return false;
     return farbaekCorrections(doc, points, key, found.file).length === 0;
