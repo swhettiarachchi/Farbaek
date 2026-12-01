@@ -587,7 +587,8 @@ function Corners({ label, hint, initial, readOnly, onApply }: { label: string; h
 
 /**
  * A line drawn double (stage 335, ADR 0338): a second line parallel to it, on the side of the land chosen, at a distance in metres, as a
- * practising surveyor draws each side of a road (the line of its posts and the road's boundary beside it). Presentation only.
+ * practising surveyor draws the reservation strip on each side of a road (the posts' line, and the strip's edge on the road's side), never the
+ * road itself. Presentation only.
  */
 function DoubleLineChoice(props: { feature: SurveyDocument["features"][number]; doc: SurveyDocument; points: readonly SurveyPoint[]; readOnly: boolean; update: (change: (f: SurveyDocument["features"][number]) => void) => void }) {
   const f = props.feature;
@@ -638,7 +639,7 @@ function DoubleLineChoice(props: { feature: SurveyDocument["features"][number]; 
             }}
             className={inputClasses("w-32")}
           />
-          <span className="text-sm text-ink-3">As on a road&apos;s side: the line of its posts, and the road&apos;s boundary beside it.</span>
+          <span className="text-sm text-ink-3">As a reservation strip beside a road is drawn (Res. for Drain): the posts&apos; line, and the strip&apos;s edge on the road&apos;s side.</span>
         </label>
       ) : null}
     </div>

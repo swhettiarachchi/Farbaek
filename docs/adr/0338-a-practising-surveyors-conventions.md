@@ -34,6 +34,8 @@ Plan 2936's print, its sketch and its instrument file were compared item by item
 
 So the second line is the road's boundary from the deed, beside the posts' line.
 
+The owner then added that the double lines are the reservation strips on either side of the road ("Res. for Drain" on the print), not the road itself. Each strip lies between the posts' line and its edge on the road's side, and the road runs between the two strips' outer edges. The lot runs to its strip's outer edge, at the stakes, which is why its extent is 10.00 P.
+
 ## Decision
 
 - **A line can be drawn double:** `double: { side, m }` on a plan line, absent unless set. A second line is drawn parallel to it, `m` metres to its left or right looking along its points, with its corners where the legs' parallels meet.
@@ -47,7 +49,7 @@ So the second line is the road's boundary from the deed, beside the posts' line.
   - When the reads agree, are sure and gave the line's numbers, it's drawn as sketched, waiting for confirmation.
   - Otherwise it's asked, with a half on either side and no full.
   - A whole S on a single line stays a full clitch.
-- **Drawing a road's sides double by itself waits for the surveyor.** The second line's distance comes from the deed (the road's width and the lot's extent), not the field data. So it's asked, with the numbers, before Farbaek does it on its own:
+- **Drawing the reservation strips by itself waits for the surveyor.** A strip's width comes from the deed or the old plan, not the field data, and so does the lot's boundary at its outer edge. So they're asked, with the numbers, before Farbaek does either on its own:
   - Is the line with the posts the posts as surveyed, and the other the road's boundary from Plan 25/2016?
   - Was that boundary placed so the road is 20 ft and the lot 10.00 P?
   - When a road's posts stand on its boundary, is that side one line?

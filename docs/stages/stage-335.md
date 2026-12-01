@@ -13,6 +13,7 @@ The print, sketch and field data were set side by side. Every line, mark and cli
   - the far gap (about 0.17 m) fits a 20 ft road from it (0.12 to 0.25 m).
 
   So the second line is the road's boundary from the deed.
+- **The owner's answer:** the double lines are the reservation strips on either side of the road ("Res. for Drain"), not the road. Each strip lies between the posts and the road's edge, and the lot runs to its strip's outer edge, at the stakes.
 - **A full S crosses each road side's two lines,** and each neighbour's wall carried past a land-side corner.
 
 ## What was done

@@ -20,12 +20,12 @@ Farbaek follows a confirmed convention. A measured one is offered for confirmati
 | --- | --- | --- | --- |
 | **Every line solid, 0.13 mm** (walls, fences, drains) | Codes MW, WF and others at points; the sketch draws walls double | confirmed (stage 329, 304) | Common codes drawn solid; new plans at 0.13 mm |
 | **A wall drawn as two lines on the sketch is one line on the plan,** with its code (MW) | The sketch's 2 to 4 is two strokes (the wall's faces), MW written along it | confirmed (owner, 2026-12-01) | A double sketch line becomes one line on the plan, with its word (stage 314 and before) |
-| **Both sides of a road drawn as two lines,** where posts stand along them | Posts (CP, St) surveyed along both sides of the road; the sketch draws each side once | confirmed that the doubles are "because there are posts on both sides of the road" (owner, 2026-12-01). How far apart: measured, below | A line can be drawn double, at a distance and on a side the surveyor sets (stage 335). Drawing it by itself waits for his answer to the questions below |
+| **A reservation strip on each side of the road drawn as two lines,** lettered "Res. for Drain": the posts' line, and the strip's edge on the road's side. The two lines are the strip, not the road | Posts (CP, St) surveyed along both sides of the road; the sketch draws each side once; nothing in the field data marks the strip's other edge | confirmed: the double lines are the reservation strips on either side of the road, and are there because posts stand on both sides of it; they don't represent the road itself (owner, 2026-12-01; the owner wrote "Res. for Grain", the print reads "Res. for Drain"). How wide: measured, below | A line can be drawn double, at a distance and on a side the surveyor sets (stage 335). Drawing the strips by itself waits for his answer to where their widths come from |
 | **A line carried on past a corner** (a neighbour's wall or fence), with its own code | The sketch draws the stroke past the corner | measured | Drawn on past its end (stage 261) |
 
-### Each side of the road, measured
+### The reservation strips beside the road, measured
 
-Both road sides are drawn as two parallel lines. On the land side of the road (the lot's west side) the print shows:
+Each side of the road is drawn as two parallel lines with the reservation strip between them ("Res. for Drain", written over the land side's strip). The road is between the two strips' outer lines. On the land side of the road (the lot's west side) the print shows:
 
 - **The inner line:** through the surveyed fence posts (1, 2, 8, 11; CP at 1), lettered WF between the corners and MW past them.
 - **The outer line, toward the road:** where the lot's north and south sides end, at the stakes (St), carried on in red past the corners.
@@ -44,7 +44,13 @@ The gaps were measured on the print photo and checked against the field data:
   - A 20 ft road (6.096 m, as the print writes it) from the moved west boundary puts the far boundary 0.12 to 0.25 m inside the far posts.
   - The far double line's gap measures about 0.17 m on the photo.
 
-**Reading:** each road side is the line of its posts as surveyed, and the road's boundary from the deed: the road 20 ft wide, the lot 10.00 P. The two agree to the photo's precision. *Asked* before Farbaek draws them by itself, since the offsets come from the deed, not the field data.
+**Reading, with the owner's answer:**
+- Each strip lies between the line of the posts, as surveyed, and the strip's edge on the road's side.
+- The road, 20 ft as printed, lies between the two strips' outer edges.
+- The lot runs to its strip's outer edge, at the stakes (St), so its extent includes the strip: the deed's 10.00 P.
+- The widths (0.306 m on the land side; 0.12 to 0.25 m, about 0.17, on the far side) agree with the 20 ft road and the 10.00 P to the photo's precision.
+
+**Asked** before Farbaek draws the strips, or moves the lot's side to the strip's edge, by itself. Their widths and the lot's boundary come from the deed or Plan No.25/2016, not the field data.
 
 ## Clitches
 
@@ -81,6 +87,7 @@ The gaps were measured on the print photo and checked against the field data:
 
 ## Questions for the surveyor
 
-1. **The road's two lines.** On plan 2936, is the line with the posts (CP, St) the line of the posts as surveyed, and the other line the road's boundary from Plan No.25/2016? If so, was that boundary placed so the road is 20 ft wide and the lot is the deed's 10.00 P, 0.31 m outside the west posts?
-2. **When a road's posts stand on its boundary,** with no gap, is that side drawn as one line?
-3. **A neighbour's wall carried on past a corner** (MW past corners 1 and 2): is it always drawn with a full clitch?
+1. **The reservation strips' widths.** On plan 2936, is each strip's width taken from Plan No.25/2016 (or the deed)? Measured, the land side's is 0.31 m (the width that makes the lot the deed's 10.00 P) and the far side's about 0.17 m (a 20 ft road between the two strips).
+2. **The lot's boundary.** Does the lot run to the strip's outer edge (the St stakes), its extent including the strip, while the fence posts stand on the strip's inner edge?
+3. **Where no strip is reserved,** with the posts on the road's boundary, is that side drawn as one line?
+4. **A neighbour's wall carried on past a corner** (MW past corners 1 and 2): is it always drawn with a full clitch?

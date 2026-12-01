@@ -1,7 +1,8 @@
 /**
  * A practising surveyor's conventions (stage 335, ADR 0338), on SYNTHETIC points: a 20 m square lot X (1, 2, 3, 4, its inside to the left
  * of each leg), a fence along 1 to 2 and a wall along 2 to 3.
- * - A line drawn double: a second line beside it, as he draws each side of a road (its posts, and the road's boundary).
+ * - A line drawn double: a second line beside it, as he draws the reservation strip on each side of a road (the posts' line, and the
+ *   strip's edge on the road's side).
  * - A wall the sketch draws as two lines, with an S on one of them, printed as one line with a half clitch on that side.
  */
 import { describe, expect, it } from "vitest";
