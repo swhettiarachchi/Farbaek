@@ -78,7 +78,7 @@ export const SketchDrawingOutput = {
         from: z.string().describe("The point number at one end of the stretch of line the clitch is drawn across: the numbered point next to it along that line, exactly as written; ? when it can't be read"),
         to: z.string().describe("The point number at the stretch's other end, the next numbered point along the same line, exactly as written; ? when it can't be read"),
         kind: z.enum(SKETCH_CLITCH_KINDS).describe("full: a whole S-shaped mark across the line, reaching both sides of it; half: half of the S, on one side of the line only, starting at the line; unsure when you can't tell which"),
-        side: z.enum(SKETCH_CLITCH_SIDES).describe("For a half: whether its half is drawn on the side of the line inside the land being surveyed (the lot or lots as drawn) or outside it (a road, a neighbour's land). On a wall drawn as two strokes, the side is the stroke the mark is drawn on. unsure when you can't tell, or when both sides of the line, or neither, are the land being surveyed; none for a full one"),
+        side: z.enum(SKETCH_CLITCH_SIDES).describe("Which side of its line the mark is on. For a half: inside (the side of the land being surveyed, the lot or lots as drawn) or outside (a road, a neighbour's land). For a whole S on a line drawn as two strokes (a wall): the stroke it's drawn on, inside (the stroke nearer the land being surveyed) or outside. unsure when you can't tell, or when both sides of the line, or neither, are the land being surveyed; none for a whole S on a single line"),
         along: z.enum(SKETCH_CLITCH_PLACES).describe("Where along the stretch it is drawn: near the first number, in the middle, or near the second"),
         certain: z.boolean().describe("True only when the mark is clearly drawn, and whether it's half or full, and a half's side, are clear"),
         place: z
@@ -199,7 +199,8 @@ export function acceptDrawing(answer: DrawingAnswer, files: readonly string[], c
     if (!from || !to || invisible(from) || invisible(to) || (from === to && from !== "?")) continue;
     const along = (SKETCH_CLITCH_PLACES as readonly string[]).includes(c.along) ? (c.along as SketchClitch["along"]) : "middle";
     // A full one has no side; a half keeps the side read, or unsure.
-    const side = c.kind === "full" ? "none" : c.side === "none" ? "unsure" : c.side;
+    // A full one keeps the stroke it's drawn on when its line is drawn as two (a wall, stage 335); a half keeps its side, or unsure.
+    const side = c.kind === "full" ? (c.side === "inside" || c.side === "outside" ? c.side : "none") : c.side === "none" ? "unsure" : c.side;
     const read = typeof c.read === "number" && Number.isInteger(c.read) && c.read >= 1 && c.read <= 9 ? { read: c.read } : {};
     const onPhotoAt = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= -1000 && v <= 100_000;
     const place = c.place && onPhotoAt(c.place.x) && onPhotoAt(c.place.y) ? { place: { x: c.place.x, y: c.place.y } } : {};

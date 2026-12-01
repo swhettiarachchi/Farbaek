@@ -11,6 +11,7 @@ import { buttonClasses } from "@/components/ui/button";
 import { LABEL_CLASSES, inputClasses } from "@/components/ui/field";
 import { ConstructPoint } from "./construct-point";
 import { ClitchEditor } from "./clitch-editor";
+import { landsBeside } from "@/core/survey/clitch";
 import { DimensionEditor } from "./dimension-editor";
 import { PointEditor, TextEditor } from "./point-editor";
 
@@ -363,6 +364,7 @@ export function SelectionEditor(props: {
           />
           Drawn dashed, such as a roof&apos;s edge
         </label>
+        {f.arcs || f.points.length < 2 ? null : <DoubleLineChoice key={`double:${f.id}`} feature={f} doc={doc} points={points} readOnly={readOnly} update={(change) => update((d) => void (change(d.features.find((x) => x.id === f.id)!), reviewed(d, key)), `feature-double:${f.id}`)} />}
         {f.closed ? null : (
           <label className="grid gap-1">
             <span className={LABEL_CLASSES}>Drawn on past its ends</span>
@@ -580,5 +582,65 @@ function Corners({ label, hint, initial, readOnly, onApply }: { label: string; h
       </div>
       <span className="text-sm text-ink-3">{hint}</span>
     </form>
+  );
+}
+
+/**
+ * A line drawn double (stage 335, ADR 0338): a second line parallel to it, on the side of the land chosen, at a distance in metres, as a
+ * practising surveyor draws each side of a road (the line of its posts and the road's boundary beside it). Presentation only.
+ */
+function DoubleLineChoice(props: { feature: SurveyDocument["features"][number]; doc: SurveyDocument; points: readonly SurveyPoint[]; readOnly: boolean; update: (change: (f: SurveyDocument["features"][number]) => void) => void }) {
+  const f = props.feature;
+  const [metres, setMetres] = useState(f.double ? String(f.double.m) : "0.30");
+  const byId = new Map(props.points.map((p) => [p.id, p]));
+  const num = (id: string) => byId.get(id)?.pointId ?? "?";
+  // Its sides named by its first leg, as the surveyor reads them on the sheet.
+  const names = landsBeside(props.doc, byId, { from: f.points[0]!, to: f.points[1]!, at: 0.5 }, num(f.points[0]!), num(f.points[1]!));
+  const metresNow = () => {
+    const v = Number(metres);
+    return Number.isFinite(v) && v >= 0.01 && v <= 5 ? v : null;
+  };
+  return (
+    <div className="grid gap-2">
+      <label className="grid gap-1">
+        <span className={LABEL_CLASSES}>Drawn double</span>
+        <select
+          value={f.double?.side ?? ""}
+          disabled={props.readOnly}
+          onChange={(e) =>
+            props.update((x) => {
+              const side = e.target.value;
+              if (side === "left" || side === "right") x.double = { side, m: metresNow() ?? x.double?.m ?? 0.3 };
+              else delete x.double;
+            })
+          }
+          className={inputClasses()}
+        >
+          <option value="">No, one line</option>
+          <option value="left">{`A second line on the side of ${names.left}`}</option>
+          <option value="right">{`A second line on the side of ${names.right}`}</option>
+        </select>
+      </label>
+      {f.double ? (
+        <label className="grid gap-1">
+          <span className={LABEL_CLASSES}>How far apart, metres on the ground</span>
+          <input
+            type="number"
+            min={0.01}
+            max={5}
+            step={0.01}
+            value={metres}
+            disabled={props.readOnly}
+            onChange={(e) => {
+              setMetres(e.target.value);
+              const v = Number(e.target.value);
+              if (e.target.value.trim() !== "" && Number.isFinite(v) && v >= 0.01 && v <= 5) props.update((x) => void (x.double = { side: x.double?.side ?? "left", m: v }));
+            }}
+            className={inputClasses("w-32")}
+          />
+          <span className="text-sm text-ink-3">As on a road&apos;s side: the line of its posts, and the road&apos;s boundary beside it.</span>
+        </label>
+      ) : null}
+    </div>
   );
 }

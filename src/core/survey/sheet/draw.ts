@@ -147,6 +147,37 @@ export function drawnAsSides(ctx: DrawCtx, f: SurveyDocument["features"][number]
   return boundaryLike && !f.arcs && pts.length === f.points.length && visible(ctx.doc, "BOUNDARY") ? alongBoundary(ctx, pts, f.closed) : null;
 }
 
+/**
+ * A line's second line when it's drawn double (stage 335, ADR 0338): parallel to it, `m` metres to its left or right looking along its
+ * points, each corner where the two legs' parallels meet (or, where they nearly run on straight, square off the corner). On the ground.
+ */
+export function doubleLine(pts: readonly Ground[], closed: boolean, double: { side: "left" | "right"; m: number }): Ground[] {
+  const s = (double.side === "left" ? 1 : -1) * double.m;
+  const n = pts.length;
+  const legs = (closed ? n : n - 1);
+  const normal = (i: number) => {
+    const [a, b] = [pts[i % n]!, pts[(i + 1) % n]!];
+    const len = Math.hypot(b.e - a.e, b.n - a.n) || 1;
+    return { x: -(b.n - a.n) / len, y: (b.e - a.e) / len };
+  };
+  return pts.map((p, i) => {
+    const before = closed || i > 0 ? normal((i - 1 + n) % n) : null;
+    const after = closed || i < legs ? normal(i % n) : null;
+    if (!before || !after) {
+      const k = before ?? after!;
+      return { e: p.e + k.x * s, n: p.n + k.y * s };
+    }
+    // The meeting of the two parallels: along the bisector, longer by 1 / cos of half the turn, kept to twice the distance at a sharp turn.
+    const bx = before.x + after.x;
+    const by = before.y + after.y;
+    const bl = Math.hypot(bx, by);
+    if (bl < 1e-9) return { e: p.e + after.x * s, n: p.n + after.y * s };
+    const cos = (before.x * after.x + before.y * after.y + 1) / 2;
+    const k = Math.min(2, 1 / Math.sqrt(Math.max(cos, 1e-9)));
+    return { e: p.e + (bx / bl) * s * k, n: p.n + (by / bl) * s * k };
+  });
+}
+
 /** Lines and outlines through points: walls, fences, drains, buildings. Codes are written beside them. */
 export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): void {
   const { doc } = ctx;
@@ -174,6 +205,12 @@ export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): voi
     else {
       for (const r of onLot.runs) ctx.out.push({ kind: "path", points: r.map((p) => atPage(ctx, p)), closed: false, width: ctx.lines.feature, color: "ink", dash, layer: f.layer, entity: `feature:${f.id}` });
       (ctx.joined ??= []).push({ what: featureName(f, pts), offM: onLot.offM });
+    }
+    // Its second line, when it's drawn double (stage 335): parallel to it on the ground, at the distance and side set. A curve isn't.
+    if (f.double && !f.arcs && pts.length === f.points.length) {
+      const second = doubleLine(pts, f.closed, f.double).map((p) => atPage(ctx, p));
+      ctx.out.push({ kind: "path", points: second, closed: f.closed, width: ctx.lines.feature, color: "ink", dash, layer: f.layer, entity: `feature:${f.id}` });
+      for (let i = 0; i + 1 < second.length; i++) ctx.placer.segment(second[i]!, second[i + 1]!);
     }
     for (let i = 0; i + 1 < page.length; i++) ctx.placer.segment(page[i]!, page[i + 1]!);
     // Carrying on past an end (stage 261, ADR 0269): a stub along the end leg's direction, a fixed length of paper, never a surveyed one.

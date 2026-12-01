@@ -14,14 +14,14 @@
 import { formatDms, toDms } from "../angles";
 import { bulges, densify } from "../arcs";
 import { curveOfLeg, densifyRing, ringBulges } from "../lotcurves";
-import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, onWell } from "../clitch";
+import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, clitchTwin, onWell } from "../clitch";
 import { codeOf, entryFor, lookupCode } from "../codes";
 import type { CrsRecord } from "../crs";
 import { legIndex, type LayerId, type SurveyDocument } from "../document";
 import type { PlanLots } from "../lots";
 import type { SurveyPoint } from "../parcel";
 import { roadCentreline } from "../roads";
-import { RUN_ON_MM, SYMBOL_R_MM, continuedAt, cornerCode, dotAlone, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
+import { RUN_ON_MM, SYMBOL_R_MM, continuedAt, doubleLine, cornerCode, dotAlone, lotOutlines, pointsOnLines, sketchGroundWay } from "../sheet/draw";
 import { sketchNumbers } from "../sketchintel/number-sides";
 import { TOUCH_TOLERANCE_M } from "../geometry";
 import { clearOfLines, landAt } from "../sheet/number-place";
@@ -188,6 +188,8 @@ export function writeDxf(input: DxfInput): string {
     const pts = f.points.map((id) => byId.get(id)).filter((p): p is SurveyPoint => Boolean(p));
     const curves = pts.length === f.points.length ? f.arcs : undefined;
     if (pts.length >= 2) polyline(f.layer, pts, f.closed, bulges(pts, curves), f.dashed === true);
+    // Its second line, when it's drawn double (stage 335), as on the sheet.
+    if (f.double && !f.arcs && pts.length >= 2 && pts.length === f.points.length) polyline(f.layer, doubleLine(pts, f.closed, f.double), f.closed, [], f.dashed === true);
     // Carrying on past an end (stage 261): the same stub the sheet draws, its length on paper turned into ground units at the plan's scale.
     if (!f.closed && f.runsOn && pts.length >= 2) {
       const on = (RUN_ON_MM * input.scale) / 1000;
@@ -380,8 +382,18 @@ export function writeDxf(input: DxfInput): string {
     const u: [number, number] = [(b.e - a.e) / len, (b.n - a.n) / len];
     const left: [number, number] = [-u[1], u[0]];
     const n: [number, number] = c.kind === "half" && c.side === "right" ? [-left[0], -left[1]] : left;
-    const centre: [number, number] = [a.e + (b.e - a.e) * c.at, a.n + (b.n - a.n) * c.at];
-    polyline(leg.layer, clitchStroke(c.kind, centre, u, n, size, c.mirror === true).map(([e, n]) => ({ e, n })), false);
+    let centre: [number, number] = [a.e + (b.e - a.e) * c.at, a.n + (b.n - a.n) * c.at];
+    // On a line drawn double (stage 335), as on the sheet: a full S spans both lines; a half on the second line's side reaches past it.
+    let reach = size;
+    const twin = clitchTwin(leg.featureId ? doc.features.find((f) => f.id === leg.featureId) : undefined, leg.leg, c.from);
+    if (twin) {
+      const toward: [number, number] = twin.onLeft ? left : [-left[0], -left[1]];
+      if (c.kind === "full") {
+        centre = [centre[0] + toward[0] * (twin.m / 2), centre[1] + toward[1] * (twin.m / 2)];
+        reach = size + twin.m / 2;
+      } else if (toward[0] * n[0] + toward[1] * n[1] > 0) reach = size + twin.m;
+    }
+    polyline(leg.layer, clitchStroke(c.kind, centre, u, n, reach, c.mirror === true).map(([e, n]) => ({ e, n })), false);
   }
 
   // Roads: both edges, the name on the middle line.

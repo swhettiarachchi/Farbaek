@@ -69,6 +69,12 @@ export const featureSchema = z.object({
    * stub on paper, never a surveyed length. Absent unless set.
    */
   runsOn: z.enum(["start", "end", "both"]).optional(),
+  /**
+   * A second line drawn parallel to it, `m` metres to its left or right looking along its points (stage 335, ADR 0338): as a practising
+   * surveyor draws each side of a road, the line of its posts as surveyed and the road's boundary beside it. Presentation only: nothing
+   * is measured from it. Absent unless set, so earlier approvals stand.
+   */
+  double: z.strictObject({ side: z.enum(["left", "right"]), m: z.number().min(0.01).max(5) }).optional(),
   /** Runs of its points drawn as a circular curve (arcs.ts, ADR 0247), by index in `points`; absent when it has none. */
   arcs: z.array(z.object({ from: z.number().int().min(0).max(499), to: z.number().int().min(0).max(499) })).min(1).max(ARCS_PER_LINE).optional(),
 });

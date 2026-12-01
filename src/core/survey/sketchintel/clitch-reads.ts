@@ -187,6 +187,17 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
     if (t !== null) g.byPlace = true;
     groups.set(key, g);
   }
+  // The legs the sketch draws as two strokes (a wall), by their two surveyed points (stage 335).
+  const doubleOnSketch = new Set<string>();
+  for (const l of correctedDrawing(raw, doc.sketch?.corrections ?? []).lines) {
+    if (l.style !== "double") continue;
+    const ids = l.points.map((x) => matchPoint(x, index).point?.id ?? null);
+    const n = ids.length;
+    for (let k = 0; k + (l.closes ? 0 : 1) < n; k++) {
+      const [u, v] = [ids[k], ids[(k + 1) % n]];
+      if (u && v && u !== v) doubleOnSketch.add([u, v].sort().join("|"));
+    }
+  }
   // The surveyor's own clitches, by the line they're printed on: a wall drawn as the lot's side is that side (review of stage 333).
   const said = new Set((doc.clitches ?? []).flatMap((c) => ("from" in c ? [printedLine(doc, byId, c.from, c.to)] : [])));
   for (const [key, g] of groups) {
@@ -209,6 +220,10 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
     // Each read once (review of stage 333): a read that gave one mark twice is still one read. Reads from before reads were told apart
     // count as one.
     const readOf = (c: (typeof g.reads)[number]) => c.read ?? 1;
+    // A wall the sketch draws as two strokes, with an S on one of them, is printed as one line with a half clitch on that stroke's side
+    // (the surveyor's plan 2936 and the owner's word, 2026-12-01): an S read there is that half, never a full one.
+    const wallDrawnDouble = doubleOnSketch.has([a.id, b.id].sort().join("|"));
+    let printedAsHalf = false;
     const votes = new Map<string, Set<number>>();
     const vote = (k: string, r: number) => votes.set(k, (votes.get(k) ?? new Set()).add(r));
     const ats: number[] = [];
@@ -219,6 +234,11 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
       const along = g.ts[k] ?? (c.along === "near the first" ? 0.25 : c.along === "near the second" ? 0.75 : 0.5);
       ats.push(flipped ? 1 - along : along);
       const halfSides: ClitchSide[] = c.side === "inside" && inside ? [inside] : c.side === "outside" && inside ? [inside === "left" ? "right" : "left"] : ["left", "right"];
+      if (wallDrawnDouble && (c.kind === "full" || c.kind === "unsure")) {
+        printedAsHalf = true;
+        for (const s of halfSides) vote(`half:${s}`, readOf(c));
+        return;
+      }
       if (c.kind === "full" || c.kind === "unsure") vote("full", readOf(c));
       if (c.kind === "half" || c.kind === "unsure") for (const s of halfSides) vote(`half:${s}`, readOf(c));
     });
@@ -245,6 +265,7 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
     const evidence = [
       `${from}: ${readers === 1 ? "one read saw it" : `${readers} reads saw it`}, ${seenAs.join(", ")}.`,
       ...g.notes,
+      ...(printedAsHalf ? ["The sketch draws this wall as two lines with an S on one of them: your plans print such a wall as one line with a half clitch on the side of the line the S is drawn on."] : []),
       ...(g.reads.some((c) => c.kind !== "full" && (c.side === "unsure" || !inside)) ? ["Which side a half is on couldn't be told from what was read, so both sides are offered."] : []),
       ...(unsure > 0 ? [`${unsure === g.reads.length ? (g.reads.length === 1 ? "The read wasn't" : "No read was") : `${unsure} of the reads weren't`} sure of it.`] : []),
       ...(leg.kind === "building" ? ["It's on a building's side: a building in a lot takes a full clitch, as you draw them."] : []),

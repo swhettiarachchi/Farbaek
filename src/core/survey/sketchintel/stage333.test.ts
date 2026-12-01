@@ -44,7 +44,7 @@ describe("what the reader gives", () => {
     expect(d.clitches).toEqual([{ id: "k1", file: "s.jpg", from: "1", to: "2", kind: "half", side: "inside", along: "near the second", certain: true }]);
   });
 
-  it("gives a full one no side and a half said to have none an unsure one, and drops what can't be kept", () => {
+  it("keeps the stroke a full one is drawn on (stage 335), gives a half said to have none an unsure one, and drops what can't be kept", () => {
     const d = acceptDrawing(
       {
         ...base,
@@ -62,7 +62,7 @@ describe("what the reader gives", () => {
       invisible,
     );
     expect(d.clitches?.map((c) => [c.kind, c.side])).toEqual([
-      ["full", "none"],
+      ["full", "inside"],
       ["half", "unsure"],
     ]);
     expect("clitches" in acceptDrawing(base, ["s.jpg"], clean, invisible)).toBe(false);
