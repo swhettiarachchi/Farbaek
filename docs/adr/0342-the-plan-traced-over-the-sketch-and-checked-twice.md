@@ -1,6 +1,6 @@
 # ADR 0342: The plan traced over the sketch, and checked by two families of model
 
-- **Status:** accepted (stage 339, 2026-12-01)
+- **Status:** accepted (stage 339, 2026-12-01); amended in stage 341: a second code read beside the plan's along a line is asked too (the south side of plan 2936, read "WF, MW" by both checks and drawn WF).
 - **Builds on:** ADR 0271 (the independent check), ADR 0319 (each point's place on the photo), ADR 0121 (a second check by another company's model), ADR 0341 (every mark the sketch draws).
 
 ## Context
