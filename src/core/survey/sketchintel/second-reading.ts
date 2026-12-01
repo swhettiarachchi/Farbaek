@@ -18,6 +18,7 @@ import { redrawFromCorrection } from "./correct";
 import { correctedReadings } from "./corrected";
 import { interpretDocument, placedNumbers } from "./findings";
 import { misplacedNumbers } from "./placement";
+import { linesToCarry, type Carried } from "./carry";
 import { ONE_MARK_M, type LineProposal, type SketchInterpretation } from "./interpret";
 
 type LeftOut = NonNullable<NonNullable<SurveyDocument["sketch"]>["leftOut"]>[number];
@@ -200,6 +201,49 @@ function oneReadingEach(units: readonly Unit[]): Unit[] {
     const misread = siblings.filter((o) => siblings.some((other) => other !== o && o.writtenAt.some((at) => other.middle.includes(at))));
     return misread.length === 1 && misread[0] === u;
   });
+}
+
+export interface CarriedLines {
+  document: SurveyDocument;
+  /** The lines carried on now. */
+  carried: Carried[];
+  removed: string[];
+  added: string[];
+}
+
+/**
+ * The plan with each line the sketch draws running on carried to the surveyed point it reaches (stage 342, ADR 0344), and what it draws
+ * redrawn: after the checks, so what they found drawn counts. A line is carried only when it's then drawn to that point, and only while
+ * the plan keeps the lots it has; otherwise the plan is unchanged, and a check that found the line still asks for it.
+ */
+export function withCarriedLines(doc: SurveyDocument, points: readonly SurveyPoint[], at: Date): CarriedLines {
+  const unchanged: CarriedLines = { document: doc, carried: [], removed: [], added: [] };
+  const sketch = doc.sketch;
+  if (!sketch) return unchanged;
+  const before = interpretDocument(doc, points);
+  const lotsOf = (i: SketchInterpretation | null) =>
+    (i?.proposals ?? [])
+      .flatMap((p) => (p.kind === "lot" ? [p.corners.map((c) => c.id).sort().join("|")] : []))
+      .sort()
+      .join(";");
+  const carrying = (list: readonly Carried[]): SurveyDocument => ({ ...doc, sketch: { ...sketch, carried: [...(sketch.carried ?? []), ...list] } });
+  // Drawn so: a line from the sketch's line through the number it was carried from and the point it was carried to.
+  const drawnSo = (i: SketchInterpretation | null, c: Carried) => (i?.proposals ?? []).some((p) => p.kind === "line" && p.from.includes(c.line) && p.points.some((x) => x.pointId === c.from) && p.points.some((x) => x.pointId === c.to));
+  let carry = linesToCarry(doc, before, points, at);
+  // Those the engine can't draw to their point (the line would cross itself, say) are left as read, and the rest tried once more.
+  for (let pass = 0; pass < 2 && carry.length > 0; pass++) {
+    const candidate = carrying(carry);
+    const after = interpretDocument(candidate, points);
+    const drawable = carry.filter((c) => drawnSo(after, c));
+    if (drawable.length < carry.length) {
+      carry = drawable;
+      continue;
+    }
+    if (lotsOf(after) !== lotsOf(before)) return unchanged;
+    const redrawn = redrawFromCorrection(candidate, before, after, points);
+    return { document: redrawn.document, carried: carry, removed: redrawn.removed, added: redrawn.added };
+  }
+  return unchanged;
 }
 
 /** The plan with one line put back as the first read drew it, and what it draws redrawn: the surveyor's press (stage 302). */

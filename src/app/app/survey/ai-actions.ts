@@ -35,7 +35,7 @@ import { loadSurveyProject, type SurveyProjectData } from "@/server/survey/read"
 import { JobTracker, loadJob } from "@/server/survey/jobs";
 import { SKETCH_PHOTOS, checkPlanAgainstSketch, readFieldSketches } from "@/server/survey/sketches";
 import { checkItems, type SketchCheck } from "@/core/survey/sketchintel/verify";
-import { withSecondReading } from "@/core/survey/sketchintel/second-reading";
+import { withCarriedLines, withSecondReading } from "@/core/survey/sketchintel/second-reading";
 import { imageSize } from "@/core/chat/files";
 import { createAnthropicSketchChecker } from "@/server/ai/sketch-checker";
 import { SECOND_CHECK_OFF, createOpenAiSketchChecker, secondCheckKey } from "@/server/ai/openai-sketch-checker";
@@ -352,9 +352,21 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   // What adjoins each side, from the drawing as the check left it (stage 311): only empty descriptions, each waiting for the surveyor.
   // The second check goes with the record as it is: it corrects nothing by itself, it only doubts.
   const withCross = (d: SurveyDocument): SurveyDocument => (crossCheck && d.sketch ? { ...d, sketch: { ...d.sketch, crossCheck } } : d);
-  const next = withCross(withDrawnBoundaries(withCheck(drafted, p.data.points), p.data.points));
+  // A line the sketch draws running on, carried to the surveyed point straight on where a check finds it drawn or a post is drawn there
+  // (stage 342, ADR 0344): after both checks, so either one's finding counts, and before what adjoins each side is worked out.
+  let carriedOn = 0;
+  const withCarry = (d: SurveyDocument, pts: readonly SurveyPoint[]): SurveyDocument => {
+    const c = withCarriedLines(d, pts, new Date());
+    carriedOn = c.carried.length;
+    if (carriedOn > 0) {
+      drawn = Math.max(0, drawn + c.added.length - c.removed.length);
+      asked = sketchQuestionFindings(interpretDocument(c.document, pts), c.document).length;
+    }
+    return c.document;
+  };
+  const next = withDrawnBoundaries(withCarry(withCross(withCheck(drafted, p.data.points)), p.data.points), p.data.points);
   // Said from the version actually saved: the retry below works the drawing out again on the newest version.
-  const noteFor = () => `Read ${photos} with Claude: ${record.readings.length} things as written${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}${corrected.length > 0 ? `; Farbaek read ${corrected.join(" and ")}` : ""}${check ? "; checked against the sketch" : ""}${leftOut > 0 ? `; left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} the check doesn't find` : ""}`.slice(0, 200);
+  const noteFor = () => `Read ${photos} with Claude: ${record.readings.length} things as written${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}${corrected.length > 0 ? `; Farbaek read ${corrected.join(" and ")}` : ""}${check ? "; checked against the sketch" : ""}${leftOut > 0 ? `; left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} the check doesn't find` : ""}${carriedOn > 0 ? `; carried ${carriedOn} ${carriedOn === 1 ? "line" : "lines"} on to a point` : ""}`.slice(0, 200);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: "The readings didn't pass the plan's own checks, so nothing was saved." };
   let saved = await surveyStore.saveDrawing(p.admin, actor, { projectId, baseVersion, document: next, note: noteFor() });
   if (!saved.ok) {
@@ -362,7 +374,7 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
     // the newest version once, rather than being lost after the read was counted.
     const latest = await loadSurveyProject(p.user, p.common.orgId, projectId);
     if (latest && latest.drawing.readable && latest.drawing.version !== baseVersion) {
-      const again = withCross(withDrawnBoundaries(withCheck(withReadings(latest.drawing.document, latest.points), latest.points), latest.points));
+      const again = withDrawnBoundaries(withCarry(withCross(withCheck(withReadings(latest.drawing.document, latest.points), latest.points)), latest.points), latest.points);
       if (surveyDocumentSchema.safeParse(again).success) saved = await surveyStore.saveDrawing(p.admin, actor, { projectId, baseVersion: latest.drawing.version, document: again, note: noteFor() });
     }
   }
@@ -384,7 +396,8 @@ async function readSketches(form: FormData): Promise<SketchReadState> {
   const otherJob = looksLikeAnotherJob(odd) ? ` ${odd.strange.length} of the ${odd.total} numbers on it aren't in your survey files: their points may still be to come (add them with Add to this plan), or it may be another job's sketch, or too unclear to read.` : "";
   const crossSaid = crossCheck ? ` ${check ? "Checked again" : "Checked"} by OpenAI's model: ${checkSummary(crossCheck)}` : crossNote;
   const leftSaid = leftOut > 0 ? ` Farbaek left out ${leftOut} ${leftOut === 1 ? "line" : "lines"} read once with doubt that the check doesn't find drawn, and redrew the plan without ${leftOut === 1 ? "it" : "them"}: put ${leftOut === 1 ? "it" : "any"} back in one press.` : "";
-  const checked = (check ? ` ${checkSummary(check)}` : checkNote) + crossSaid + (check ? leftSaid : "");
+  const carriedSaid = carriedOn > 0 ? ` Farbaek carried ${carriedOn === 1 ? "a line" : `${carriedOn} lines`} the sketch draws running on to the next surveyed point straight on, where a check finds ${carriedOn === 1 ? "it" : "them"} drawn or the sketch draws a post or stone there: check ${carriedOn === 1 ? "it" : "them"} on the plan.` : "";
+  const checked = (check ? ` ${checkSummary(check)}` : checkNote) + crossSaid + (check ? leftSaid : "") + carriedSaid;
   await end("done", `${record.readings.length} things read${drawn > 0 ? `, ${drawn} drawn from the sketch` : ""}, saved as version ${saved.value}.${keptNote}`);
   revalidatePath(`/app/survey/${projectId}`);
   return { status: "done", message: `Read ${record.readings.length} things from the ${photos}, saved as version ${saved.value}.${otherJob}${fromDrawing}${fixed}${questions}${checked}${keptNote}`, version: saved.value, readings: record.readings.length, unreadable: record.unreadable.length, drawn, questions: asked };

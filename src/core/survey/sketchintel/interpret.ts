@@ -53,6 +53,11 @@ export interface InterpretOptions {
    * surveyor to look, and never joins the lines confirmed together in one press.
    */
   settled?: readonly { file: string; read: string; to: string; how: "unread" | "misread" | "rival" | "corner" | "mark"; reads?: number; along?: readonly string[] }[];
+  /**
+   * Lines Farbaek carried on to the surveyed point they reach (stage 342, ADR 0344), by the sketch's line, the end, the two numbers and what
+   * saw the line drawn there, in words: each is said on its line, which waits for the surveyor.
+   */
+  carried?: readonly { line: string; end: "start" | "end"; from: string; to: string; seen: string }[];
   /** The words written along lines where they are on the photo, and the other way a read gave one (stage 314). */
   words?: readonly { text: string; file: string; x: number; y: number; rival?: string; certain?: boolean }[];
   /** Roads read on the sketch written only as a code of the plan's list that could also be short for a road (stage 311): drawn without a name. */
@@ -952,6 +957,18 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       level = "check";
       settled = false;
     }
+    // Carried on to the surveyed point it reaches (stage 342): said with what it rests on, and the line waits for the surveyor's look.
+    const carriedOn = (options.carried ?? []).filter((c) => c.line === given.id);
+    for (const c of carriedOn) {
+      const [to, from, before] = c.end === "end" ? [mt.points.at(-1), mt.points.at(-2), mt.points.at(-3)] : [mt.points[0], mt.points[1], mt.points[2]];
+      // How far the point lies off the line's last stroke carried straight on.
+      const off = to && from && before && distance(before, from) > 0 ? Math.abs(((from.e - before.e) * (to.n - from.n) - (from.n - before.n) * (to.e - from.e)) / distance(before, from)) : null;
+      evidence.push(`Carried on from ${c.from} to ${c.to} by Farbaek: the sketch draws the line running on past ${c.from}${off !== null && before ? `, ${c.to} is the next surveyed point straight on (within ${m(off)} of the line from ${before.pointId} through ${c.from}, carried on)` : ""}, and ${c.seen}.`);
+    }
+    if (carriedOn.length > 0) {
+      level = "check";
+      settled = false;
+    }
     // Its word settled by how the sketch draws walls (stage 314): said, and the line waits for the surveyor's look.
     if (settledWord) {
       evidence.push(settledWord.why);
@@ -994,6 +1011,8 @@ export function interpretSketch(given: SketchDrawing, points: readonly SurveyPoi
       continue;
     }
     if (!cls.fromWriting && !cls.fromHabit) ask([line.id], line.file, `What is ${named}? ${cls.why[0]!.toUpperCase()}${cls.why.slice(1)}.`, ["It's drawn as the sketch shows it; confirm what it is, or remove it."], { item: id, answeredBy: "confirm" });
+    if (carriedOn.length > 0)
+      ask([line.id], line.file, `Farbaek carried ${named} ${carriedOn.map((c) => `on from ${c.from} to ${c.to}, the next surveyed point straight on: the reads drew it running on past ${c.from}, and ${c.seen}`).join("; and ")}.`, ["Check it on the sketch: confirm the line if it ends there, or correct it on the Lots step."], { item: id, answeredBy: "confirm" });
     if (byPlace.length > 0)
       ask([line.id], line.file, `On ${named}, Farbaek read ${list(byPlace.map((s) => (s.how === "unread" ? `the number it couldn't read as ${s.to}` : s.how === "corner" ? `the corner with no number as ${s.to}` : `${s.read} as ${s.to}`)))} by where ${byPlace.length === 1 ? "it's" : "they're"} written on the sketch.`, ["Check it on the sketch: confirm the line if it's right, or correct it on the Lots step."], { item: id, answeredBy: "confirm" });
     const proposal: LineProposal = {
