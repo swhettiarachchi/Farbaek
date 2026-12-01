@@ -139,6 +139,12 @@ describe("after the review of stage 339", () => {
     expect(words("MW 12.35").map((f) => f.message)).toEqual(['The WF line through 1, 2: an independent check reads "MW" written along it on the sketch, where the plan has WF.']);
   });
 
+  it("asks when the check reads a second code beside the plan's, as a wall's word and a fence's along one side (stage 341)", () => {
+    // Plan 2936's south side, drawn WF: both checks read "WF, MW" along it, and the print says MW.
+    expect(words("WF, MW").map((f) => f.message)).toEqual(['The WF line through 1, 2: an independent check reads "WF" and "MW" written along it on the sketch, where the plan has WF.']);
+    expect(words("WF WF")).toEqual([]);
+  });
+
   it("asks about a mark only where the point's own number is seen, and counts a numbered mark code the survey gives it", () => {
     const at4 = (seen: "number" | "other_number") => {
       const check = checked(d0, { items: [], missing: [], places: [{ place: 0, seen, written: seen === "other_number" ? "8" : "", note: "", mark: "box", markWriting: "" }] });

@@ -374,9 +374,13 @@ function checkFindings(doc: SurveyDocument, points: readonly SurveyPoint[], chec
     const it = now.get(v.key)!;
     const read = tokens(v.written).flatMap((t) => lineCode(t) ?? []);
     const mine = lineCode(it.label) ?? it.label.trim();
-    if (read.length === 0 || read.some((c) => c.toLowerCase() === mine.toLowerCase()) || !fresh(`word:${v.key}`)) return;
+    // A word other than the plan's is a doubt, and so is a second word beside the plan's (stage 341): a wall's word and a fence's along one
+    // side are drawn as the wall and asked (ADR 0328), and on plan 2936 the check read "WF, MW" along the south side drawn as WF.
+    const codes = [...new Set(read.map((c) => c.toUpperCase()))];
+    if (codes.length === 0 || codes.every((c) => c === mine.toUpperCase()) || !fresh(`word:${v.key}`)) return;
     const key = `${o.prefix}:w${i}`;
-    const said = `${named(v)}: ${o.short} reads "${read[0]}" written along it on the sketch${it.label ? `, where the plan has ${it.label}` : ", where the plan has no word"}.`;
+    const readSaid = codes.length === 1 ? `"${read[0]}"` : `${codes.slice(0, -1).map((c) => `"${c}"`).join(", ")} and "${codes.at(-1)}"`;
+    const said = `${named(v)}: ${o.short} reads ${readSaid} written along it on the sketch${it.label ? `, where the plan has ${it.label}` : ", where the plan has no word"}.`;
     if (kept.has(key)) out.push({ code: "SKETCH_CHECK_KEPT", severity: "information", message: `Kept as drawn: ${said}`, target: target(v.key), action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });
     else
       out.push({
