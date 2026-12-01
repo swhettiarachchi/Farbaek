@@ -3,7 +3,7 @@
  * the paper size of the plan's small lettering whatever the scale. Worked out from the ground every time the sheet is drawn, so a new
  * scale, paper, orientation or sheet of several keeps it on its line and its side. The PDF draws the same strokes.
  */
-import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, onWell, type Clitch } from "../clitch";
+import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, clitchTwin, onWell, type Clitch } from "../clitch";
 import type { LayerId } from "../document";
 import type { SurveyPoint } from "../parcel";
 import { SYMBOL_R_MM, atPage, drawnAsSides, visible, type DrawCtx } from "./draw";
@@ -61,8 +61,20 @@ export function clitchOnPage(ctx: DrawCtx, c: Clitch): { points: Page[]; layer: 
   // Left looking from the first point to the second on the ground, carried to the page: the page's y runs down, so it's worked out, not assumed.
   const left = onPage(ctx, a, -(b.n - a.n) / len, (b.e - a.e) / len);
   const n: Page = c.kind === "half" && c.side === "right" ? [-left[0], -left[1]] : left;
-  const centre: Page = [pa[0] + (pb[0] - pa[0]) * c.at, pa[1] + (pb[1] - pa[1]) * c.at];
-  return { points: clitchStroke(c.kind, centre, u, n, h, c.mirror === true), layer: leg.layer };
+  let centre: Page = [pa[0] + (pb[0] - pa[0]) * c.at, pa[1] + (pb[1] - pa[1]) * c.at];
+  // On a line drawn double (stage 335): a full S spans both its lines, as a practising surveyor draws one on a road's side; a half on the
+  // second line's side reaches past it.
+  let reach = h;
+  const twin = clitchTwin(f, leg.leg, c.from);
+  if (twin) {
+    const gap = (twin.m * 1000) / ctx.v.scale;
+    const toward: Page = twin.onLeft ? left : [-left[0], -left[1]];
+    if (c.kind === "full") {
+      centre = [centre[0] + toward[0] * (gap / 2), centre[1] + toward[1] * (gap / 2)];
+      reach = h + gap / 2;
+    } else if (toward[0] * n[0] + toward[1] * n[1] > 0) reach = h + gap;
+  }
+  return { points: clitchStroke(c.kind, centre, u, n, reach, c.mirror === true), layer: leg.layer };
 }
 
 /** The clitches as they'll be drawn, each with its line's layer: hidden with it. */

@@ -218,6 +218,16 @@ export function clitchStroke(kind: "half" | "full", c: readonly [number, number]
 export const CLITCH_HALF_OF_SMALL = 0.85;
 export const clitchHalfHeight = (smallMm: number, c: Pick<Clitch, "size">) => smallMm * CLITCH_HALF_OF_SMALL * (c.size ?? 1);
 
+/**
+ * The second line of the line a clitch is on, when that line is drawn double (stage 335): its distance, and whether it lies to the left
+ * looking from the clitch's first point to its second (the line's own left, turned round when the clitch is kept the other way).
+ */
+export function clitchTwin(f: { points: readonly string[]; double?: { side: "left" | "right"; m: number } } | undefined, leg: number, from: string): { m: number; onLeft: boolean } | null {
+  if (!f?.double) return null;
+  const forward = f.points[leg] === from;
+  return { m: f.double.m, onLeft: (f.double.side === "left") === forward };
+}
+
 /** A clitch named in a list: "Half on 2 to 4", "Full on the well at 7". */
 export function clitchName(c: Clitch, num: (id: string) => string | undefined): string {
   if (onWell(c)) return `Full on the well at ${num(c.point) ?? "a missing point"}`;

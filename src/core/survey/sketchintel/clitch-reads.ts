@@ -187,6 +187,34 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
     if (t !== null) g.byPlace = true;
     groups.set(key, g);
   }
+  // The legs the sketch draws as two strokes (a wall), by their surveyed points (stage 335). Between two numbers the sketch line reads,
+  // over any it couldn't (?, a corner, a shared number), every leg of the plan's line from the one to the other counts (review of stage
+  // 335): a sketch that skips a point the plan's line has still draws that wall double.
+  const doubleOnSketch = new Set<string>();
+  const planPaths = doc.features.map((f) => ({ ids: f.points, closed: f.closed }));
+  const legsBetween = (u: string, v: string): string[][] => {
+    for (const p of planPaths) {
+      const [i, j] = [p.ids.indexOf(u), p.ids.indexOf(v)];
+      if (i < 0 || j < 0 || i === j) continue;
+      const [lo, hi] = i < j ? [i, j] : [j, i];
+      const run = p.ids.slice(lo, hi + 1);
+      // A closed outline is walked the short way round.
+      const other = p.closed ? [...p.ids.slice(hi), ...p.ids.slice(0, lo + 1)] : null;
+      const path = other && other.length < run.length ? other : run;
+      return path.slice(1).map((x, k) => [path[k]!, x]);
+    }
+    return [[u, v]];
+  };
+  for (const l of correctedDrawing(raw, doc.sketch?.corrections ?? []).lines) {
+    if (l.style !== "double") continue;
+    const ids = l.points.map((x) => matchPoint(x, index).point?.id ?? null).filter((x): x is string => Boolean(x));
+    const n = ids.length;
+    for (let k = 0; k + (l.closes ? 0 : 1) < n; k++) {
+      const [u, v] = [ids[k]!, ids[(k + 1) % n]!];
+      if (u === v) continue;
+      for (const [x, y] of legsBetween(u, v)) doubleOnSketch.add([x!, y!].sort().join("|"));
+    }
+  }
   // The surveyor's own clitches, by the line they're printed on: a wall drawn as the lot's side is that side (review of stage 333).
   const said = new Set((doc.clitches ?? []).flatMap((c) => ("from" in c ? [printedLine(doc, byId, c.from, c.to)] : [])));
   for (const [key, g] of groups) {
@@ -209,6 +237,12 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
     // Each read once (review of stage 333): a read that gave one mark twice is still one read. Reads from before reads were told apart
     // count as one.
     const readOf = (c: (typeof g.reads)[number]) => c.read ?? 1;
+    // A wall the sketch draws as two strokes, with an S on one of them, is printed as one line with a half clitch on that stroke's side
+    // (the surveyor's plan 2936 and the owner's word, 2026-12-01). An S across both strokes stays full (a shared wall); one whose stroke
+    // wasn't said is asked, full or a half on either side. Never a building's side: a building takes a full clitch (review of stage 335).
+    const wallDrawnDouble = leg.kind !== "building" && doubleOnSketch.has([a.id, b.id].sort().join("|"));
+    let printedAsHalf = false;
+    let strokeUnsaid = false;
     const votes = new Map<string, Set<number>>();
     const vote = (k: string, r: number) => votes.set(k, (votes.get(k) ?? new Set()).add(r));
     const ats: number[] = [];
@@ -219,6 +253,23 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
       const along = g.ts[k] ?? (c.along === "near the first" ? 0.25 : c.along === "near the second" ? 0.75 : 0.5);
       ats.push(flipped ? 1 - along : along);
       const halfSides: ClitchSide[] = c.side === "inside" && inside ? [inside] : c.side === "outside" && inside ? [inside === "left" ? "right" : "left"] : ["left", "right"];
+      if (wallDrawnDouble && (c.kind === "full" || c.kind === "unsure")) {
+        const stroke = (c.side === "inside" || c.side === "outside") && inside;
+        if (c.kind === "full" && c.side === "across") {
+          vote("full", readOf(c));
+          return;
+        }
+        if (stroke) {
+          printedAsHalf = true;
+          vote(`half:${halfSides[0]}`, readOf(c));
+          if (c.kind === "unsure") vote("full", readOf(c));
+          return;
+        }
+        strokeUnsaid = true;
+        vote("full", readOf(c));
+        for (const s of halfSides) vote(`half:${s}`, readOf(c));
+        return;
+      }
       if (c.kind === "full" || c.kind === "unsure") vote("full", readOf(c));
       if (c.kind === "half" || c.kind === "unsure") for (const s of halfSides) vote(`half:${s}`, readOf(c));
     });
@@ -245,6 +296,8 @@ export function readClitches(doc: SurveyDocument, points: readonly SurveyPoint[]
     const evidence = [
       `${from}: ${readers === 1 ? "one read saw it" : `${readers} reads saw it`}, ${seenAs.join(", ")}.`,
       ...g.notes,
+      ...(printedAsHalf ? ["The sketch draws this wall as two lines with an S on one of them: your plans print such a wall as one line with a half clitch on the side of the line the S is drawn on."] : []),
+      ...(strokeUnsaid ? ["The sketch draws this wall as two lines, but the reads didn't say which of them the S is on, or whether it crosses both: full, or a half on either side, is offered."] : []),
       ...(g.reads.some((c) => c.kind !== "full" && (c.side === "unsure" || !inside)) ? ["Which side a half is on couldn't be told from what was read, so both sides are offered."] : []),
       ...(unsure > 0 ? [`${unsure === g.reads.length ? (g.reads.length === 1 ? "The read wasn't" : "No read was") : `${unsure} of the reads weren't`} sure of it.`] : []),
       ...(leg.kind === "building" ? ["It's on a building's side: a building in a lot takes a full clitch, as you draw them."] : []),

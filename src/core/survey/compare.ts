@@ -181,6 +181,11 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   const db = dashedOf(before);
   const redashed = [...dashedOf(after)].filter(([id, d]) => db.has(id) && db.get(id) !== d).length;
   if (redashed > 0) add("Lines and outlines", `${redashed} ${redashed === 1 ? "line is" : "lines are"} drawn dashed now, or no longer.`);
+  // Lines drawn double now, or differently, or no longer (stage 335).
+  const doubleOf = (doc: SurveyDocument) => new Map(doc.features.map((f) => [f.id, f.double ? `${f.double.side}|${f.double.m}` : ""]));
+  const dbl = doubleOf(before);
+  const redoubled = [...doubleOf(after)].filter(([id, d]) => dbl.has(id) && dbl.get(id) !== d).length;
+  if (redoubled > 0) add("Lines and outlines", `${redoubled} ${redoubled === 1 ? "line is" : "lines are"} drawn double differently now, or no longer.`);
   const onOf = (doc: SurveyDocument) => new Map(doc.features.map((f) => [f.id, f.runsOn ?? ""]));
   const ob = onOf(before);
   const rerun = [...onOf(after)].filter(([id, r]) => ob.has(id) && ob.get(id) !== r).length;
