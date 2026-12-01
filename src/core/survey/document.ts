@@ -38,6 +38,12 @@ export const LAYER_IDS = [
 ] as const;
 export type LayerId = (typeof LAYER_IDS)[number];
 
+/** What's written beside each field point (stage 344, ADR 0346): its number; its number and code; its number, height and code; or nothing. */
+export const FIELD_POINT_LABELS = ["number", "number-code", "number-height-code", "none"] as const;
+export type FieldPointLabel = (typeof FIELD_POINT_LABELS)[number];
+/** Points hidden one by one, at most (stage 344): a plan's document is kept whole in each version, within 512 KB. */
+export const FIELD_HIDDEN_MAX = 2000;
+
 /** Layers a feature (a line or outline through points) can go on. */
 export const FEATURE_LAYERS = ["BUILDINGS", "WALLS", "FENCES", "DRAINS", "ROADS", "UTILITIES"] as const satisfies readonly LayerId[];
 
@@ -386,6 +392,23 @@ export const surveyDocumentSchema = z.object({
       return new Set(names).size === names.length;
     }, "Each point worked out by hand has its own name.")
     .optional(),
+  /**
+   * The field points drawn for checking (stage 344, ADR 0346): every surveyed point with a small X and what `label` asks for beside it,
+   * as a CAD drawing shows its points, while `shown`; only those the plan doesn't use with `only`; never those `hidden` one by one. Only
+   * what's drawn: a point, a line or a measurement never changes, and the field data keeps every point. What's shown prints, until the
+   * surveyor hides them for the final plan. Absent on plans made before it, which draw none, so earlier plans and approvals are unchanged.
+   */
+  fieldPoints: z
+    .strictObject({
+      shown: z.boolean(),
+      label: z.enum(FIELD_POINT_LABELS),
+      only: z.literal("unused").optional(),
+      hidden: z
+        .array(pointRef)
+        .max(FIELD_HIDDEN_MAX)
+        .refine((l) => new Set(l).size === l.length, "Each hidden point once."),
+    })
+    .optional(),
   /** How the crew writes line codes (grammar.ts, ADR 0243). Left out of the approval hash while Farbaek's, so earlier approvals stand. */
   grammar: z.enum(GRAMMARS).default("farbaek"),
   /** Which member's surveyor profile fills the surveyor block. */
@@ -434,6 +457,17 @@ export function defaultSettings(): DrawingSettings {
 
 /** A new plan's line thickness, mm (stage 304): as a practising Sri Lankan surveyor draws, every line at 0.13 mm. */
 export const NEW_PLAN_LINE_MM = 0.13;
+
+/** A new plan's field points (stage 344): shown, each with its number, none hidden. */
+export const newFieldPoints = (): NonNullable<SurveyDocument["fieldPoints"]> => ({ shown: true, label: "number", hidden: [] });
+
+/**
+ * A new plan's first document (stage 344): as `emptyDocument`, with every surveyed point drawn for checking. Only a plan made from now on
+ * starts so: `emptyDocument` stays as it was, for the Sample, a version that can't be read, and every test.
+ */
+export function newPlanDocument(): SurveyDocument {
+  return { ...emptyDocument(), fieldPoints: newFieldPoints() };
+}
 
 /** A new project's first document: no lots yet, the common codes, the classic layout, lines at 0.13 mm. */
 export function emptyDocument(): SurveyDocument {

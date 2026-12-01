@@ -16,6 +16,7 @@ import { bulges, densify } from "../arcs";
 import { curveOfLeg, densifyRing, ringBulges } from "../lotcurves";
 import { CLITCH_SHORTEST_M, clitchHalfHeight, clitchLeg, clitchStroke, clitchTwin, onWell, stripTwin } from "../clitch";
 import { codeOf, entryFor, lookupCode } from "../codes";
+import { onPlanIds } from "../field-points";
 import type { CrsRecord } from "../crs";
 import { legIndex, type LayerId, type SurveyDocument } from "../document";
 import type { PlanLots } from "../lots";
@@ -312,6 +313,43 @@ export function writeDxf(input: DxfInput): string {
     else text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), entry.kind === "symbol" ? entry.meaning : entry.code, h(1.9), 0, false);
   }
 
+  // The field points (stage 344, ADR 0346): every surveyed point as a POINT on FIELD_POINTS, and its number (with its height and code when
+  // asked) on FIELD_LABELS, up and to the right of it, as CAD point imports write them. In the file whether shown or hidden, the layers off
+  // while hidden, so the points always travel with the drawing. Not counted in the extents: the drawing stays the plan's. Only on plans with
+  // the setting, so earlier exports are unchanged.
+  // Only while they're shown, and never those hidden or left unmarked, as the drawing shows them: an export holds nothing its approval
+  // doesn't cover (review of stage 344).
+  const fieldPoints = doc.fieldPoints?.shown ? doc.fieldPoints : null;
+  if (fieldPoints) {
+    const worked = new Set((doc.constructed ?? []).map((c) => c.id));
+    const hidden = new Set(fieldPoints.hidden);
+    const onPlan = fieldPoints.only === "unused" ? onPlanIds(doc, input.points) : null;
+    for (const p of input.points) {
+      if (worked.has(p.id) || hidden.has(p.id) || onPlan?.has(p.id)) continue;
+      entities.push((w) => {
+        w.pair(0, "POINT");
+        w.pair(8, "FIELD_POINTS");
+        w.pair(10, num(p.e));
+        w.pair(20, num(p.n));
+        w.pair(30, num(p.z ?? 0));
+      });
+      if (fieldPoints.label === "none") continue;
+      const code = codeOf(p.code);
+      const words = [p.pointId, ...(fieldPoints.label === "number-height-code" && p.z !== null ? [p.z.toFixed(2)] : []), ...(fieldPoints.label !== "number" && code ? [code] : [])];
+      words.forEach((s, k) =>
+        entities.push((w) => {
+          w.pair(0, "TEXT");
+          w.pair(8, "FIELD_LABELS");
+          w.pair(10, num(p.e + h(1)));
+          w.pair(20, num(p.n + h(1) - k * h(2.2)));
+          w.pair(30, "0.0");
+          w.pair(40, num(h(1.9), 3));
+          w.pair(1, dxfText(s));
+        }),
+      );
+    }
+  }
+
   // Words the surveyor wrote on the plan (stage 255): on the Text layer, at the point or the middle of the line, turned to read along it.
   for (const t of doc.texts ?? []) {
     const a = byId.get(t.at);
@@ -507,7 +545,14 @@ export function writeDxf(input: DxfInput): string {
   w.pair(0, "TABLE");
   w.pair(2, "LAYER");
   const layers = Object.keys(LAYER_STYLE) as LayerId[];
-  w.pair(70, layers.length + 1);
+  // The field points' two layers (stage 344), grey, while they're shown.
+  const fieldLayers: { name: string; on: boolean }[] = fieldPoints
+    ? [
+        { name: "FIELD_POINTS", on: true },
+        { name: "FIELD_LABELS", on: fieldPoints.label !== "none" },
+      ]
+    : [];
+  w.pair(70, layers.length + 1 + fieldLayers.length);
   w.pair(0, "LAYER");
   w.pair(2, "0");
   w.pair(70, 0);
@@ -521,6 +566,13 @@ export function writeDxf(input: DxfInput): string {
     // A negative colour number is how DXF marks a layer that is off.
     w.pair(62, visible ? LAYER_STYLE[l].color : -LAYER_STYLE[l].color);
     w.pair(6, LAYER_STYLE[l].ltype);
+  }
+  for (const l of fieldLayers) {
+    w.pair(0, "LAYER");
+    w.pair(2, l.name);
+    w.pair(70, 0);
+    w.pair(62, l.on ? 8 : -8);
+    w.pair(6, "CONTINUOUS");
   }
   w.pair(0, "ENDTAB");
   w.pair(0, "TABLE");

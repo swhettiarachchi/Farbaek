@@ -281,6 +281,17 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   if (moved > 0) add("Sheet", `${moved} ${moved === 1 ? "label was" : "labels were"} moved on paper.`);
   const layerChanges = (Object.keys(after.layers) as (keyof SurveyDocument["layers"])[]).filter((k) => before.layers[k]?.visible !== after.layers[k]?.visible);
   if (layerChanges.length > 0) add("Sheet", `${layerChanges.length} ${layerChanges.length === 1 ? "layer was" : "layers were"} shown or hidden.`);
+  // The field points drawn for checking (stage 344): absent is hidden.
+  const [fpWas, fpNow] = [before.fieldPoints, after.fieldPoints];
+  if ((fpWas?.shown ?? false) !== (fpNow?.shown ?? false)) add("Sheet", fpNow?.shown ? "The field points are drawn: every surveyed point with an X and its number." : "The field points are hidden: the drawing shows the plan only.");
+  if (fpWas && fpNow && fpWas.label !== fpNow.label) add("Sheet", `Beside each field point: ${fpNow.label === "number" ? "its number" : fpNow.label === "number-code" ? "number and code" : fpNow.label === "number-height-code" ? "number, height and code" : "nothing"}.`);
+  if ((fpWas?.only ?? null) !== (fpNow?.only ?? null) && fpNow) add("Sheet", fpNow.only === "unused" ? "Only the points not on the plan are marked." : "Every surveyed point is marked.");
+  const hiddenNow = new Set(fpNow?.hidden ?? []);
+  const hiddenThen = new Set(fpWas?.hidden ?? []);
+  const newlyHidden = [...hiddenNow].filter((id) => !hiddenThen.has(id)).length;
+  const shownAgain = [...hiddenThen].filter((id) => !hiddenNow.has(id)).length;
+  if (newlyHidden > 0) add("Sheet", `${newlyHidden} ${newlyHidden === 1 ? "field point was" : "field points were"} hidden on the drawing.`);
+  if (shownAgain > 0) add("Sheet", `${shownAgain} ${shownAgain === 1 ? "field point was" : "field points were"} shown again.`);
 
   // Codes and notes.
   const codesBefore = new Map(before.codes.map((c) => [c.code, c]));

@@ -25,7 +25,7 @@ import { bounds } from "../geometry";
 import type { Finding } from "../qc";
 import { fmt, toArp } from "../units";
 import { SURVEY_ENGINE_VERSION } from "../version";
-import { BLANK, commonFindings, drawCtx, drawnExtent, entireAreaM2, overleafPages, plotStamp, usedCodes, type ComposeInput, type ComposedSheet } from "./compose";
+import { BLANK, commonFindings, drawCtx, entireAreaM2, overleafPages, plotStamp, sheetExtent, usedCodes, type ComposeInput, type ComposedSheet } from "./compose";
 import { drawTexts } from "./texts";
 import { atPage, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawNeedleNorth, drawRoads, drawSketchNumbers, quadsOverlap, textQuad, type DrawCtx } from "./draw";
 import { advanceWidth, textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
@@ -119,7 +119,7 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   const landscape = doc.settings.orientation === "landscape";
   const extract = s.extractOf ? (doc.lots.find((l) => l.id === s.extractOf) ?? null) : null;
   const byId = new Map(input.points.map((p) => [p.id, p]));
-  const b = bounds(drawnExtent(doc, byId));
+  const b = bounds(sheetExtent(input, byId));
   const used = usedCodes(doc, input.lots, input.points);
 
   // --- Layout for one paper: bands top to bottom, measured from the content.
@@ -462,16 +462,28 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
       ...keyToSheets({ x: x0, y: top, w, h }, self, all, cols, rows, z.small, T.lines.thin),
     ];
   };
+  // Where each front page's drawing is (stage 344), for the field points drawn over it once the plan is composed: after the drawing's own
+  // items, before the title block and legend, which paint over it.
+  const thin = drawingLines(doc.settings, T.lines).thin;
   const pages: SheetPage[] = cut
     ? cut.parts.map((p) => ({
         widthMm: f.w,
         heightMm: f.h,
         role: "front" as const,
-        items: [...front.slice(0, drawAt), ...p.items, ...matchLines(cut!.area, p.sheet, cut!.sheets, z.small, drawingLines(doc.settings, T.lines).thin), ...front.slice(drawAt), ...keyOf(p.sheet, cut!.sheets, cut!.cols, cut!.rows)],
+        items: [...front.slice(0, drawAt), ...p.items, ...matchLines(cut!.area, p.sheet, cut!.sheets, z.small, thin), ...front.slice(drawAt), ...keyOf(p.sheet, cut!.sheets, cut!.cols, cut!.rows)],
         viewport: p.viewport,
         sheet: { n: p.sheet.n, of: cut!.sheets.length },
+        drawing: { area: cut!.area, end: drawAt + p.items.length, viewport: p.viewport, small: z.small, thin },
       }))
-    : [{ widthMm: f.w, heightMm: f.h, role: "front", items: [...front.slice(0, drawAt), ...(drawings[0] ?? []), ...front.slice(drawAt)] }];
+    : [
+        {
+          widthMm: f.w,
+          heightMm: f.h,
+          role: "front",
+          items: [...front.slice(0, drawAt), ...(drawings[0] ?? []), ...front.slice(drawAt)],
+          ...(viewport ? { drawing: { area: [f.x0 + 1, lay.bandTop, f.x0 + f.fw - 1, lay.vp.y + lay.vp.h] as [number, number, number, number], end: drawAt + (drawings[0]?.length ?? 0), viewport, small: z.small, thin } } : {}),
+        },
+      ];
   if (doc.settings.overleaf) {
     pages.push(
       ...overleafPages(input, {

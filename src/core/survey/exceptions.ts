@@ -229,6 +229,10 @@ export interface SurveyException {
   together?: { keys: string[]; lines: string[] };
   /** The one lot without a label, labelled right on its card (stage 294). */
   lotLabel?: { lotId: string };
+  /** The surveyed point it's about (stage 344): shown at the point on the drawing. */
+  point?: string;
+  /** The field points are drawn for checking (stage 344): hidden from the card in one press. */
+  fieldPoints?: true;
   /** A sketch line Farbaek left out because the independent check doesn't find it drawn (stage 302): put back in one press. */
   leftOut?: { line: string };
   /** Strokes between numbers on a sketch (stage 303, 304): one or more to join in one press, or, once made, one to take off. */
@@ -373,6 +377,10 @@ export function exceptionsFor(doc: SurveyDocument, points: readonly SurveyPoint[
       ...((f.code === "SKETCH_LEFT_OUT" || f.code === "SKETCH_LEFT_OUT_KEPT") && f.keep?.key.startsWith("left:") ? { leftOut: { line: f.keep.key.slice("left:".length) } } : {}),
       // One lot without a label is labelled on the card itself; several are labelled together on the Lots step.
       ...(f.code === "LOT_LABEL_MISSING" && unlabelled.length === 1 ? { lotLabel: { lotId: unlabelled[0]!.id } } : {}),
+      // A point's finding is shown at the point on the drawing, beside its field data (stage 344).
+      ...(f.target.kind === "point" && f.target.id ? { point: f.target.id } : {}),
+      // The field points drawn for checking: hidden in one press for the final plan (stage 344).
+      ...(f.code === "FIELD_POINTS_SHOWN" ? { fieldPoints: true as const } : {}),
       // A plain box the sketch draws at a point: said once as the surveyor's habit (stage 330).
       ...questionHabitOffer(doc, f),
       // A clitch the sketch draws (stage 333): added as read, in one press.

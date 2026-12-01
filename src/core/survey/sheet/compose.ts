@@ -65,6 +65,17 @@ export interface ComposeInput {
   labels?: LabelSession;
   /** Legs left to the boundaries schedule (ADR 0248), by their corners' ids ("a|b", in order), and the note the face carries. */
   scheduledLegs?: { keys: ReadonlySet<string>; note: string };
+  /**
+   * What the sheet is laid out round when the plan draws nothing yet (stage 344): every surveyed point, while the field points are shown,
+   * so a plan just imported shows its points as a CAD drawing does. Absent otherwise: an empty plan has no drawing.
+   */
+  extentWhenEmpty?: readonly Point[];
+}
+
+/** Everything the drawing reaches, or what's given for a plan that draws nothing yet (stage 344). */
+export function sheetExtent(input: Pick<ComposeInput, "document" | "extentWhenEmpty">, byId: Map<string, SurveyPoint>): Point[] {
+  const drawn = drawnExtent(input.document, byId);
+  return drawn.length > 0 ? drawn : [...(input.extentWhenEmpty ?? [])];
 }
 
 /**
@@ -446,7 +457,7 @@ function composePanel(input: ComposeInput): ComposedSheet {
   }
 
   const byId = new Map(input.points.map((p) => [p.id, p]));
-  const b = bounds(drawnExtent(doc, byId));
+  const b = bounds(sheetExtent(input, byId));
   let viewport: Viewport | null = null;
   let suggested: number | null = null;
   let scale: number | null = null;
@@ -567,7 +578,11 @@ function composePanel(input: ComposeInput): ComposedSheet {
     for (const c of cols) items.push(...c.items);
     if (cols.some((c) => c.overflow)) overflow = true;
     items.push(plotStamp(input, w, h, m, 1.6));
-    return { widthMm: w, heightMm: h, role: "front", items, ...(part ? { viewport: part.viewport, sheet: { n: part.sheet.n, of: cut!.sheets.length } } : {}) };
+    // Where the drawing is (stage 344), for the field points drawn over it once the plan is composed: after the drawing, before the panels.
+    const v = part ? part.viewport : viewport;
+    const area: [number, number, number, number] = part ? [vp.x, vp.y, vp.x + vp.w, vp.y + vp.h] : [vp.x - 4, vp.y - 4, vp.x + vp.w + 4, vp.y + vp.h + 4];
+    const drawn = v ? { drawing: { area, end: front.length + drawing.length, viewport: v, small: t.text.small, thin: strokes.thin } } : {};
+    return { widthMm: w, heightMm: h, role: "front", items, ...(part ? { viewport: part.viewport, sheet: { n: part.sheet.n, of: cut!.sheets.length } } : {}), ...drawn };
   };
   const pages: SheetPage[] = cut ? cut.parts.map((p) => frontPage(p.items, p)) : [frontPage(drawings[0] ?? [], null)];
   if (overflow) {

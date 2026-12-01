@@ -19,6 +19,7 @@ import type { Icon } from "@/components/icons";
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import Link from "next/link";
+import { fieldPointFacts, pointWords } from "@/core/survey/field-points";
 import { notFound } from "next/navigation";
 import { archiveSurveyProjectAction, bringBackSurveyVersionAction } from "../actions";
 import { ConfirmAction } from "@/components/ui/confirm-action";
@@ -96,7 +97,7 @@ const STATUS_BADGE: Record<PlanStatus, { status: "info" | "blocked" | "approval"
   exported: { status: "done", label: "Approved and exported" },
 };
 
-export default async function SurveyProjectPage({ params, searchParams }: { params: Promise<{ projectId: string }>; searchParams: Promise<{ step?: string; compare?: string }> }) {
+export default async function SurveyProjectPage({ params, searchParams }: { params: Promise<{ projectId: string }>; searchParams: Promise<{ step?: string; compare?: string; point?: string }> }) {
   const [{ projectId }, sp] = await Promise.all([params, searchParams]);
   const ctx = await loadAppContext();
   if (!ctx?.current) notFound();
@@ -151,6 +152,10 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
   const assistHistory = historyClient ? await loadAssistantHistory(historyClient, projectId) : [];
   // History's compare (stage 191): an earlier version against the latest, in words.
   const asked = step === "history" && !sample && sp.compare ? Number(sp.compare) : null;
+  // A link to one surveyed point on the drawing (stage 344): only one of this project's points is taken.
+  // What the plan does with each surveyed point, for the Points step (stage 344).
+  const pointFacts = step === "points" ? new Map(fieldPointFacts(doc, data.points, view.findings).rows.map((r) => [r.point.id, r])) : null;
+  const focusPoint = step === "plan" && sp.point && data.points.some((p) => p.id === sp.point) ? sp.point : null;
   const compareWith = asked && Number.isInteger(asked) && asked !== data.drawing.version ? asked : null;
   const reader = compareWith ? await createSupabaseServerClient() : null;
   const earlier = compareWith && reader ? await loadSurveyDrawing(reader, projectId, compareWith) : null;
@@ -262,7 +267,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
           ) : (
             // A long list scrolls in its own frame, the column names and point numbers staying in view (stage 196).
             <div className="mt-4 max-h-[min(70svh,40rem)] overflow-auto overscroll-contain rounded-md ring-1 ring-line">
-              <table className="w-full min-w-[30rem] border-separate border-spacing-0 text-left text-label sm:text-sm">
+              <table className="w-full min-w-[40rem] border-separate border-spacing-0 text-left text-label sm:text-sm">
                 <thead className="sticky top-0 z-10 bg-canvas-2 text-ink-2">
                   <tr>
                     <th scope="col" className="sticky left-0 bg-canvas-2 p-2 font-medium max-[18em]:static">Point</th>
@@ -270,18 +275,31 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                     <th scope="col" className="p-2 text-right font-medium">Northing</th>
                     <th scope="col" className="p-2 text-right font-medium">Elevation</th>
                     <th scope="col" className="p-2 font-medium">Code</th>
+                    <th scope="col" className="p-2 font-medium">On the plan</th>
+                    <th scope="col" className="p-2 font-medium">
+                      <span className="sr-only">On the drawing</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
-                  {data.points.slice(0, POINTS_SHOWN).map((p) => (
-                    <tr key={p.id} className="[&>td]:border-t [&>td]:border-line">
-                      <td className="sticky left-0 bg-surface p-2 font-medium text-ink max-[18em]:static">{p.pointId}</td>
-                      <td className="p-2 text-right font-mono tabular">{fmt(p.e, 3)}</td>
-                      <td className="p-2 text-right font-mono tabular">{fmt(p.n, 3)}</td>
-                      <td className="p-2 text-right font-mono tabular">{p.z === null ? "" : fmt(p.z, 3)}</td>
-                      <td className="p-2 text-ink-2">{p.code ?? ""}</td>
-                    </tr>
-                  ))}
+                  {data.points.slice(0, POINTS_SHOWN).map((p) => {
+                    const f = pointFacts?.get(p.id);
+                    return (
+                      <tr key={p.id} className="[&>td]:border-t [&>td]:border-line">
+                        <td className="sticky left-0 bg-surface p-2 font-medium text-ink max-[18em]:static">{p.pointId}</td>
+                        <td className="p-2 text-right font-mono tabular">{fmt(p.e, 3)}</td>
+                        <td className="p-2 text-right font-mono tabular">{fmt(p.n, 3)}</td>
+                        <td className="p-2 text-right font-mono tabular">{p.z === null ? "" : fmt(p.z, 3)}</td>
+                        <td className="p-2 text-ink-2">{p.code ?? ""}</td>
+                        <td className={`p-2 ${f && f.uses.length === 0 ? "text-ink" : "text-ink-2"}`}>{f ? pointWords(f) : ""}</td>
+                        <td className="p-2">
+                          <Link href={`${base}?step=plan&point=${p.id}`} className="inline-flex min-h-10 items-center font-medium text-accent underline-offset-2 hover:underline">
+                            Show<span className="sr-only"> point {p.pointId} on the drawing</span>
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -403,7 +421,8 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
       {step === "plan" ? (
         <AssistantProvider earlier={assistHistory}>
         <PlanEditor
-          key={data.drawing.version}
+          key={focusPoint ? `${data.drawing.version}@${focusPoint}` : data.drawing.version}
+          focusPoint={focusPoint}
           projectId={projectId}
           baseVersion={data.drawing.version}
           initialDocument={doc}

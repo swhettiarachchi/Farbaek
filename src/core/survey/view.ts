@@ -8,11 +8,13 @@
 import { canonicalize, sha256Hex } from "../trust/canonical-json";
 import { crsById, type CrsRecord } from "./crs";
 import { withConstructed } from "./construct";
-import { usedPointIds, type SurveyDocument } from "./document";
+import { drawnPointIds, usedPointIds, type SurveyDocument } from "./document";
+import { fieldPointsFinding, onPlanIds, planPartOf, printsFieldPoints } from "./field-points";
 import { computeLots, type PlanLots } from "./lots";
 import type { ParcelResult, SurveyPoint } from "./parcel";
 import { blocked, checkSurvey, SEVERITY_ORDER, type Finding } from "./qc";
 import { composeSheet, type ComposedSheet, type SurveyorDetails } from "./sheet/compose";
+import { withFieldPoints } from "./sheet/field-points";
 import { SRI_LANKA_CADASTRAL_V1 } from "./sheet/template";
 import { SURVEY_ENGINE_VERSION } from "./version";
 
@@ -43,29 +45,40 @@ export interface PlanView {
    */
   blocksData: Finding[];
   blocksApproval: Finding[];
+  /** What the field points drew (stage 344): how many marked, and whether there were too many to mark or to number. Absent without the setting. */
+  fieldPoints?: { drawn: number; tooMany: boolean; labelsLeftOff: boolean };
 }
 
 export function buildPlan(input: PlanInput): PlanView {
   const crs = crsById(input.crsId);
-  const doc = input.document;
+  const shown = input.document;
+  // The plan is worked out without its field points (stage 344, ADR 0346), which are drawn over it afterwards: its lots, labels, scale and
+  // checks are the same whether they're shown or hidden.
+  const doc = planPartOf(shown);
   // Constructed corners (ADR 0270), worked out from the surveyed points. A lot's corners are surveyed, except at a reservation strip's
   // outer edge (stage 336, ADR 0339), worked out from them; the checks stop any other constructed corner in a lot.
   const points = withConstructed(input.points, doc);
   const lots = computeLots(points, doc.lots);
   const single = doc.sheet.extractOf ? lots.lots.find((r) => r.lot.id === doc.sheet.extractOf) : lots.lots.length === 1 ? lots.lots[0] : undefined;
   const parcel = single?.parcel ?? null;
-  const sheet = composeSheet({ template: SRI_LANKA_CADASTRAL_V1, document: doc, points, lots, crs, crsConfirmation: input.crsConfirmation, surveyor: input.surveyor, approval: input.approval, version: input.version });
-  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null }), ...sheet.findings].sort(
+  // A plan that draws nothing yet is laid out round its surveyed points while they're shown, as a CAD drawing opens on an import.
+  const empty = printsFieldPoints(shown) && drawnPointIds(doc).size === 0;
+  const composed = composeSheet({ template: SRI_LANKA_CADASTRAL_V1, document: doc, points, lots, crs, crsConfirmation: input.crsConfirmation, surveyor: input.surveyor, approval: input.approval, version: input.version, ...(empty ? { extentWhenEmpty: input.points } : {}) });
+  const field = shown.fieldPoints ? withFieldPoints(composed, shown, input.points, onPlanIds(doc, input.points)) : null;
+  const sheet = field ? field.sheet : composed;
+  const said = field ? fieldPointsFinding(shown, field.drawn, field.tooMany) : null;
+  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null }), ...composed.findings, ...(said ? [said] : [])].sort(
     (x, y) => SEVERITY_ORDER.indexOf(x.severity) - SEVERITY_ORDER.indexOf(y.severity),
   );
   const blocksExport = blocked(findings, "export");
   const blocksData = blocksExport.filter((f) => f.target.kind !== "sheet" && f.target.kind !== "field" && f.code !== "BOUNDARY_NOT_SET");
-  return { crs, lots, parcel, findings, sheet, blocksExport, blocksData, blocksApproval: blocked(findings, "approval") };
+  return { crs, lots, parcel, findings, sheet, blocksExport, blocksData, blocksApproval: blocked(findings, "approval"), ...(field ? { fieldPoints: { drawn: field.drawn, tooMany: field.tooMany, labelsLeftOff: field.labelsLeftOff } } : {}) };
 }
 
 /** The SHA-256 of what a surveyor approves: canonical JSON (RFC 8785) of the document, the CRS and every point it uses. */
 export async function approvalHash(input: { document: SurveyDocument; crsId: string; points: readonly SurveyPoint[] }): Promise<string> {
-  const used = usedPointIds(input.document);
+  // While the field points are shown every surveyed point prints, so the approval covers every one (stage 344); otherwise those it uses.
+  const used = printsFieldPoints(input.document) ? new Set(input.points.map((p) => p.id)) : usedPointIds(input.document);
   const points = input.points
     .filter((p) => used.has(p.id))
     .map((p) => ({ id: p.id, point: p.pointId, e: p.e, n: p.n, z: p.z, code: p.code }))

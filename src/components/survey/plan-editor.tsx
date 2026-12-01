@@ -16,6 +16,7 @@ import {
   LockSimpleOpenIcon,
   MagnifyingGlassMinusIcon,
   MagnifyingGlassPlusIcon,
+  MapPinSimpleIcon,
   SelectionPlusIcon,
   WarningCircleIcon,
 } from "@/components/icons";
@@ -33,10 +34,15 @@ import { LAYER_NAMES } from "@/core/survey/assistant/describe";
 import { applyOps, revertPatch, type Applied, type Patch } from "@/core/survey/assistant/apply";
 import type { PlanOp } from "@/core/survey/assistant/ops";
 import type { StepId } from "@/core/survey/assistant/reader";
-import { entityBounds, viewAround } from "@/core/survey/sheet/entities";
+import { entityBounds, pointOf, selectable, viewAround } from "@/core/survey/sheet/entities";
+import { setFieldPointsShown } from "@/core/survey/field-points";
+import { reconnectPoint, type ReconnectTarget } from "@/core/survey/reconnect";
+import { FieldPointsPanel } from "./field-points-panel";
+import { placeOnSheets } from "@/core/survey/sheet/field-points";
 import { drawingView, pinchView, scaleIn, sheetPoint, type Box, type View } from "@/core/survey/sheet/view-math";
 import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
 import { buttonClasses } from "@/components/ui/button";
+import { inputClasses } from "@/components/ui/field";
 import { AssistantDock, type EditorBridge } from "./assistant/assistant-dock";
 import { handoffKey } from "./assistant/handoff";
 import { CodesPanel, SheetFields, describeSelection, type SurveyorOption } from "./plan-panels";
@@ -48,7 +54,6 @@ import { AddClitch } from "./clitch-editor";
 import { AddStrip } from "./strip-editor";
 import { AddDimension } from "./dimension-editor";
 import { FindPoint } from "./point-editor";
-import { remapRuns } from "@/core/survey/lotcurves";
 
 export type { SurveyorOption } from "./plan-panels";
 
@@ -69,10 +74,12 @@ export interface PlanEditorProps {
   assistantAiOff?: string | null;
   /** What the assistant's AI costs, in a sentence (ADR 0212). */
   assistantAiCost?: string | null;
+  /** A surveyed point to open on (stage 344): selected on the Points tab and brought into view, from a link on another step. */
+  focusPoint?: string | null;
 }
 
 
-type Tab = "sheet" | "codes" | "layers" | "selection";
+type Tab = "points" | "sheet" | "codes" | "layers" | "selection";
 
 interface History {
   stack: SurveyDocument[];
@@ -99,8 +106,16 @@ export function PlanEditor(props: PlanEditorProps) {
   });
   const dirty = history.index !== history.saved;
   const [baseVersion, setBaseVersion] = useState(props.baseVersion);
-  const [tab, setTab] = useState<Tab>("sheet");
-  const [selected, setSelected] = useState<string | null>(null);
+  // A plan with its field points shown opens on the Points tab (stage 344), as does a link to one point.
+  const [tab, setTab] = useState<Tab>(props.focusPoint || props.initialDocument.fieldPoints?.shown ? "points" : "sheet");
+  const [selected, setSelected] = useState<string | null>(props.focusPoint ? `pt:${props.focusPoint}` : null);
+  // Choosing the surveyed point to use in a place on the plan (stage 344): tapped on the drawing or typed. Null when not choosing.
+  const [picking, setPicking] = useState<{ target: ReconnectTarget; from: string } | null>(null);
+  // The point a row of the Points tab is pointed at, ringed on the drawing.
+  const [hoverPoint, setHoverPoint] = useState<string | null>(null);
+  const [pickNumber, setPickNumber] = useState("");
+  // For someone who can't change this plan (stage 344): the field points as set on their screen only, or null to show the plan as saved.
+  const [screenField, setScreenField] = useState<SurveyDocument["fieldPoints"] | null>(null);
   // Items picked in order (shift, ctrl or cmd plus a tap, or "Select several" on phones), for "these points".
   const [picked, setPicked] = useState<string[]>([]);
   const [several, setSeveral] = useState(false);
@@ -127,7 +142,9 @@ export function PlanEditor(props: PlanEditorProps) {
   const preview = useMemo(() => (previewOps ? applyOps(doc, previewOps, props.points) : null), [doc, previewOps, props.points]);
   // The codes on the points the library doesn't know, for the Codes tab's suggestions (ADR 0246): worked out only while it's open.
   const unknown = useMemo(() => (tab === "codes" ? unknownCodes(props.points, doc.codes, GRAMMAR[doc.grammar ?? "farbaek"]) : []), [tab, props.points, doc.codes, doc.grammar]);
-  const shown = preview?.ok ? preview.doc : doc;
+  // Someone who can't change the plan sees the field points as set on their screen (stage 344); the plan itself is as saved.
+  const viewDoc = useMemo(() => (props.readOnly && screenField !== null ? { ...doc, fieldPoints: screenField } : doc), [doc, screenField, props.readOnly]);
+  const shown = preview?.ok ? preview.doc : viewDoc;
   // The line being drawn marks its points, so what's been tapped shows on the sheet.
   const markSet = useMemo(() => new Set(preview?.ok ? preview.touched : drawing ? drawing.points.map((id) => `pt:${id}`) : marks), [preview, marks, drawing]);
 
@@ -141,6 +158,30 @@ export function PlanEditor(props: PlanEditorProps) {
   const [sheetAt, setSheetAt] = useState(0);
   const sheetIndex = Math.min(sheetAt, Math.max(0, fronts.length - 1));
   const page = useMemo(() => fronts[sheetIndex] ?? plan.sheet.pages[0]!, [fronts, sheetIndex, plan]);
+  // Where each field point's X is drawn (stage 344): its sheet and its place there, for the Points tab.
+  const fieldAt = useMemo(() => {
+    const out = new Map<string, { sheet: number; x: number; y: number }>();
+    fronts.forEach((p, k) => {
+      for (const it of p.items) if (it.kind === "path" && it.layer === "FIELD_POINTS" && it.entity && !out.has(it.entity.slice(3))) out.set(it.entity.slice(3), { sheet: k, x: it.points[2]![0], y: it.points[2]![1] });
+    });
+    return out;
+  }, [fronts]);
+  const drawnIds = useMemo(() => new Set(fieldAt.keys()), [fieldAt]);
+  /** Where a surveyed point is on a sheet: its X, or where the sheet's drawing puts it when its X isn't drawn. */
+  const placeOfPoint = useCallback(
+    (id: string): { sheet: number; x: number; y: number } | null => {
+      const drawn = fieldAt.get(id);
+      if (drawn) return drawn;
+      const p = props.points.find((x) => x.id === id);
+      // Inside a sheet's drawing, not merely on its paper: every sheet of several maps the whole ground (review of stage 344).
+      return p ? placeOnSheets(fronts, p) : null;
+    },
+    [fieldAt, fronts, props.points],
+  );
+  const ring = useMemo(() => {
+    const at = hoverPoint ? placeOfPoint(hoverPoint) : null;
+    return at && at.sheet === sheetIndex ? { x: at.x, y: at.y } : null;
+  }, [hoverPoint, placeOfPoint, sheetIndex]);
 
   // ---- Dragging a lot's corner or a line's point onto another surveyed point (stage 260, ADR 0268) -----------------------------------
   // The selected lot's or line's points have handles; one dragged snaps to the nearest surveyed point under it, and nothing else moves.
@@ -315,8 +356,10 @@ export function PlanEditor(props: PlanEditorProps) {
   /** Screen pixels per sheet millimetre at the current view. */
   const pxPerMm = useCallback(() => scaleIn(view, boxOf()), [view, boxOf]);
 
-  // How wide the editor is, and on first sight on a narrow one, the drawing rather than the whole sheet.
+  // How wide the editor is, and on first sight on a narrow one, the drawing rather than the whole sheet; or, opened on a point from a link
+  // (stage 344), that point and what's round it.
   const opened = useRef(false);
+  const focusFirst = useRef(props.focusPoint ? placeOfPoint(props.focusPoint) : null);
   useEffect(() => {
     const el = svgWrap.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -326,7 +369,11 @@ export function PlanEditor(props: PlanEditorProps) {
       setNarrow(w < 640);
       if (!opened.current) {
         opened.current = true;
-        if (w < 640 && pageRef.current) setView(drawingView(pageRef.current));
+        const at = focusFirst.current;
+        if (at && pageRef.current) {
+          setSheetAt(at.sheet);
+          setView(viewAround([at.x - 15, at.y - 15, 30, 30], pageRef.current));
+        } else if (w < 640 && pageRef.current) setView(drawingView(pageRef.current));
       }
     });
     ro.observe(el);
@@ -366,7 +413,8 @@ export function PlanEditor(props: PlanEditorProps) {
   const canDrag = useCallback(
     // The title block's words (plan number, surveyor, title, notes) are laid out by the sheet, which never applies a dragged offset to
     // them: offered for dragging, they showed a move cursor and didn't move. They're tapped to select and edited in the Sheet panel.
-    (item: SceneItem) => !props.readOnly && item.kind === "text" && Boolean(item.entity) && item.layer !== "SHEET" && item.layer !== "TITLE" && !layers[item.layer as LayerId]?.locked && item.entity !== "north" && item.entity !== "scalebar" && item.entity !== "checkline",
+    // A field point's words (stage 344) are placed afresh each time they're drawn: never dragged.
+    (item: SceneItem) => !props.readOnly && item.kind === "text" && Boolean(item.entity) && item.layer !== "SHEET" && item.layer !== "TITLE" && item.layer !== "FIELD_LABELS" && !layers[item.layer as LayerId]?.locked && item.entity !== "north" && item.entity !== "scalebar" && item.entity !== "checkline",
     [props.readOnly, layers],
   );
 
@@ -454,7 +502,7 @@ export function PlanEditor(props: PlanEditorProps) {
     } else if (d.moved) {
       // Lined up with another word or label on the page when it comes within 6 screen pixels of one, across or down, with a guide where
       // (stage 297). Only where it's drawn changes, never anything measured.
-      const others = page.items.flatMap((it) => (it.kind === "text" && it.entity && it.entity !== d.entity ? [{ x: it.x, y: it.y }] : []));
+      const others = page.items.flatMap((it) => (it.kind === "text" && it.entity && it.entity !== d.entity && it.layer !== "FIELD_LABELS" ? [{ x: it.x, y: it.y }] : []));
       const lined = alignTo({ x: d.x0 + dx, y: d.y0 + dy }, others, 6 / k);
       setGuides(lined.guides.x === null && lined.guides.y === null ? null : lined.guides);
       const [ax, ay] = [lined.x - d.x0, lined.y - d.y0];
@@ -480,11 +528,20 @@ export function PlanEditor(props: PlanEditorProps) {
     if (!d || d.moved) return;
     // A tap without movement selects what was tapped, or clears the selection. With shift, ctrl or cmd, or "Select several", it adds
     // the item to the picked ones, in order, or takes it out again.
-    const entity = d.kind === "label" ? d.entity : d.entity;
-    // Drawing a line: a tapped point (its mark, number or corner) is the line's next point; anything else is left alone.
+    // A field point's words select the point (stage 344).
+    const entity = d.entity ? selectable(d.entity) : d.entity;
+    const tappedPoint = entity ? pointOf(entity) : null;
+    // Choosing the point to use in a place on the plan (stage 344): a tapped surveyed point is it; anything else is left alone.
+    if (picking) {
+      if (tappedPoint && props.points.some((p) => p.id === tappedPoint)) {
+        takeOtherPoint(picking.target, tappedPoint, picking.from);
+        setPicking(null);
+      }
+      return;
+    }
+    // Drawing a line: a tapped point (its mark, number, corner or field X) is the line's next point; anything else is left alone.
     if (drawing) {
-      const point = entity && /^(pt|mark|corner):/.test(entity) ? entity.slice(entity.indexOf(":") + 1) : null;
-      if (point && props.points.some((p) => p.id === point)) setDrawing((x) => (x ? nextDrawing(x, point) : x));
+      if (tappedPoint && props.points.some((p) => p.id === tappedPoint)) setDrawing((x) => (x ? nextDrawing(x, tappedPoint) : x));
       return;
     }
     if ((several || e.shiftKey || e.ctrlKey || e.metaKey) && entity) {
@@ -493,6 +550,11 @@ export function PlanEditor(props: PlanEditorProps) {
       return;
     }
     setPicked([]);
+    // On the Points tab a tapped point is shown there, beside its field data (stage 344); anything else opens on the Selected tab.
+    if (tab === "points" && tappedPoint && props.points.some((p) => p.id === tappedPoint)) {
+      setSelected(`pt:${tappedPoint}`);
+      return;
+    }
     setSelected(entity);
     if (entity) setTab("selection");
   };
@@ -513,7 +575,8 @@ export function PlanEditor(props: PlanEditorProps) {
     else if (e.key === "-") zoomAt(0.8);
     else if (e.key === "0") setView(fullView);
     else if (e.key === "Escape") {
-      if (drawing) setDrawing(null);
+      if (picking) setPicking(null);
+      else if (drawing) setDrawing(null);
       else {
         setSelected(null);
         setPicked([]);
@@ -621,55 +684,60 @@ export function PlanEditor(props: PlanEditorProps) {
     const list = d.owner === "lot" ? doc.lots.find((l) => l.id === d.id)?.points : doc.features.find((f) => f.id === d.id)?.points;
     if (!list) return;
     const from = list[d.index]!;
-    const name = (id: string) => pointsById.get(id)?.pointId ?? "?";
-    const what = d.owner === "lot" ? "Corner" : "Point";
-    if (!snap) return setMessage({ tone: "error", text: `${what} ${name(from)} wasn't moved: drop it on a surveyed point.` });
+    if (!snap) return setMessage({ tone: "error", text: `${d.owner === "lot" ? "Corner" : "Point"} ${pointsById.get(from)?.pointId ?? "?"} wasn't moved: drop it on a surveyed point.` });
     if (snap.id === from) return;
-    const n = list.length;
-    const closed = d.owner === "lot" || doc.features.find((f) => f.id === d.id)?.closed === true;
-    // The surveyed points on either side, looking past constructed corners (ADR 0270), which stand between the two.
-    const corners = new Set((doc.constructed ?? []).map((c) => c.id));
-    const nearest = (step: 1 | -1) => {
-      for (let k = 1; k < n; k++) {
-        const j = d.index + step * k;
-        if (!closed && (j < 0 || j >= n)) return undefined;
-        const pid = list[((j % n) + n) % n]!;
-        if (!corners.has(pid)) return pid;
-      }
-      return undefined;
-    };
-    if ([nearest(1), nearest(-1)].includes(snap.id)) return setMessage({ tone: "error", text: `${name(snap.id)} is already next to it: nothing was changed.` });
-    const change = (doc2: SurveyDocument) => {
-      if (d.owner === "lot") {
-        const lot = doc2.lots.find((l) => l.id === d.id)!;
-        // A curve through the old corner was drawn through it (ADR 0276): it's taken off, as a line's curves are, and drawn straight.
-        const moved = [...lot.points];
-        moved[d.index] = snap.id;
-        const curves = remapRuns(lot.points, moved, lot.arcs);
-        if (curves.runs.length > 0) lot.arcs = curves.runs;
-        else delete lot.arcs;
-        lot.points[d.index] = snap.id;
-        // Words beside a side through the old corner stay beside the same side, now through the new one.
-        for (const a of doc2.adjoining) if (a.lot === d.id) [a.from, a.to] = [a.from === from ? snap.id : a.from, a.to === from ? snap.id : a.to];
-      } else {
-        const f = doc2.features.find((x) => x.id === d.id)!;
-        f.points[d.index] = snap.id;
-        // Curves were drawn through the old points.
-        delete f.arcs;
-      }
-      const key = `${d.owner}:${d.id}`;
-      if (doc2.provenance[key]) doc2.provenance[key] = { ...doc2.provenance[key]!, reviewed: true };
-    };
-    update(change);
-    // A square corner beside the point is worked out again from its new neighbour, or taken out when nothing squares it: said.
-    const tried = clone(doc);
-    change(tried);
-    const gone = tried.constructed ? refreshCorners(tried, props.points).removed : [];
-    const cornerNote = gone.length > 0 ? ` The square corner beside it was taken out: nothing squares it there now.` : "";
-    setMessage({ tone: "done", text: `${what} ${name(from)} is now ${name(snap.id)}${d.owner === "lot" ? ": the area, the legs and the checks are worked out again" : ""}.${cornerNote}` });
+    takeOtherPoint({ owner: d.owner, id: d.id, index: d.index }, snap.id);
+  };
+
+  /**
+   * Another surveyed point used in a place on the plan (stage 344, the rules of stage 260 in core): a dragged handle, a tapped point while
+   * choosing one, or a typed number. The square corner beside it is worked out again; what changed is said either way.
+   */
+  const takeOtherPoint = (target: ReconnectTarget, to: string, expected?: string) => {
+    const r = reconnectPoint(docRef.current, props.points, target, to, expected);
+    if (!r.ok) return setMessage({ tone: "error", text: r.problem });
+    pushDocument(r.doc);
+    setMessage({ tone: "done", text: r.words });
   };
 
   const panelsRef = useRef<HTMLDivElement>(null);
+  /**
+   * A point from the Points tab (stage 344): selected, its sheet shown and the view moved to it at the same zoom; where the panels sit
+   * under the sheet (a phone), the sheet scrolled back into sight.
+   */
+  const showPoint = (id: string) => {
+    setSelected(`pt:${id}`);
+    setPicked([]);
+    const at = placeOfPoint(id);
+    if (at) {
+      setSheetAt(at.sheet);
+      setView((v) => {
+        const w = Math.min(v[2], 60);
+        const h = (w / v[2]) * v[3];
+        return [at.x - w / 2, at.y - h / 2, w, h];
+      });
+    }
+    const sheetBox = svgWrap.current?.getBoundingClientRect();
+    const panelBox = panelsRef.current?.getBoundingClientRect();
+    if (sheetBox && panelBox && panelBox.top >= sheetBox.bottom - 1) svgWrap.current?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
+  /** A line started at a point the plan doesn't use yet (stage 344): the draw tool, with that point first. */
+  const startDrawingFrom = (id: string) => {
+    setSeveral(false);
+    setPicked([]);
+    setPicking(null);
+    revealDraw.current = true;
+    setDrawing({ points: [id], layer: "WALLS", code: "MW", closed: false });
+  };
+  const fieldShown = viewDoc.fieldPoints?.shown === true;
+  // The field points' setting changed: in the plan, or on this screen only for someone who can't change it.
+  const fieldUpdate = (change: (d: SurveyDocument) => void, key?: string) => {
+    if (!props.readOnly) return update(change, key);
+    const d: SurveyDocument = { ...viewDoc, ...(viewDoc.fieldPoints ? { fieldPoints: { ...viewDoc.fieldPoints, hidden: [...viewDoc.fieldPoints.hidden] } } : {}) };
+    change(d);
+    setScreenField(d.fieldPoints ?? null);
+  };
+  const toggleFieldPoints = () => fieldUpdate((d) => void (d.fieldPoints = setFieldPointsShown(d, !fieldShown).fieldPoints));
   /** From the selection card to its details, under the sheet (leaving full screen first). */
   const showDetails = () => {
     setFull(false);
@@ -705,6 +773,10 @@ export function PlanEditor(props: PlanEditorProps) {
           </button>
         </span>
       )}
+      {/* The field points, shown for checking or hidden for the final drawing (stage 344): here too, as full screen has no panels. */}
+      <button type="button" aria-pressed={fieldShown} aria-label={fieldShown ? "Hide the field points" : "Show the field points"} title={fieldShown ? "Hide the field points: the drawing shows what prints" : "Show the field points: every surveyed point with an X and its number"} onClick={toggleFieldPoints} className={buttonClasses(fieldShown ? "primary" : "secondary", "icon")}>
+        <MapPinSimpleIcon size={16} weight="bold" aria-hidden />
+      </button>
       <span className="contents lg:hidden">
         <ToolButton label={full ? "Leave full screen" : "Draw full screen"} onClick={() => setFull((f) => !f)} icon={full ? <CornersInIcon size={16} weight="bold" aria-hidden /> : <ArrowsOutIcon size={16} weight="bold" aria-hidden />} />
       </span>
@@ -752,7 +824,7 @@ export function PlanEditor(props: PlanEditorProps) {
         onKeyDown={onKey}
         className={`relative touch-none select-none overflow-hidden rounded-lg bg-canvas-2 ring-1 ring-line focus-visible:outline-2 focus-visible:outline-accent ${full ? "h-full" : "h-[min(58svh,34rem)] min-h-[15rem] lg:h-[70svh]"}`}
       >
-        <SheetSvg page={page} viewBox={view} hidden={hidden} selected={selected} picked={picked} marks={markSet} draggable={canDrag} onEntityPointerDown={onEntityPointerDown} handles={handles} onHandlePointerDown={onHandleDown} guides={guides} hitTargets label={`Plan sheet${page.sheet ? ` ${page.sheet.n} of ${page.sheet.of}` : ""}, ${plan.sheet.paper} ${shown.settings.orientation}, scale 1:${plan.sheet.scale ?? "not set"}${preview?.ok ? ", showing the assistant's change before it's applied" : ""}`} className="h-full w-full" />
+        <SheetSvg page={page} viewBox={view} hidden={hidden} selected={selected} picked={picked} marks={markSet} draggable={canDrag} onEntityPointerDown={onEntityPointerDown} handles={handles} onHandlePointerDown={onHandleDown} guides={guides} ring={ring} hitTargets label={`Plan sheet${page.sheet ? ` ${page.sheet.n} of ${page.sheet.of}` : ""}, ${plan.sheet.paper} ${shown.settings.orientation}, scale 1:${plan.sheet.scale ?? "not set"}${preview?.ok ? ", showing the assistant's change before it's applied" : ""}`} className="h-full w-full" />
         {/* Which sheet of several is shown (ADR 0275): one press for each. */}
         {fronts.length > 1 ? (
           <div role="group" aria-label="Sheets" className="absolute bottom-2 right-2 flex max-w-[calc(100%-1rem)] flex-wrap justify-end gap-1.5 sm:bottom-3 sm:right-3">
@@ -801,12 +873,39 @@ export function PlanEditor(props: PlanEditorProps) {
   const panels = (
     <div ref={panelsRef} className="@container grid scroll-mt-28 content-start gap-3 lg:scroll-mt-16">
       <div role="tablist" aria-label="Plan panels" className="inline-flex w-full rounded-full bg-canvas-2 p-1 ring-1 ring-line">
-        {(["sheet", "codes", "layers", "selection"] as Tab[]).map((t) => (
+        {(["points", "sheet", "codes", "layers", "selection"] as Tab[]).map((t) => (
           <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`tap min-h-10 flex-1 rounded-full px-2 text-label font-medium transition-colors duration-150 sm:px-3 sm:text-sm ${tab === t ? "bg-surface text-ink shadow-e1" : "text-ink-2 hover:text-ink"}`}>
-            {t === "sheet" ? "Sheet" : t === "codes" ? "Codes" : t === "layers" ? "Layers" : "Selected"}
+            {t === "points" ? "Points" : t === "sheet" ? "Sheet" : t === "codes" ? "Codes" : t === "layers" ? "Layers" : "Selected"}
           </button>
         ))}
       </div>
+
+      {/* The field data beside the drawing (stage 344, ADR 0346). */}
+      {tab === "points" ? (
+        <FieldPointsPanel
+          doc={viewDoc}
+          points={props.points}
+          findings={plan.findings}
+          drawnIds={drawnIds}
+          limits={plan.fieldPoints ? { tooMany: plan.fieldPoints.tooMany, labelsLeftOff: plan.fieldPoints.labelsLeftOff } : undefined}
+          update={fieldUpdate}
+          readOnly={Boolean(props.readOnly)}
+          screenOnly={Boolean(props.readOnly)}
+          selectedPoint={selected?.startsWith("pt:") ? selected.slice(3) : null}
+          onShow={showPoint}
+          onHover={setHoverPoint}
+          onPick={(target, from) => {
+            setDrawing(null);
+            setPickNumber("");
+            setPicking({ target, from });
+          }}
+          onDrawFrom={startDrawingFrom}
+          onOpen={(entity) => {
+            setSelected(entity);
+            setTab("selection");
+          }}
+        />
+      ) : null}
 
       {tab === "layers" ? (
         <ul className="grid gap-x-2 gap-y-0.5 rounded-md bg-surface p-1.5 ring-1 ring-line @sm:grid-cols-2">
@@ -887,6 +986,35 @@ export function PlanEditor(props: PlanEditorProps) {
     </div>
   ) : null;
 
+  // Choosing the surveyed point to use in a place on the plan (stage 344): tap it on the sheet, or type its number.
+  const pickBar = picking ? (
+    <div className="flex flex-wrap items-center gap-2 rounded-md bg-surface p-3 ring-1 ring-accent">
+      <p className="min-w-0 flex-1 basis-56 text-sm text-ink">Tap the surveyed point to use in place of {pointsById.get(picking.from)?.pointId ?? "this point"} on the sheet, or type its number.</p>
+      <form
+        className="flex items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const want = pickNumber.trim().toLowerCase();
+          const to = props.points.find((p) => p.pointId.toLowerCase() === want);
+          if (!to) return setMessage({ tone: "error", text: want ? `No surveyed point is numbered ${pickNumber.trim()}.` : "Type a point's number, or tap the point." });
+          takeOtherPoint(picking.target, to.id, picking.from);
+          setPicking(null);
+        }}
+      >
+        <label className="sr-only" htmlFor="pick-number">
+          The point&apos;s number
+        </label>
+        <input id="pick-number" value={pickNumber} onChange={(e) => setPickNumber(e.target.value)} inputMode="text" autoComplete="off" className={inputClasses("w-28")} placeholder="Number" />
+        <button type="submit" className={buttonClasses("primary", "sm")}>
+          Use it
+        </button>
+      </form>
+      <button type="button" onClick={() => setPicking(null)} className={buttonClasses("ghost", "sm")}>
+        Cancel
+      </button>
+    </div>
+  ) : null;
+
   const note = message ? (
     <p role={message.tone === "error" ? "alert" : "status"} className={`flex items-start gap-2 text-sm ${message.tone === "error" ? "text-failed" : "text-ink-2"}`}>
       {message.tone === "error" ? <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0" aria-hidden /> : <CheckCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-verified" aria-hidden />}
@@ -900,6 +1028,7 @@ export function PlanEditor(props: PlanEditorProps) {
       <div className="fixed inset-0 z-50 flex flex-col gap-2 bg-canvas px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-[max(0.5rem,env(safe-area-inset-top))] [--tab-bar:0px]">
         {toolbar}
         {drawBar}
+        {pickBar}
         {note}
         {canvas}
       </div>
@@ -911,6 +1040,7 @@ export function PlanEditor(props: PlanEditorProps) {
     <div className={`@container grid gap-3 ${props.assistantAiOff !== undefined ? "pb-[calc(var(--assist-bar,10rem)+2rem)] lg:pb-0" : ""}`}>
       {toolbar}
       {drawBar}
+        {pickBar}
       {note}
       <div className="grid gap-4 @4xl:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="grid min-w-0 content-start gap-3 @4xl:sticky @4xl:top-16 @4xl:self-start">

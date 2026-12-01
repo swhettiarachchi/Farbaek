@@ -29,7 +29,8 @@ import { withHabitPosts, withoutHabitPosts } from "@/core/survey/sketchintel/app
 import { FIRST_VERSION, finishable, generateStages, type JobStage } from "@/core/survey/autosurvey/job";
 import { SKETCH_LIMITS } from "@/core/survey/autosurvey/sketch";
 import { crsById } from "@/core/survey/crs";
-import { emptyDocument, lotName, provenanceLive, pruneConstructed, pruneProvenance, surveyDocumentSchema, usedPointIds, type SurveyDocument } from "@/core/survey/document";
+import { lotName, newPlanDocument, provenanceLive, pruneConstructed, pruneProvenance, surveyDocumentSchema, usedPointIds, type SurveyDocument } from "@/core/survey/document";
+import { setFieldPointsShown, unknownFieldPoints } from "@/core/survey/field-points";
 import { itemOf, quietSketchItems } from "@/core/survey/exceptions";
 import { IMPORT_LIMITS, type ColumnRole, type Delimiter, type ImportIssue } from "@/core/survey/import/delimited";
 import { unreadableFile } from "@/core/survey/import/detect";
@@ -85,7 +86,7 @@ export async function createSurveyProjectAction(_prev: SurveyFormState, form: Fo
   if (!confirm) return { status: "error", message: "Confirm the coordinate system. Farbaek never guesses it from the numbers." };
   const g = await writer();
   if (!g.ok) return { status: "error", message: g.message };
-  const r = await surveyStore.createProject(g.w.admin, g.w.actor, { name, planType: "cadastral", crsId, confirm, document: emptyDocument() });
+  const r = await surveyStore.createProject(g.w.admin, g.w.actor, { name, planType: "cadastral", crsId, confirm, document: newPlanDocument() });
   if (!r.ok) return { status: "error", message: r.message };
   revalidatePath("/app/survey");
   redirect(`/app/survey/${r.value}?step=import`);
@@ -309,7 +310,7 @@ export async function generateSurveyPlanAction(input: z.input<typeof generateInp
   // (ADR 0237). An office code library uploaded with the files wins over either, and waits for its check.
   // The surveyor's own carried defaults first, then the profile over them: a profile without a sheet or a code list keeps theirs.
   const carried = await loadStartingDefaults(g.w.user, g.w.actor.orgId, g.w.actor.userId);
-  let document = withDefaults(emptyDocument(), { ...carried, ...(profile?.body.codes ? { codes: null, grammar: null } : {}), ...(profile?.body.sheet ? { settings: null } : {}) });
+  let document = withDefaults(newPlanDocument(), { ...carried, ...(profile?.body.codes ? { codes: null, grammar: null } : {}), ...(profile?.body.sheet ? { settings: null } : {}) });
   if (profile) document = withProfile(document, profile, all.map((p) => p.code ?? "").filter(Boolean));
   if (i.library) {
     const lib = parseCodeLibrary(i.library.content);
@@ -618,6 +619,10 @@ export async function saveSurveyDrawingAction(input: { projectId: string; baseVe
   const stored = data.drawing.readable ? data.drawing.document : null;
   if (stored?.sketchHabits !== undefined) next.sketchHabits = stored.sketchHabits;
   if (stored?.sketchHabitsSaidAt !== undefined) next.sketchHabitsSaidAt = stored.sketchHabitsSaidAt;
+  // The field points (stage 344): a plan names only its own points as hidden; and a page open since before them, which sends none, keeps
+  // the stored setting rather than dropping it.
+  if (unknownFieldPoints(next, known).length > 0) return { status: "error", message: "The plan hides points that aren't in this project. Reload and try again." };
+  if (next.fieldPoints === undefined && stored?.fieldPoints !== undefined) next.fieldPoints = stored.fieldPoints;
   // Marks for items no longer on the plan are dropped, so none can hold an approval with nothing to check.
   const r = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId: input.projectId, baseVersion: input.baseVersion, document: tidy(pruneProvenance(next), data), note: input.note?.slice(0, 200) ?? null });
   if (!r.ok) return { status: "error", message: r.message };
@@ -653,6 +658,27 @@ export async function setKeptAsSurveyedAction(input: { projectId: string; baseVe
   if (!r.ok) return { status: "error", message: r.message };
   revalidatePath(`/app/survey/${input.projectId}`);
   return { status: "done", message: `Saved as version ${r.value}.`, version: r.value };
+}
+
+/**
+ * "Hide the field points" from the checks (stage 344, ADR 0346): the plan's field points hidden, or shown again, in one press, saved as a
+ * version. Only the setting changes: no point, line or measurement.
+ */
+export async function setFieldPointsShownAction(input: { projectId: string; baseVersion: number; shown: boolean }): Promise<SurveyFormState> {
+  if (!uuid.safeParse(input.projectId).success || !Number.isInteger(input.baseVersion) || typeof input.shown !== "boolean") return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const g = await writer();
+  if (!g.ok) return { status: "error", message: g.message };
+  const data = await loadSurveyProject(g.w.user, g.w.actor.orgId, input.projectId);
+  if (!data) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
+  if (!data.drawing.readable) return { status: "error", message: "This plan's saved version can't be read, so it can't be changed here." };
+  if (data.drawing.version !== input.baseVersion) return { status: "error", message: SURVEY_MESSAGES.VERSION_CONFLICT };
+  const next = tidy(pruneProvenance(setFieldPointsShown(data.drawing.document, input.shown)), data);
+  if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const note = input.shown ? "Field points shown for checking" : "Field points hidden: the drawing shows the plan only";
+  const r = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId: input.projectId, baseVersion: input.baseVersion, document: next, note });
+  if (!r.ok) return { status: "error", message: r.message };
+  revalidatePath(`/app/survey/${input.projectId}`);
+  return { status: "done", message: `${input.shown ? "The field points are shown" : "The field points are hidden"}. Saved as version ${r.value}.`, version: r.value };
 }
 
 /**
