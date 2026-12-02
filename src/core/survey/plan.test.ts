@@ -306,8 +306,10 @@ describe("the plan sheet (synthetic)", () => {
     }
     expect(front.some((t) => t.startsWith("Containing in Extent 0.22674 Hectares ( 0 A. 2 R. 09.65 P. )"))).toBe(true);
     expect(front.some((t) => t.startsWith("DRAFT."))).toBe(true);
-    // Lot labels: the letter and its raised number as separate texts; no bearings on the classic face.
-    expect(front.filter((t) => t === "B")).toHaveLength(3);
+    // Lot labels: the letter and its raised number as separate texts; no bearings on the classic face. (The fourth "B" is the parent lot
+    // in the title sentence, a text of its own since stage 351, so it can be changed where it's printed.)
+    expect(front.filter((t) => t === "B")).toHaveLength(4);
+    expect(sheet.pages[0]!.items.filter((i) => i.kind === "text" && i.text === "B" && i.layer === "TITLE").map((i) => i.kind === "text" && i.source)).toEqual(["sheet.parentLots"]);
     expect(front).toEqual(expect.arrayContaining(["1", "2", "3"]));
     expect(front.some((t) => t.includes("°"))).toBe(false);
     // The Reference lists the codes used, and only those.

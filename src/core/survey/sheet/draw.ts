@@ -1153,7 +1153,8 @@ export function drawRoads(ctx: DrawCtx, roads: readonly Road[]): void {
       return lines.map((value, i) => {
         const size = i === 0 ? ctx.sizes.label : ctx.sizes.small;
         const off = lines.length === 2 ? (i === 0 ? 0.3 : -0.3 - size * 0.9) * -1 : -size * 0.35;
-        return { entity: `road${i ? "-width" : ""}:${road.id}`, value, size, x: p.mx - up[0] * off, y: p.my - up[1] * off, theta: p.theta };
+        // The name is the road's own words; the width, worked out, is never typed over (stage 351 review: an unnamed road's width was its "name").
+        return { entity: `road${i === 0 && road.name.trim() ? "" : "-width"}:${road.id}`, value, size, x: p.mx - up[0] * off, y: p.my - up[1] * off, theta: p.theta };
       });
     };
     if (lines.length > 0) {

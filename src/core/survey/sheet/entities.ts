@@ -34,9 +34,38 @@ export const selectable = (entity: string): string => (entity.startsWith("fp:") 
 /** Sheet parts that always print where the layout puts them: they never move. */
 const FIXED = new Set(["north", "scalebar", "checkline"]);
 
+/**
+ * The classic sheet's own parts a surveyor may drag (stage 351, ADR 0353), each as one piece: the header's surveyor and plan number, the
+ * title sentence, district and province, bounded as follows, the extent, the dates, the statement, the signature block, "PLAN", the
+ * scale, the Reference and the notes. Each piece's offset is kept under `sheet:<part>`. The north arrow and the check line stay put.
+ */
+export const SHEET_PARTS = ["surveyor", "plan-number", "title", "region", "boundaries", "extent", "dates", "statement", "signature", "heading", "scale", "legend", "notes"] as const;
+const PARTS = new Set<string>(SHEET_PARTS);
+/** Where a sheet part's offset is kept. */
+export const partKey = (part: string) => `sheet:${part}`;
+/** Where an entity's offset is kept, without its drawing: a sheet part's under its piece's key, anything else under its own name. */
+export const offsetKeyForEntity = (entity: string) => (PARTS.has(entity) ? partKey(entity) : entity);
+
+/** A sheet item where the surveyor moved its piece, carrying the key its piece's offset is kept under; anything else as it was. */
+export function movedPart(item: SceneItem, offsets: Readonly<Record<string, { dx: number; dy: number }>>): SceneItem {
+  if (!item.entity || !PARTS.has(item.entity)) return item;
+  const key = partKey(item.entity);
+  const o = offsets[key];
+  const [dx, dy] = o ? [o.dx, o.dy] : [0, 0];
+  if (item.kind === "text") return { ...item, x: item.x + dx, y: item.y + dy, offsetKey: key };
+  if (dx === 0 && dy === 0) return item;
+  if (item.kind === "path") return { ...item, points: item.points.map(([x, y]) => [x + dx, y + dy] as [number, number]) };
+  return { ...item, cx: item.cx + dx, cy: item.cy + dy };
+}
+
+/** Where a dragged label's offset is kept: its piece's key for a sheet part, else its entity. */
+export const offsetKeyOf = (item: SceneItem): string | undefined => (item.kind === "text" && item.offsetKey ? item.offsetKey : item.entity);
+
 /** Whether a scene item is a label that can be moved on paper (the layer's lock is checked by the caller). */
 export function movableLabel(item: SceneItem): boolean {
-  // A field point's words are placed afresh each time they're drawn (stage 344): never dragged.
+  // A field point's words are placed afresh each time they're drawn (stage 344): never dragged. The title block's words move only as
+  // the pieces the classic sheet lays out and moves itself (stage 351); the panel layout's never do.
+  if (item.kind === "text" && item.layer === "TITLE") return Boolean(item.entity && item.offsetKey);
   return item.kind === "text" && Boolean(item.entity) && item.layer !== "SHEET" && item.layer !== "FIELD_LABELS" && !FIXED.has(item.entity!);
 }
 

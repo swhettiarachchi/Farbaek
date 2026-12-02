@@ -27,7 +27,9 @@ import { LAYER_IDS, type LayerId, type SurveyDocument } from "@/core/survey/docu
 import { GRAMMAR } from "@/core/survey/grammar";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { fmt, type SurveyorDetails } from "@/core/survey/sheet/compose";
-import { toModel, toPage, type SceneItem, type SceneText, type SheetPage } from "@/core/survey/sheet/scene";
+import { textWidth, toModel, toPage, type SceneItem, type SceneText, type SheetPage } from "@/core/survey/sheet/scene";
+import { sourceOf, withWords, wordsFor } from "@/core/survey/sheet/in-place";
+import { InPlaceWords } from "./in-place-words";
 import { librarySymbol, placeParts, glyphParts, type LibrarySymbol } from "@/core/survey/symbols/library";
 import { aName, lineSegments, nearestLine, newPlacedSymbol, PLACE_SNAP_PX, placementProblem, snapPlacement, turnOnLine, updatePlaced, withoutPlaced, withPlaced, type SnapTarget } from "@/core/survey/symbols/placed";
 import { partsToScene, placedAt } from "@/core/survey/sheet/placed";
@@ -41,13 +43,13 @@ import { LAYER_NAMES } from "@/core/survey/assistant/describe";
 import { applyOps, revertPatch, type Applied, type Patch } from "@/core/survey/assistant/apply";
 import type { PlanOp } from "@/core/survey/assistant/ops";
 import type { StepId } from "@/core/survey/assistant/reader";
-import { entityBounds, pointOf, selectable, viewAround } from "@/core/survey/sheet/entities";
+import { entityBounds, movableLabel, offsetKeyOf, pointOf, selectable, viewAround } from "@/core/survey/sheet/entities";
 import { setFieldPointsShown } from "@/core/survey/field-points";
 import { reconnectPoint, type ReconnectTarget } from "@/core/survey/reconnect";
 import { FieldPointsPanel } from "./field-points-panel";
 import type { PointCorrection } from "@/core/survey/corrections";
 import { placeOnSheets } from "@/core/survey/sheet/field-points";
-import { drawingView, pinchView, scaleIn, sheetPoint, type Box, type View } from "@/core/survey/sheet/view-math";
+import { boxPoint, drawingView, pinchView, scaleIn, sheetPoint, type Box, type View } from "@/core/survey/sheet/view-math";
 import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
 import { buttonClasses } from "@/components/ui/button";
 import { inputClasses } from "@/components/ui/field";
@@ -211,6 +213,13 @@ export function PlanEditor(props: PlanEditorProps) {
   const snapRef = useRef<{ id: string; x: number; y: number } | null>(null);
   // The guides a dragged word or label lines up on (stage 297), across and down the sheet; none while nothing is dragged.
   const [guides, setGuides] = useState<Guides | null>(null);
+  // Words changed where they're printed (stage 351, ADR 0353): the field they come from, where they're printed on the sheet, and the
+  // sheet's size on the screen when they were opened. The words last tapped, for a second tap and for the Selected tab's button.
+  // The words being changed in place (stage 351), with what they were when opened: words changed meanwhile (undo, the Sheet tab) aren't
+  // written over.
+  const [inPlace, setInPlace] = useState<{ source: string; was: string; x: number; y: number; box: { width: number; height: number } } | null>(null);
+  const [tappedSource, setTappedSource] = useState<string | null>(null);
+  const lastTap = useRef<{ source: string; at: number } | null>(null);
   // Worked out on its own, not read off `page`, which the pointer handlers keep in a ref.
   const viewport = useMemo(() => plan.sheet.pages.filter((p) => p.role === "front")[sheetIndex]?.viewport ?? plan.sheet.viewport, [plan, sheetIndex]);
   const vertexOwner = useMemo(() => {
@@ -354,8 +363,8 @@ export function PlanEditor(props: PlanEditorProps) {
   // ---- Pan, zoom and dragging -------------------------------------------------
   const svgWrap = useRef<HTMLDivElement>(null);
   const drag = useRef<
-    | { kind: "pan"; startX: number; startY: number; view: View; moved: boolean; entity: string | null }
-    | { kind: "label"; entity: string; startX: number; startY: number; base: { dx: number; dy: number }; slot: number | undefined; moved: boolean; x0: number; y0: number }
+    | { kind: "pan"; startX: number; startY: number; view: View; moved: boolean; entity: string | null; source: string | null }
+    | { kind: "label"; entity: string; key: string; startX: number; startY: number; base: { dx: number; dy: number }; slot: number | undefined; moved: boolean; x0: number; y0: number; source: string | null }
     | { kind: "vertex"; owner: "lot" | "feature"; id: string; index: number; startX: number; startY: number; moved: boolean }
     | { kind: "symbol"; entity: string; id: string; startX: number; startY: number; moved: boolean }
     | null
@@ -502,6 +511,8 @@ export function PlanEditor(props: PlanEditorProps) {
     const el = svgWrap.current;
     if (!el) return;
     const wheel = (e: WheelEvent) => {
+      // Over the words being changed in place (stage 351 review), the wheel is theirs: the sheet doesn't zoom under them.
+      if (e.target instanceof Element && e.target.closest("[data-in-place]")) return;
       e.preventDefault();
       const [x, y] = toSheet(e.clientX, e.clientY);
       zoomAt(e.deltaY < 0 ? 1.18 : 1 / 1.18, x, y);
@@ -513,10 +524,9 @@ export function PlanEditor(props: PlanEditorProps) {
   // Stable while the layers and the right to edit stay the same, so the memoised drawing keeps its move cursors without redrawing.
   const layers = doc.layers;
   const canDrag = useCallback(
-    // The title block's words (plan number, surveyor, title, notes) are laid out by the sheet, which never applies a dragged offset to
-    // them: offered for dragging, they showed a move cursor and didn't move. They're tapped to select and edited in the Sheet panel.
-    // A field point's words (stage 344) are placed afresh each time they're drawn: never dragged.
-    (item: SceneItem) => !props.readOnly && item.kind === "text" && Boolean(item.entity) && item.layer !== "SHEET" && item.layer !== "TITLE" && item.layer !== "FIELD_LABELS" && !layers[item.layer as LayerId]?.locked && item.entity !== "north" && item.entity !== "scalebar" && item.entity !== "checkline",
+    // The title block's words move only as the pieces the classic sheet moves itself (stage 351): the panel layout's never take an offset,
+    // so they're never offered. A field point's words (stage 344) are placed afresh each time they're drawn: never dragged.
+    (item: SceneItem) => !props.readOnly && movableLabel(item) && !layers[item.layer as LayerId]?.locked,
     [props.readOnly, layers],
   );
 
@@ -538,15 +548,19 @@ export function PlanEditor(props: PlanEditorProps) {
       drag.current = { kind: "symbol", entity: item.entity, id: item.entity.slice(4), startX: e.clientX, startY: e.clientY, moved: false };
       return;
     }
+    // The field the words come from (stage 351), so a second tap on them opens it.
+    const source = item ? sourceOf(item) : null;
     if (!drawing && !placing && item?.entity && canDrag(item) && (e.pointerType === "mouse" || selected === item.entity)) {
-      const base = doc.labelOffsets[item.entity] ?? { dx: 0, dy: 0 };
+      // A sheet part's offset is its piece's (stage 351); a label's is its own.
+      const key = offsetKeyOf(item) ?? item.entity;
+      const base = doc.labelOffsets[key] ?? { dx: 0, dy: 0 };
       // The place the label is drawn at (ADR 0242): the offset is measured from it, so the label stays where it's dropped.
       const slot = base.slot ?? (item.kind === "text" ? item.slot : undefined);
       // Where it's drawn as the drag starts, on the sheet: what lines up with the other words is measured from here (stage 297).
       const [x0, y0] = item.kind === "text" ? [item.x, item.y] : [0, 0];
-      drag.current = { kind: "label", entity: item.entity, startX: e.clientX, startY: e.clientY, base, slot, moved: false, x0, y0 };
+      drag.current = { kind: "label", entity: item.entity, key, startX: e.clientX, startY: e.clientY, base, slot, moved: false, x0, y0, source };
     } else {
-      drag.current = { kind: "pan", startX: e.clientX, startY: e.clientY, view, moved: false, entity: item?.entity ?? null };
+      drag.current = { kind: "pan", startX: e.clientX, startY: e.clientY, view, moved: false, entity: item?.entity ?? null, source };
     }
   };
   const onEntityDown = (item: SceneItem, e: ReactPointerEvent<SVGElement>) => {
@@ -597,7 +611,9 @@ export function PlanEditor(props: PlanEditorProps) {
     const k = pxPerMm();
     const dx = (e.clientX - d.startX) / k;
     const dy = (e.clientY - d.startY) / k;
-    if (Math.abs(e.clientX - d.startX) + Math.abs(e.clientY - d.startY) > 3) d.moved = true;
+    // A finger wobbles: under one, a tap moves nothing until it's gone 10 pixels, so a double tap opens the words rather than nudging
+    // them (stage 351 review). A mouse moves from 3.
+    if (Math.abs(e.clientX - d.startX) + Math.abs(e.clientY - d.startY) > (e.pointerType === "mouse" ? 3 : 10)) d.moved = true;
     if (d.kind === "vertex") {
       if (!d.moved || !viewport) return;
       // The surveyed point nearest the finger or the cursor, within 16 screen pixels: where the corner would go.
@@ -639,8 +655,8 @@ export function PlanEditor(props: PlanEditorProps) {
       const [ax, ay] = [lined.x - d.x0, lined.y - d.y0];
       const next = { dx: Math.max(-200, Math.min(200, d.base.dx + ax)), dy: Math.max(-200, Math.min(200, d.base.dy + ay)), ...(d.slot !== undefined ? { slot: d.slot } : {}) };
       update((doc2) => {
-        doc2.labelOffsets[d.entity] = next;
-      }, `drag:${d.entity}:${d.startX}:${d.startY}`);
+        doc2.labelOffsets[d.key] = next;
+      }, `drag:${d.key}:${d.startX}:${d.startY}`);
     }
   };
 
@@ -682,6 +698,18 @@ export function PlanEditor(props: PlanEditorProps) {
       placeAtPointer(e.clientX, e.clientY, placing.snap && !e.altKey);
       return;
     }
+    // Words printed from a field of the plan (stage 351): tapped twice, the second soon after the first, their field opens over them.
+    const source = d.kind === "pan" || d.kind === "label" ? d.source : null;
+    setTappedSource(source);
+    if (source && !props.readOnly && !several && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      const last = lastTap.current;
+      if (last && last.source === source && e.timeStamp - last.at < 500) {
+        lastTap.current = null;
+        openInPlace(source);
+        return;
+      }
+      lastTap.current = { source, at: e.timeStamp };
+    } else lastTap.current = null;
     if ((several || e.shiftKey || e.ctrlKey || e.metaKey) && entity) {
       setPicked((p) => (p.includes(entity) ? p.filter((x) => x !== entity) : [...p, entity]));
       setSelected(entity);
@@ -696,6 +724,50 @@ export function PlanEditor(props: PlanEditorProps) {
     setSelected(entity);
     if (entity) setTab("selection");
   };
+
+  /**
+   * Opens a field over the first of its words on this sheet (stage 351), where they start on the page, brought into view first when
+   * they're outside it (stage 351 review).
+   */
+  const openInPlace = (source: string) => {
+    const item = page.items.find((i): i is SceneText => i.kind === "text" && sourceOf(i) === source);
+    const r = svgWrap.current?.getBoundingClientRect();
+    const field = wordsFor(docRef.current, source);
+    if (!item || !r || props.readOnly || !field) return;
+    // An assistant's change shown and not yet kept draws another plan: its notes aren't the plan's, so words wait until it's settled.
+    if (preview?.ok) return setMessage({ tone: "error", text: "Keep or drop the assistant's change first, then change the words." });
+    const w = item.rotate === 0 ? textWidth(item.text, item.size) : 0;
+    const x = item.anchor === "middle" ? item.x - w / 2 : item.anchor === "end" ? item.x - w : item.x;
+    const y = item.y + item.size * 0.6;
+    const [px, py] = boxPoint(view, { left: 0, top: 0, width: r.width, height: r.height }, x, y);
+    if (px < 0 || py < 24 || px > r.width - 24 || py > r.height - 24) setView([x - view[2] / 2, y - view[3] / 2, view[2], view[3]]);
+    setInPlace({ source, was: field.value, x, y, box: { width: r.width, height: r.height } });
+  };
+  /** Keeps the words typed over the sheet as one undo step, or says why they can't be kept. */
+  const keepInPlace = (source: string, value: string): string | null => {
+    if (wordsFor(docRef.current, source)?.value !== inPlace?.was) return "These words changed while this was open. Cancel, then open them again.";
+    const r = withWords(docRef.current, source, value);
+    if ("problem" in r) return r.problem;
+    if (r.changed)
+      update((d) => {
+        const w = withWords(d, source, value);
+        if ("document" in w && w.changed) Object.assign(d, w.document);
+      });
+    setInPlace(null);
+    svgWrap.current?.focus();
+    return null;
+  };
+  const closeInPlace = () => {
+    setInPlace(null);
+    svgWrap.current?.focus();
+  };
+  const inPlaceField = inPlace ? wordsFor(doc, inPlace.source) : null;
+  const inPlaceAt = inPlace ? boxPoint(view, { left: 0, top: 0, ...inPlace.box }, inPlace.x, inPlace.y) : null;
+  // The selected piece's offset key (a sheet part's own, stage 351), and the words last tapped in it, which can be changed in place.
+  const selectedKey = selected ? (page.items.find((i): i is SceneText => i.kind === "text" && i.entity === selected && Boolean(i.offsetKey))?.offsetKey ?? selected) : null;
+  const tappedWords = tappedSource && !props.readOnly ? wordsFor(doc, tappedSource) : null;
+  const changeWords =
+    tappedWords && tappedSource && selected && page.items.some((i) => i.kind === "text" && i.entity === selected && sourceOf(i) === tappedSource) ? { label: tappedWords.label, open: () => openInPlace(tappedSource) } : null;
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const mod = e.ctrlKey || e.metaKey;
@@ -991,6 +1063,9 @@ export function PlanEditor(props: PlanEditorProps) {
         className={`relative touch-none select-none overflow-hidden rounded-lg bg-canvas-2 ring-1 ring-line focus-visible:outline-2 focus-visible:outline-accent ${full ? "h-full" : "h-[min(58svh,34rem)] min-h-[15rem] lg:h-[70svh]"}`}
       >
         <SheetSvg page={page} viewBox={view} hidden={hidden} selected={selected} picked={picked} marks={markSet} draggable={canDrag} onEntityPointerDown={onEntityPointerDown} handles={handles} onHandlePointerDown={onHandleDown} guides={guides} ring={ring} ghost={ghostView} hitTargets label={`Plan sheet${page.sheet ? ` ${page.sheet.n} of ${page.sheet.of}` : ""}, ${plan.sheet.paper} ${shown.settings.orientation}, scale 1:${plan.sheet.scale ?? "not set"}${preview?.ok ? ", showing the assistant's change before it's applied" : ""}`} className="h-full w-full" />
+        {inPlace && inPlaceField && inPlaceAt ? (
+          <InPlaceWords key={inPlace.source} field={inPlaceField} at={{ left: inPlaceAt[0], top: inPlaceAt[1] }} box={inPlace.box} onSave={(v) => keepInPlace(inPlace.source, v)} onCancel={closeInPlace} />
+        ) : null}
         {/* Which sheet of several is shown (ADR 0275): one press for each. */}
         {fronts.length > 1 ? (
           <div role="group" aria-label="Sheets" className="absolute bottom-2 right-2 flex max-w-[calc(100%-1rem)] flex-wrap justify-end gap-1.5 sm:bottom-3 sm:right-3">
@@ -1155,15 +1230,23 @@ export function PlanEditor(props: PlanEditorProps) {
                 ))}
               </dl>
               {selection.note ? <p className="mt-3 text-sm text-ink-3">{selection.note}</p> : null}
-              {selected && doc.labelOffsets[selected] && !props.readOnly ? (
-                <button type="button" onClick={() => update((d) => void delete d.labelOffsets[selected])} className={buttonClasses("secondary", "sm", "mt-3")}>
-                  Put the label back
+              {selectedKey && doc.labelOffsets[selectedKey] && !props.readOnly ? (
+                <button type="button" onClick={() => update((d) => void delete d.labelOffsets[selectedKey])} className={buttonClasses("secondary", "sm", "mt-3")}>
+                  {selectedKey === selected ? "Put the label back" : "Put it back"}
                 </button>
               ) : null}
-              {selected ? <SelectionEditor key={selected} entity={selected} doc={doc} points={props.points} update={update} readOnly={Boolean(props.readOnly)} onEditSheet={() => setTab("sheet")} onRemoved={() => setSelected(null)} /> : null}
+              {selected ? <SelectionEditor key={selected} entity={selected} doc={doc} points={props.points} update={update} readOnly={Boolean(props.readOnly)} movable={selectedKey !== selected} changeWords={changeWords} onEditSheet={() => setTab("sheet")} onRemoved={() => setSelected(null)} /> : null}
             </>
           ) : selected ? (
-            <SelectionEditor key={selected} entity={selected} doc={doc} points={props.points} update={update} readOnly={Boolean(props.readOnly)} onEditSheet={() => setTab("sheet")} onRemoved={() => setSelected(null)} />
+            <>
+              {/* A piece of the title block the surveyor moved (stage 351) goes back where the sheet puts it. */}
+              {selectedKey && selectedKey !== selected && doc.labelOffsets[selectedKey] && !props.readOnly ? (
+                <button type="button" onClick={() => update((d) => void delete d.labelOffsets[selectedKey])} className={buttonClasses("secondary", "sm")}>
+                  Put it back
+                </button>
+              ) : null}
+              <SelectionEditor key={selected} entity={selected} doc={doc} points={props.points} update={update} readOnly={Boolean(props.readOnly)} movable={selectedKey !== selected} changeWords={changeWords} onEditSheet={() => setTab("sheet")} onRemoved={() => setSelected(null)} />
+            </>
           ) : (
             <div className="grid gap-3">
               <p className="text-sm text-ink-2">Tap a line, point, lot or label on the sheet to see where its figures come from and change what can be changed. On a touch screen, tap a label before dragging it.</p>

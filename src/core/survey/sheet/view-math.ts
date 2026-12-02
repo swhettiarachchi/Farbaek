@@ -34,6 +34,13 @@ export function sheetPoint(view: View, box: Box, x: number, y: number): [number,
   return [view[0] + (x - box.left - ox) / k, view[1] + (y - box.top - oy) / k];
 }
 
+/** A sheet point, in millimetres, as pixels from the box's top left corner: where to open something over it (stage 351). */
+export function boxPoint(view: View, box: Box, x: number, y: number): [number, number] {
+  const k = scaleIn(view, box);
+  const [ox, oy] = offset(view, box, k);
+  return [ox + (x - view[0]) * k, oy + (y - view[1]) * k];
+}
+
 const between = (a: Point, b: Point): [number, number] => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 const apart = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
