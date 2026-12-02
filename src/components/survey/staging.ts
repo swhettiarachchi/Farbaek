@@ -1,6 +1,7 @@
 /**
  * Files kept in this browser while a run needs them (stage 250, ADR 0258): what the surveyor chose on the start screen until the plan
- * is generated, and sketch photos until their read is saved, so a refresh or a dropped connection loses nothing.
+ * is generated, sketch photos until their read is saved, and a read of a description or an old plan until its review is saved or
+ * discarded (stage 353), so a refresh, a deploy or a dropped connection loses nothing.
  *
  * - **Whose:** each key carries the workspace and the signed-in person's id. On every signed-in page, entries of any other account are
  *   removed (`keepOnly`, beside the device store's own claim, ADR 0192), and signing out removes them all (`forgetAll`).
@@ -136,3 +137,5 @@ export async function forgetAll(): Promise<void> {
 export const startKey = (orgId: string, userId: string) => `start:${orgId}:${userId}`;
 /** The key for one person's sketch photos waiting to be read into one project of one workspace. */
 export const sketchesKey = (orgId: string, userId: string, projectId: string) => `sketches:${orgId}:${userId}:${projectId}`;
+/** The key for one person's read of a description or an old plan waiting for their review in one project (stage 353, ADR 0356). */
+export const reviewKey = (orgId: string, userId: string, projectId: string) => `review:${orgId}:${userId}:${projectId}`;
