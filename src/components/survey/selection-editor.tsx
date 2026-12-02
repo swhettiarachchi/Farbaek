@@ -17,7 +17,7 @@ import { DimensionEditor } from "./dimension-editor";
 import { PointEditor, TextEditor } from "./point-editor";
 
 /** The sheet's own texts, edited as fields on the Sheet tab: tapping one opens them there. */
-const SHEET_TEXTS = new Set(["title", "heading", "plan-number", "dates", "extent", "boundaries", "notes", "surveyor", "signature", "legend", "region", "scale"]);
+const SHEET_TEXTS = new Set(["title", "heading", "plan-number", "dates", "extent", "boundaries", "notes", "surveyor", "signature", "legend", "region", "scale", "statement"]);
 
 /** As many lines as a plan holds, and points on one line (the document's own limits, so a save never fails on a drawn line). */
 export const MAX_LINES = 300;
@@ -159,6 +159,10 @@ export function SelectionEditor(props: {
   onEditSheet: () => void;
   /** After something is removed: the selection goes. */
   onRemoved: () => void;
+  /** Whether it's a piece of the classic sheet that drags (stage 351). */
+  movable?: boolean;
+  /** The words last tapped in it, which open over the sheet (stage 351). */
+  changeWords?: { label: string; open: () => void } | null;
 }) {
   const { entity, doc, points, update } = props;
   const [problem, setProblem] = useState<string | null>(null);
@@ -171,10 +175,21 @@ export function SelectionEditor(props: {
   if (SHEET_TEXTS.has(entity)) {
     return (
       <div className="mt-4 grid gap-2">
-        <p className="text-sm text-ink-2">The title block&apos;s words are the plan&apos;s fields: change them on the Sheet tab, and the sheet follows.</p>
-        <button type="button" onClick={props.onEditSheet} className={buttonClasses("secondary", "sm", "w-fit")}>
-          <PencilSimpleIcon size={16} weight="bold" aria-hidden /> Edit the title block
-        </button>
+        <p className="text-sm text-ink-2">
+          {props.movable && !props.readOnly
+            ? "Drag it to move it on the sheet. Its words are the plan's fields: tap words twice to change them where they're printed, or change them on the Sheet tab."
+            : "The title block's words are the plan's fields: change them on the Sheet tab, and the sheet follows."}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {props.changeWords ? (
+            <button type="button" onClick={props.changeWords.open} className={buttonClasses("primary", "sm")}>
+              <PencilSimpleIcon size={16} weight="bold" aria-hidden /> Change {props.changeWords.label.toLowerCase()} here
+            </button>
+          ) : null}
+          <button type="button" onClick={props.onEditSheet} className={buttonClasses("secondary", "sm")}>
+            <PencilSimpleIcon size={16} weight="bold" aria-hidden /> Edit the title block
+          </button>
+        </div>
       </div>
     );
   }

@@ -48,6 +48,10 @@ export interface SceneText extends Tagged {
   slant?: number;
   /** Which of its label's places it was drawn at (ADR 0242), so a drag measures its offset from that place. */
   slot?: number;
+  /** Where a drag keeps its offset when it isn't the entity: the classic sheet's own parts, `sheet:<part>` (stage 351, ADR 0353). */
+  offsetKey?: string;
+  /** The plan's field its words come from, so they can be changed where they're printed (stage 351): `sheet.<field>`, `note:<i>`. */
+  source?: string;
 }
 
 export interface SceneCircle extends Tagged {

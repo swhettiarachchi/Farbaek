@@ -15,6 +15,7 @@ import { pruneProvenance, surveyDocumentSchema, type SurveyDocument } from "../d
 import type { SurveyPoint } from "../parcel";
 import { ASSIST_FIELD_KEY, type PlanOp } from "./ops";
 import { remapRuns } from "../lotcurves";
+import { offsetKeyForEntity } from "../sheet/entities";
 
 /** The top-level parts of a plan an application can touch. */
 type Part = "lots" | "roads" | "adjoining" | "features" | "notes" | "sheet" | "settings" | "layers" | "labelOffsets" | "provenance";
@@ -54,15 +55,17 @@ export function applyOps(base: SurveyDocument, ops: readonly PlanOp[], points: r
         break;
       }
       case "label": {
-        const cur = doc.labelOffsets[op.entity] ?? { dx: 0, dy: 0 };
+        // A piece of the classic title block moves by its piece's key, as dragging it does (stage 351 review).
+        const key = offsetKeyForEntity(op.entity);
+        const cur = doc.labelOffsets[key] ?? { dx: 0, dy: 0 };
         const slot = cur.slot ?? op.slot;
-        doc.labelOffsets[op.entity] = { dx: clamp(cur.dx + op.dx), dy: clamp(cur.dy + op.dy), ...(slot !== undefined ? { slot } : {}) };
+        doc.labelOffsets[key] = { dx: clamp(cur.dx + op.dx), dy: clamp(cur.dy + op.dy), ...(slot !== undefined ? { slot } : {}) };
         touched.push(op.entity);
         parts.add("labelOffsets");
         break;
       }
       case "label_back":
-        delete doc.labelOffsets[op.entity];
+        delete doc.labelOffsets[offsetKeyForEntity(op.entity)];
         touched.push(op.entity);
         parts.add("labelOffsets");
         break;
