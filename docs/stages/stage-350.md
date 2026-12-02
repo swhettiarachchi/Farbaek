@@ -83,6 +83,24 @@ The tests and the reader's prompt carried the real job's names (the land, its ne
 
 - `stage350.test.ts` (20 tests, 4 new), with the autosurvey, draft, AI and survey action tests (303), `tsc` with 4 GB and `eslint` on every changed file.
 
+## Checked on production again, after stage 352
+
+The five photos were read again on a fresh test copy of the job on production (build 446b7211ce16, the merge of stage 352), twice, with the same result both times, and a version was saved. The title sentence's parts, the district and province, the four sides of "bounded as follows", the extent and the statement came out as the print has them, the pattu and korale with their words. The six neighbours' labels sit on their sides, and the drain's words run along the road's leg. "Use the earlier plan it cites" gave the cited plan's number, date and surveyor and the old plan's lot letter. The gate, the edge of pavement, the well and the posts are listed to place by hand.
+
+Two faults were left, both fixed on `fix/stage-352-production-check`:
+
+- **The review said "The draft replaces the plan's 1 road"** when the photo had only named the plan's road and added labels beside its own. The line was worked out from which kinds had a drafted item, not from what would go. It now counts the plan's own lots, roads and adjoining lands that saving would drop (`replacedByDraft` in `ai-draft.ts`): none for an old plan's photo, and the ones a description's own lots and road take the place of.
+- **The buttons beside an item kept the words as first read.** After the earlier plan's values were taken, "Change the words of …" and "Take out …" still named the old ones to a screen reader. They now name the words the row shows.
+
+Seen and not changed here:
+
+- The template wrote "depicted in Plan No." where the printed plan says "in Plan No.". The owner chose the print's wording: see stage 352's notes and ADR 0355.
+- A deploy that lands while the review is open reloads the page, and the read is lost: it has to be done again. Keeping a read across a reload is its own piece of work.
+
+### Verified
+
+- `stage350.test.ts` (22 tests, 2 new, each seen to fail with the old way of counting), the autosurvey and draft tests (180), `tsc` with 4 GB and `eslint` on every changed file.
+
 ### Not verified yet
 
-- The five photos read again on production after the merge, on a fresh test copy.
+- The review's line and the buttons' names on production after the merge.

@@ -39,7 +39,7 @@ describe("words carry the field they show (stage 351)", () => {
     expect(fieldOf("Sample Korale")).toBe("sheet.korale");
     // Fixed words carry none, and the sentence reads as it did.
     expect(runs.filter((r) => r.text.includes("situated at")).every((r) => r.field === undefined)).toBe(true);
-    expect(runsText(runs)).toContain("depicted in Plan No.SAMPLE-0 dated 15.01.2020 made by A. Sample, Licensed Surveyor situated at Sample Village in Sample Pattu of Sample Korale");
+    expect(runsText(runs)).toContain("lot B in Plan No.SAMPLE-0 dated 15.01.2020 made by A. Sample, Licensed Surveyor situated at Sample Village in Sample Pattu of Sample Korale");
     // An empty field shows dots that are that field's, to fill where they're printed.
     const blank = titleSentence({ ...doc.sheet, village: "", landName: "" }, doc.lots);
     expect(blank.filter((r) => r.text === "..........").map((r) => r.field)).toEqual(["sheet.landName", "sheet.village"]);

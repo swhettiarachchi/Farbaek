@@ -300,7 +300,7 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     ft(f.x0 + f.fw * 0.5, y, regionLine(s.district, "DISTRICT"), zf.region, { anchor: "middle", entity: "region", upright: true, source: "sheet.district" });
     y -= zf.region * 0.9 * g;
     // The title sentence, centred, measured top-down into the space above.
-    const sentence = centredRuns(titleSentence(s, doc.lots, extract), f.x0 + f.fw * 0.5, 0, f.fw * 0.86, zf.description, slant);
+    const sentence = centredRuns(titleSentence(s, doc.lots, extract, doc.settings), f.x0 + f.fw * 0.5, 0, f.fw * 0.86, zf.description, slant);
     if (sentence.tooWide) tooWide = true;
     const sentenceTop = y - sentence.height;
     for (const it of sentence.items) footer.push({ ...it, y: it.y + sentenceTop, entity: "title" });

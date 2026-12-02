@@ -10,8 +10,10 @@ import type { AssistOp } from "../assistant/ops";
 import { blockOutSheet, type Division } from "../blockout";
 import { readCommand } from "../assistant/reader";
 import { crsById } from "../crs";
+import { runsText, titleSentence } from "../description";
 import { STANDARD_SCALES, settingsSchema, type SurveyDocument } from "../document";
 import { SAMPLE_POINTS, sampleDocument } from "../fixtures";
+import { profileFromPlan, profileSummary } from "../profile";
 import { computeLots } from "../lots";
 import { barMetres, PRINT_NOTE, registrationLine } from "./classic";
 import { composeSheet, overleafPages, type ComposeInput, type SurveyorDetails } from "./compose";
@@ -278,5 +280,28 @@ describe("the registration in the classic signature block (stage 352)", () => {
 
   it("is written as typed when it names itself", () => {
     expect([registrationLine("Reg. No. 1234"), registrationLine("Licence 45"), registrationLine(" 1234 ")]).toEqual(["Reg. No. 1234", "Licence 45", "Registration: 1234"]);
+  });
+});
+
+describe("the earlier plan in the title sentence, after the production check (ADR 0355)", () => {
+  const sentenceOn = (d: SurveyDocument) => texts(front(d).items).map((t) => t.text).join(" ");
+
+  it("writes \"in Plan No.\" as the printed plan does, and \"depicted in\" only when the surveyor chooses it", () => {
+    const plain = sampleDocument();
+    expect(runsText(titleSentence(plain.sheet, plain.lots, null, plain.settings))).toContain("sub division of lot B in Plan No.SAMPLE-0 dated");
+    expect(sentenceOn(plain)).not.toMatch(/\bdepicted\b/);
+    const chosen = withSettings({ depictedIn: true });
+    expect(runsText(titleSentence(chosen.sheet, chosen.lots, null, chosen.settings))).toContain("sub division of lot B depicted in Plan No.SAMPLE-0 dated");
+    expect(sentenceOn(chosen)).toMatch(/\bdepicted\b/);
+    // Stored only when on: a plan that never chose it stores nothing.
+    expect(settingsSchema.safeParse({ ...plain.settings, depictedIn: false }).success).toBe(false);
+    expect(settingsSchema.safeParse(chosen.settings).success).toBe(true);
+  });
+
+  it("is carried by an office profile made from the plan, as the other drafting choices are", () => {
+    const body = profileFromPlan(withSettings({ depictedIn: true }), null);
+    expect(body.sheet?.depictedIn).toBe(true);
+    expect(profileSummary({ id: "77777777-7777-4777-8777-777777777777", name: "P", version: 1, body, updatedAt: "" })).toContain("1 drafting choice");
+    expect(profileFromPlan(sampleDocument(), null).sheet?.depictedIn).toBeUndefined();
   });
 });

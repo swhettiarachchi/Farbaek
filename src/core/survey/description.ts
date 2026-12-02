@@ -9,7 +9,7 @@
  * The result is a list of runs, so the sheet can set land names in capitals
  * and lot suffixes raised.
  */
-import type { Lot, SheetFields } from "./document";
+import type { DrawingSettings, Lot, SheetFields } from "./document";
 import { countPhrase, dotDate } from "./formats";
 
 export interface Run {
@@ -53,11 +53,14 @@ function opening(lots: readonly Lot[], extract: Lot | null): Run[] {
   return [plain(`of ${countPhrase(n)} allotments of land marked lots `), ...lotListRuns(lots)];
 }
 
-/** "depicted in Plan No.12 dated 01.02.2003 made by …, Licensed Surveyor (Filed of record in …)", or "depicted in my Plan No. …". */
-function depicted(s: SheetFields): Run[] {
+/**
+ * "in Plan No.12 dated 01.02.2003 made by …, Licensed Surveyor (Filed of record in …)", or "in my Plan No. …", as the printed plans the
+ * sentence was checked against word it; "depicted in" when the surveyor writes it so (`depictedIn`, ADR 0355).
+ */
+function depicted(s: SheetFields, depictedIn: boolean): Run[] {
   const p = s.previousPlan;
   if (!p.number.trim()) return [];
-  const out = [plain(` depicted in ${p.mine ? "my " : ""}Plan No.`), plain(p.number.trim(), "sheet.previousPlan.number")];
+  const out = [plain(` ${depictedIn ? "depicted in" : "in"} ${p.mine ? "my " : ""}Plan No.`), plain(p.number.trim(), "sheet.previousPlan.number")];
   if (p.date.trim()) out.push(plain(" dated "), plain(dotDate(p.date), "sheet.previousPlan.date"));
   if (!p.mine) out.push(plain(" made by "), plain(orBlank(p.by), "sheet.previousPlan.by"), plain(", "), plain(p.byDesignation.trim() || "Licensed Surveyor", "sheet.previousPlan.byDesignation"));
   if (p.filing.trim()) out.push(plain(" (Filed of record in "), plain(p.filing.trim(), "sheet.previousPlan.filing"), plain(")"));
@@ -65,11 +68,11 @@ function depicted(s: SheetFields): Run[] {
 }
 
 /** The clause after "being": what the survey did. */
-function operationClause(s: SheetFields): Run[] {
+function operationClause(s: SheetFields, depictedIn: boolean): Run[] {
   if (s.operation === "custom") return [plain(orBlank(s.customClause), "sheet.customClause")];
   const parent = s.parentLots.trim();
   const lotWord = /[,&]|\band\b/.test(parent) ? "lots" : "lot";
-  const where = depicted(s);
+  const where = depicted(s, depictedIn);
   if (s.operation === "subdivision") return [plain(`resurvey of the existing boundaries & sub division of ${lotWord} `), plain(orBlank(parent), "sheet.parentLots"), ...where];
   if (s.operation === "amalgamation") return [plain(`resurvey of the existing boundaries & amalgamation of ${lotWord} `), plain(orBlank(parent), "sheet.parentLots"), ...where];
   return [plain("resurvey of the existing boundaries"), ...(parent ? [plain(` of ${lotWord} `), plain(parent, "sheet.parentLots")] : []), ...where];
@@ -87,13 +90,14 @@ function situated(s: SheetFields): Run[] {
 
 /**
  * The whole sentence. `lots` are the plan's lots in order; `extract` is the
- * one lot an extract sheet shows, or null.
+ * one lot an extract sheet shows, or null; `wording` the plan's settings, for
+ * "depicted in" before the earlier plan when the surveyor writes it so.
  */
-export function titleSentence(s: SheetFields, lots: readonly Lot[], extract: Lot | null = null): Run[] {
+export function titleSentence(s: SheetFields, lots: readonly Lot[], extract: Lot | null = null, wording: Pick<DrawingSettings, "depictedIn"> = {}): Run[] {
   const runs: Run[] = [...opening(lots, extract), plain(" called "), name(s.landName, "sheet.landName")];
   if (s.alias.trim()) runs.push(plain(" alias "), ...s.alias.split(/\s+and\s+/i).flatMap((a, i) => (i ? [plain(" and "), name(a, "sheet.alias")] : [name(a, "sheet.alias")])));
   if (s.nowKnownAs.trim()) runs.push(plain(" (Now called & known as "), name(s.nowKnownAs, "sheet.nowKnownAs"), plain(")"));
-  runs.push(plain(" being "), ...operationClause(s), plain(" "), ...situated(s));
+  runs.push(plain(" being "), ...operationClause(s, wording.depictedIn === true), plain(" "), ...situated(s));
   return merge(runs);
 }
 
