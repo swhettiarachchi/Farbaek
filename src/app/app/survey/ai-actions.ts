@@ -10,7 +10,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { applyReview, type AcceptedItem } from "@/core/survey/ai-draft";
+import { applyReview, type DraftResult } from "@/core/survey/ai-draft";
 import { saveSurveyDrawingAction } from "./actions";
 import { withSketchSurveyDate } from "@/core/survey/autosurvey/plan-details";
 import { withDrawnBoundaries } from "@/core/survey/autosurvey/boundaries";
@@ -51,7 +51,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export type SurveyDraftState =
   | { status: "idle" }
   | { status: "error"; message: string }
-  | { status: "done"; source: "ai_brief" | "ai_photo"; document: SurveyDocument; baseVersion: number; accepted: AcceptedItem[]; dropped: { what: string; why: string }[]; questions: string[]; model: string };
+  | ({ status: "done"; source: "ai_brief" | "ai_photo"; baseVersion: number; model: string } & Pick<DraftResult, "document" | "accepted" | "dropped" | "questions" | "suggestions" | "roadEdits">);
 
 const uuid = z.string().uuid();
 
@@ -122,7 +122,7 @@ export async function draftSurveyPlanAction(input: { projectId: string; baseVers
 
 /**
  * The photos or scanned PDFs of an earlier plan or deed sent with a read (stage 296), checked by their own bytes: each a JPEG, PNG or
- * WebP photo within its size, or a PDF within its own; at most three, and within what one request carries together.
+ * WebP photo within its size, or a PDF within its own; at most six (stage 350), and within what one request carries together.
  */
 async function scansOf(form: FormData, what: string): Promise<{ images: ReadRequest["images"] } | { error: string }> {
   const files = form.getAll("photo").filter((f): f is File => typeof f === "object" && f !== null && "arrayBuffer" in f);
@@ -174,13 +174,18 @@ export async function readTitleIntoPlanAction(form: FormData): Promise<TitleRead
   if ("error" in p) return { status: "error", message: p.error };
   const r = await readSurveyPhotos(p.ai.deps, p.source, { ...p.common, images });
   if (!r.ok) return { status: "error", message: r.message };
-  if (r.value.accepted.length === 0) return { status: "done", message: "Nothing on the deed or old plan could be read into the title, so the plan wasn't changed.", version: baseVersion, filled: 0 };
+  // Only differences from what the surveyor typed, or only things to place (stage 350 review), still count: the list is kept, and the
+  // differences are said, to be taken on the Draft step's review.
+  const differs = r.value.suggestions?.length ?? 0;
+  const listed = r.value.document.detailsRead !== p.data.drawing.document.detailsRead;
+  const differSaid = differs > 0 ? ` ${differs} ${differs === 1 ? "detail differs" : "details differ"} from what you typed: read the old plan on the Draft step to compare and choose.` : "";
+  if (r.value.accepted.length === 0 && !listed) return { status: "done", message: `Nothing on the deed or old plan could be read into the plan, so it wasn't changed.${differSaid}`, version: baseVersion, filled: 0 };
   // Everything read kept, nothing yet confirmed: the same plan the Draft step saves when the surveyor keeps it all.
   const reviewed = applyReview(p.data.drawing.document, r.value, { removed: new Set(), confirmed: new Set() });
   const n = r.value.accepted.length;
-  const saved = await saveSurveyDrawingAction({ projectId, baseVersion, document: reviewed, note: `Title read from a photo of the deed or an old plan: ${n} ${n === 1 ? "fact" : "facts"}` });
+  const saved = await saveSurveyDrawingAction({ projectId, baseVersion, document: reviewed, note: `Details read from a photo of the deed or an old plan: ${n}` });
   if (saved.status !== "done" || saved.version === undefined) return { status: "error", message: saved.status === "error" ? saved.message : "The title couldn't be saved." };
-  return { status: "done", message: `${n} ${n === 1 ? "fact" : "facts"} read into the title from the deed or old plan, each waiting for you to confirm it.`, version: saved.version, filled: n };
+  return { status: "done", message: `${n} ${n === 1 ? "detail" : "details"} read from the deed or old plan and put on the plan, each waiting for you to confirm it.${differSaid}`, version: saved.version, filled: n };
 }
 
 export type SketchReadState = { status: "idle" } | { status: "error"; message: string } | { status: "done"; message: string; version: number; readings: number; unreadable: number; drawn?: number; questions?: number };

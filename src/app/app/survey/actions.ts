@@ -659,7 +659,8 @@ export async function setKeptAsSurveyedAction(input: { projectId: string; baseVe
   const left = input.key.startsWith("left:");
   const notJoined = input.key.startsWith("join:");
   const leftOff = input.key.startsWith("clitch:");
-  const note = `${input.keep ? (left ? "Left out" : notJoined ? "Not joined" : leftOff ? "Left off" : "Kept as surveyed") : "To check again"}: ${finding.message}`.slice(0, 200);
+  const placed = input.key.startsWith("place:");
+  const note = `${input.keep ? (left ? "Left out" : notJoined ? "Not joined" : leftOff ? "Left off" : placed ? "Placed or not needed" : "Kept as surveyed") : "To check again"}: ${finding.message}`.slice(0, 200);
   const next = tidy(pruneProvenance(doc), data);
   if (!surveyDocumentSchema.safeParse(next).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
   const r = await surveyStore.saveDrawing(g.w.admin, g.w.actor, { projectId: input.projectId, baseVersion: input.baseVersion, document: next, note });

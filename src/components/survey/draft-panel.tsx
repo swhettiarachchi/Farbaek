@@ -1,10 +1,12 @@
 "use client";
 
-import { CameraIcon, CheckCircleIcon, CircleNotchIcon, FileTextIcon, FloppyDiskIcon, PenNibIcon, QuestionIcon, TrashIcon, WarningCircleIcon, XIcon } from "@/components/icons";
+import { CameraIcon, CheckCircleIcon, CircleNotchIcon, FileTextIcon, FloppyDiskIcon, MapPinSimpleIcon, PenNibIcon, PencilSimpleIcon, QuestionIcon, TrashIcon, WarningCircleIcon, XIcon } from "@/components/icons";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { applyReview, itemsInReview, rawTokens, type AcceptedItem } from "@/core/survey/ai-draft";
+import { applyReview, editableKey, itemWords, itemsInReview, rawTokens, withEdits, type AcceptedItem } from "@/core/survey/ai-draft";
+import { sideWords } from "@/core/survey/autosurvey/details-placement";
+import { itemLabel } from "@/core/survey/compare";
 import { lotName, type SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { buildPlan } from "@/core/survey/view";
@@ -13,13 +15,14 @@ import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
 import { Card, CardTitle } from "@/components/app/primitives";
 import { ReportResult } from "@/components/tasks/report-result";
 import { buttonClasses } from "@/components/ui/button";
-import { LABEL_CLASSES, textareaClasses } from "@/components/ui/field";
+import { LABEL_CLASSES, inputClasses, textareaClasses } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { shrink } from "./photo";
 import { SheetSvg } from "./sheet-svg";
 
 const BRIEF_MAX = 4_000;
-const PHOTO_MAX = 3;
+/** Photos of an old plan or deed at a time (PHOTO_LIMITS.count): a plan is often photographed in parts. */
+const PHOTO_MAX = 6;
 /** A scanned PDF's size, as the server takes it (PHOTO_LIMITS.pdfBytes). */
 const PDF_MAX = 3_000_000;
 /** Everything in one read, as the server takes it (PHOTO_LIMITS.totalBytes), under the 6 MB a request carries. */
@@ -55,6 +58,16 @@ interface Photo {
 const KIND_ORDER = ["lot", "road", "adjoining", "sheet", "notes"] as const;
 const KIND_TITLES: Record<(typeof KIND_ORDER)[number], string> = { lot: "Lots", road: "Roads", adjoining: "Adjoining lands", sheet: "Title and boundaries", notes: "Notes" };
 const kindOf = (key: string): (typeof KIND_ORDER)[number] => (key.startsWith("lot:") ? "lot" : key.startsWith("road:") ? "road" : key.startsWith("adjoining:") ? "adjoining" : key === "notes" ? "notes" : "sheet");
+/** A read of an old plan or deed, grouped by where each detail goes on the new plan (stage 350). */
+const PLACE_ORDER = ["title", "bounded", "drawing"] as const;
+const PLACE_TITLES: Record<(typeof PLACE_ORDER)[number], string> = { title: "Title", bounded: "Bounded as follows", drawing: "On the drawing" };
+const placeOf = (key: string): (typeof PLACE_ORDER)[number] => (key.startsWith("sheet.boundaries.") ? "bounded" : key.startsWith("sheet.") || key === "notes" ? "title" : "drawing");
+const TO_PLACE_HOW: Record<"gate" | "well" | "building" | "note", string> = {
+  gate: "Place it from the Symbols tab beside the drawing on the Plan step.",
+  well: "Place it from the Symbols tab beside the drawing on the Plan step.",
+  building: "Draw it from its surveyed corners, if this survey measured it.",
+  note: "Add it as a note on the Plan step if it belongs on the new plan.",
+};
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export function DraftPanel(props: DraftPanelProps) {
@@ -66,6 +79,10 @@ export function DraftPanel(props: DraftPanelProps) {
   const [result, setResult] = useState<Done | null>(null);
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
   const [confirmed, setConfirmed] = useState<ReadonlySet<string>>(new Set());
+  // Suggestions taken, and the surveyor's own words for items, before saving (stage 350).
+  const [adopted, setAdopted] = useState<ReadonlySet<string>>(new Set());
+  const [edits, setEdits] = useState<Readonly<Record<string, string>>>({});
+  const [editing, setEditing] = useState<{ key: string; value: string } | null>(null);
   const [running, startRunning] = useTransition();
   const [saving, startSaving] = useTransition();
   const [which, setWhich] = useState<"draft" | "read" | null>(null);
@@ -87,8 +104,8 @@ export function DraftPanel(props: DraftPanelProps) {
     return { known: found.size, unknown };
   }, [brief, props.points]);
 
-  const review = useMemo(() => ({ removed, confirmed }), [removed, confirmed]);
-  const proposal = useMemo(() => (result ? applyReview(props.document, result, review) : null), [result, props.document, review]);
+  const review = useMemo(() => ({ removed, confirmed, adopted }), [removed, confirmed, adopted]);
+  const proposal = useMemo(() => (result ? withEdits(applyReview(props.document, result, review), edits) : null), [result, props.document, review, edits]);
   const preview = useMemo(() => (proposal ? buildPlan({ points: props.points, document: proposal, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: null, approval: null }) : null), [proposal, props.points, props.crsId, props.crsConfirmation]);
 
   const take = (r: SurveyDraftState) => {
@@ -97,6 +114,9 @@ export function DraftPanel(props: DraftPanelProps) {
     setResult(r);
     setRemoved(new Set());
     setConfirmed(new Set());
+    setAdopted(new Set());
+    setEdits({});
+    setEditing(null);
     setError(null);
   };
 
@@ -157,7 +177,7 @@ export function DraftPanel(props: DraftPanelProps) {
   const save = () => {
     if (!proposal || !result) return;
     startSaving(async () => {
-      const note = result.source === "ai_brief" ? "Drafted from your description" : "Title read from a photo";
+      const note = result.source === "ai_brief" ? "Drafted from your description" : "Details read from an old plan or deed";
       const r = await saveSurveyDrawingAction({ projectId: props.projectId, baseVersion: result.baseVersion, document: proposal, note });
       if (r.status === "error") return setError(r.message);
       router.push(`/app/survey/${props.projectId}?step=plan`);
@@ -169,11 +189,21 @@ export function DraftPanel(props: DraftPanelProps) {
     setResult(null);
     setRemoved(new Set());
     setConfirmed(new Set());
+    setAdopted(new Set());
+    setEdits({});
+    setEditing(null);
   };
 
   if (result && proposal) {
     const items = itemsInReview(result, proposal, review);
-    const groups = KIND_ORDER.map((k) => ({ kind: k, items: items.filter((a) => kindOf(a.key) === k) })).filter((g) => g.items.length > 0);
+    const fromPhoto = result.source === "ai_photo";
+    // A photo's read is grouped by where each detail goes; a description's by what it is.
+    const groups = fromPhoto
+      ? PLACE_ORDER.map((k) => ({ kind: k, title: PLACE_TITLES[k], items: items.filter((a) => placeOf(a.key) === k) })).filter((g) => g.items.length > 0)
+      : KIND_ORDER.map((k) => ({ kind: k, title: KIND_TITLES[k], items: items.filter((a) => kindOf(a.key) === k) })).filter((g) => g.items.length > 0);
+    const suggestions = result.suggestions ?? [];
+    const toPlace = proposal.detailsRead?.toPlace ?? [];
+    const legend = proposal.detailsRead?.legend ?? [];
     const drafted = (prefix: string) => new Set(result.accepted.filter((a) => a.key.startsWith(prefix)).map((a) => a.key.slice(prefix.length)));
     const draftedLots = drafted("lot:");
     const draftedRoads = drafted("road:");
@@ -186,10 +216,53 @@ export function DraftPanel(props: DraftPanelProps) {
     const page = preview?.sheet.pages[0];
     const row = (a: AcceptedItem) => {
       const checked = proposal.provenance[a.key]?.reviewed === true;
+      const canEdit = fromPhoto && editableKey(a.key);
+      // A title field said as its name and its words now, so a change shows at once; a label or a word as read, with its words now.
+      const name = canEdit && a.key.startsWith("sheet.") ? itemLabel(a.key) : null;
+      const words = canEdit ? itemWords(proposal, a.key) : "";
+      const shown = name ? `${name}: ${words}` : edits[a.key] ? a.label.replace(itemWords(result.document, a.key), words) : a.label;
+      if (editing?.key === a.key)
+        return (
+          <li key={a.key} className="grid gap-2 rounded-sm bg-canvas-2 p-3 ring-1 ring-line">
+            <label className="grid gap-1.5">
+              <span className={LABEL_CLASSES}>{name ?? "Its words"}</span>
+              <input
+                autoFocus
+                value={editing.value}
+                onChange={(e) => setEditing({ key: a.key, value: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && editing.value.trim()) {
+                    setEdits((m) => ({ ...m, [a.key]: editing.value }));
+                    setEditing(null);
+                  }
+                  if (e.key === "Escape") setEditing(null);
+                }}
+                className={inputClasses()}
+              />
+            </label>
+            <span className="flex flex-wrap gap-2">
+              <button type="button" disabled={!editing.value.trim()} onClick={() => (setEdits((m) => ({ ...m, [a.key]: editing.value })), setEditing(null))} className={buttonClasses("primary", "sm")}>
+                <CheckCircleIcon size={16} weight="bold" aria-hidden />
+                Use these words
+              </button>
+              <button type="button" onClick={() => setEditing(null)} className={buttonClasses("ghost", "sm")}>
+                Cancel
+              </button>
+            </span>
+          </li>
+        );
       return (
         <li key={a.key} className="grid gap-2 rounded-sm bg-canvas-2 p-3 ring-1 ring-line sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-          <span className="min-w-0 break-words text-sm text-ink">{a.label}</span>
+          <span className="grid min-w-0 gap-0.5">
+            <span className="break-words text-sm text-ink">{shown}</span>
+            {fromPhoto && a.evidence && a.evidence !== words ? <span className="break-words text-sm text-ink-3">Read as: {a.evidence}</span> : null}
+          </span>
           <span className="flex flex-wrap items-center gap-2">
+            {canEdit ? (
+              <button type="button" aria-label={`Change the words of ${a.label}`} onClick={() => setEditing({ key: a.key, value: words })} className={buttonClasses("ghost", "icon")}>
+                <PencilSimpleIcon size={16} weight="bold" aria-hidden />
+              </button>
+            ) : null}
             {checked ? (
               <StatusBadge status="done" label="Checked" />
             ) : (
@@ -198,7 +271,15 @@ export function DraftPanel(props: DraftPanelProps) {
                 Looks right
               </button>
             )}
-            <button type="button" aria-label={`Take out ${a.label}`} onClick={() => setRemoved((s) => new Set(s).add(a.key))} className={buttonClasses("ghost", "icon")}>
+            <button
+              type="button"
+              aria-label={`Take out ${a.label}`}
+              onClick={() => {
+                setRemoved((s) => new Set(s).add(a.key));
+                setEdits((m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== a.key)));
+              }}
+              className={buttonClasses("ghost", "icon")}
+            >
               <TrashIcon size={16} weight="bold" aria-hidden />
             </button>
           </span>
@@ -217,11 +298,63 @@ export function DraftPanel(props: DraftPanelProps) {
           <div className="grid content-start gap-5">
             {groups.length === 0 ? <p className="text-sm text-ink-2">Nothing from the draft is left. Discard it, or draft again.</p> : null}
             {groups.map((g) => (
-              <section key={g.kind} aria-label={KIND_TITLES[g.kind]} className="grid gap-2">
-                <h3 className="text-sm font-medium text-ink">{KIND_TITLES[g.kind]}</h3>
+              <section key={g.kind} aria-label={g.title} className="grid gap-2">
+                <h3 className="text-sm font-medium text-ink">{g.title}</h3>
                 <ul className="grid gap-2">{g.items.map(row)}</ul>
               </section>
             ))}
+
+            {suggestions.length > 0 ? (
+              <section aria-label="Differs from the plan" className="grid gap-2">
+                <h3 className="text-sm font-medium text-ink">Differs from the plan</h3>
+                <p className="text-sm text-ink-3">What you typed or checked stays as it is. Take the old plan&apos;s words only where they&apos;re right.</p>
+                <ul className="grid gap-2">
+                  {suggestions.map((sug) => {
+                    const taken = adopted.has(sug.key);
+                    return (
+                      <li key={sug.key} className="grid gap-2 rounded-sm bg-canvas-2 p-3 ring-1 ring-line sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                        <span className="min-w-0 break-words text-sm text-ink-2">
+                          <span className="text-ink">{sug.label}.</span> The plan has &ldquo;{sug.current}&rdquo;; the old plan says &ldquo;{sug.value}&rdquo;.
+                        </span>
+                        <button
+                          type="button"
+                          aria-pressed={taken}
+                          aria-label={`Use the old plan's ${sug.label.toLowerCase()}`}
+                          onClick={() => setAdopted((s) => { const n = new Set(s); if (taken) n.delete(sug.key); else n.add(sug.key); return n; })}
+                          className={buttonClasses(taken ? "primary" : "secondary", "sm")}
+                        >
+                          {taken ? <CheckCircleIcon size={16} weight="fill" aria-hidden /> : null}
+                          {taken ? "The old plan's words" : "Use the old plan's"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ) : null}
+
+            {toPlace.length > 0 ? (
+              <section aria-label="To place yourself" className="grid gap-2">
+                <h3 className="text-sm font-medium text-ink">To place yourself</h3>
+                <p className="text-sm text-ink-3">Where these stand isn&apos;t measured, so Farbaek doesn&apos;t place them. The plan keeps this list for you.</p>
+                <ul className="grid gap-1.5 text-sm text-ink-2">
+                  {toPlace.map((t, i) => (
+                    <li key={i} className="flex items-start gap-2">
+                      <MapPinSimpleIcon size={16} weight="bold" className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
+                      <span>
+                        <span className="text-ink">{t.text}</span>, {t.side === "inside" ? "inside the land" : t.side === "unsure" ? "on the old plan" : `on ${sideWords(t.side)}`}. {TO_PLACE_HOW[t.kind]}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
+            {legend.length > 0 ? (
+              <p className="text-sm text-ink-3">
+                The old plan&apos;s Reference: {legend.map((l) => `${l.code} ${l.meaning}`).join(", ")}. The new plan&apos;s Reference lists the codes it uses.
+              </p>
+            ) : null}
 
             {result.questions.length > 0 ? (
               <section aria-label="What the draft still needs" className="grid gap-2">
@@ -271,7 +404,7 @@ export function DraftPanel(props: DraftPanelProps) {
           </p>
         ) : null}
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-line pt-4">
-          <button type="button" onClick={save} disabled={saving || groups.length === 0} className={buttonClasses("primary", "md")}>
+          <button type="button" onClick={save} disabled={saving || (groups.length === 0 && adopted.size === 0 && proposal.detailsRead === props.document.detailsRead)} className={buttonClasses("primary", "md")}>
             {saving ? <CircleNotchIcon size={16} weight="bold" className="motion-safe:animate-spin" aria-hidden /> : <FloppyDiskIcon size={16} weight="bold" aria-hidden />}
             Save as version {result.baseVersion + 1}
           </button>

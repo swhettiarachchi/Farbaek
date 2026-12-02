@@ -9,6 +9,7 @@ import type { HabitStyle } from "./sketchintel/classify";
 import { accountFinding } from "./sketchintel/account";
 import { fitArc } from "./arcs";
 import { sketchCheckFindings, sketchInkFindings } from "./sketchintel/verify";
+import { sideWords } from "./autosurvey/details-placement";
 import { neighbourFindings } from "./sketchintel/neighbours";
 import { cornerFits, neighbours } from "./construct";
 import { clitchFindings } from "./clitch-checks";
@@ -602,6 +603,18 @@ export function checkSurvey(input: QcInput): Finding[] {
   out.push(...sketchCheckFindings(doc, points));
   // The pen ink measured along the lines drawn from the sketch (stage 347, ADR 0349): a line with bare paper where it was read, said.
   out.push(...sketchInkFindings(doc, points));
+  // What an old plan or deed shows that waits for the surveyor to place (stage 350, ADR 0352): said until it's placed or set aside.
+  for (const [i, t] of (doc.detailsRead?.toPlace ?? []).entries()) {
+    const key = `place:${i}`;
+    // Kept as a note of its own, so the answer stays with the plan (stage 350 review: an answer no check carries is dropped on save).
+    if (kept.has(key)) {
+      out.push({ code: "DETAILS_PLACED", severity: "information", message: `Placed, or not needed: ${t.text} from the old plan.`, target: { kind: "project" }, action: "Nothing to do, unless you want to look again.", blocks: [], keep: { key, kept: true } });
+      continue;
+    }
+    const where = t.side === "inside" ? "inside the land" : t.side === "unsure" ? "" : `on ${sideWords(t.side)}`;
+    const how = t.kind === "gate" || t.kind === "well" ? "Place it from the Symbols tab beside the drawing." : t.kind === "building" ? "Draw it from its surveyed corners, if this survey measured it." : "Add it as a note if it belongs on the new plan.";
+    out.push({ code: "DETAILS_TO_PLACE", severity: "information", message: `The old plan shows ${t.text}${where ? ` ${where}` : ""}. Farbaek doesn't place it, since where it stands isn't measured.`, target: { kind: "project" }, action: how, blocks: [], keep: { key, kept: false } });
+  }
   // Neighbours' lines the sketch draws that the plan leaves off, as a plan shows only the boundary (stage 336, ADR 0339): said.
   out.push(...neighbourFindings(doc, points));
   // Farbaek's own audit of the lots it drew (stage 313, ADR 0317): a lot the evidence says can't be right is a must-fix.

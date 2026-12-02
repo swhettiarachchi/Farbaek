@@ -15,10 +15,10 @@ import { z } from "zod";
 import { DRAFT_FIELDS, FIELD_KEY } from "../ai-draft";
 import { FEATURE_LAYERS, LAYER_IDS, type Adjoining, type DrawingFeature, type LayerId, type Lot, type Road, type SurveyDocument } from "../document";
 
-/** The title fields the assistant may fill: the drafter's, and the plan's date, divisional secretariat, statement and remarks. */
-export const ASSIST_FIELDS = [...DRAFT_FIELDS, "planDate", "dsDivision", "statement", "remarks"] as const;
+/** The title fields the assistant may fill: the drafter's (with the divisional secretariat, statement and remarks since stage 350), and the plan's date. */
+export const ASSIST_FIELDS = [...DRAFT_FIELDS, "planDate"] as const;
 export type AssistField = (typeof ASSIST_FIELDS)[number];
-export const ASSIST_FIELD_KEY: Record<AssistField, string> = { ...FIELD_KEY, planDate: "sheet.planDate", dsDivision: "sheet.dsDivision", statement: "sheet.statement", remarks: "sheet.remarks" };
+export const ASSIST_FIELD_KEY: Record<AssistField, string> = { ...FIELD_KEY, planDate: "sheet.planDate" };
 
 /** Points named in the words ("points 1 to 5"), picked on the sheet ("these points"), or none. */
 const PointQuote = z.object({ from: z.enum(["words", "selection", "none"]), quote: z.string() });

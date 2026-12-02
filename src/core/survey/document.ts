@@ -161,6 +161,10 @@ export function legIndex(lot: Pick<Lot, "points">, from: string, to: string): nu
   return lot.points.findIndex((id, k) => (id === from && lot.points[(k + 1) % n] === to) || (id === to && lot.points[(k + 1) % n] === from));
 }
 
+/** Where a detail is on an old plan, by its north arrow (stage 350): one of eight ways round the land, inside it, or unsure. */
+export const DETAIL_SIDES = ["north", "north_east", "east", "south_east", "south", "south_west", "west", "north_west", "inside", "unsure"] as const;
+export type DetailSide = (typeof DETAIL_SIDES)[number];
+
 export const OPERATIONS = ["resurvey", "subdivision", "amalgamation", "custom"] as const;
 export type Operation = (typeof OPERATIONS)[number];
 
@@ -449,6 +453,18 @@ export const surveyDocumentSchema = z.object({
         .refine((l) => new Set(l.map((s) => s.id)).size === l.length, "Each placed symbol has its own id."),
     })
     .optional(),
+  /**
+   * What an old plan or deed shows that Farbaek can't put on the plan itself (stage 350, ADR 0352): a gate, a well or a building where it
+   * stands isn't measured, so each waits for the surveyor to place it; and the old plan's Reference, kept to look at. Absent until
+   * a read finds any, so earlier plans and approvals are unchanged. What a read could place is on the plan, waiting for confirmation.
+   */
+  detailsRead: z
+    .strictObject({
+      at: text(40),
+      toPlace: z.array(z.strictObject({ kind: z.enum(["gate", "well", "building", "note"]), text: text(120).pipe(z.string().min(1)), side: z.enum(DETAIL_SIDES) })).max(20),
+      legend: z.array(z.strictObject({ code: text(12).pipe(z.string().min(1)), meaning: text(60) })).max(40),
+    })
+    .optional(),
   /** How the crew writes line codes (grammar.ts, ADR 0243). Left out of the approval hash while Farbaek's, so earlier approvals stand. */
   grammar: z.enum(GRAMMARS).default("farbaek"),
   /** Which member's surveyor profile fills the surveyor block. */
@@ -592,6 +608,8 @@ export function provenanceLive(doc: SurveyDocument, key: string): boolean {
   if (key.startsWith("feature:")) return has("feature:", doc.features);
   if (key.startsWith("symbol:")) return has("symbol:", doc.symbols ?? []);
   if (key.startsWith("clitch:")) return has("clitch:", doc.clitches ?? []);
+  // Words on the plan an old plan's read put there (stage 350): a mark only while the words are on the plan.
+  if (key.startsWith("text:")) return has("text:", doc.texts ?? []);
   return true;
 }
 

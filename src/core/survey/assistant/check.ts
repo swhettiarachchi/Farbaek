@@ -31,6 +31,7 @@ export const OP_LIMIT = { voice: 12, typed: 30 } as const;
 /** The document's own limits, so a checked change always saves. */
 const MAX = { lots: 60, roads: 20, adjoining: 80, features: 300, notes: 10, note: 300, lotNote: 80, roadName: 80, direction: 60, adjoiningText: 200, code: 12 } as const;
 const FIELD_MAX: Partial<Record<AssistField, number>> = {
+  previousPlanByDesignation: 60,
   planNumber: 40,
   landName: 120,
   alias: 160,
