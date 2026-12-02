@@ -45,11 +45,14 @@ Seen and left: two tabs on one project share the one kept review (ADR 0356 says 
   - a kept value of an unknown format was put away with its line;
   - no console errors from the page.
 
+## Checked on production
+
+On build 85222f8b0282 (the merge of this stage), signed in, on a test copy of a real job (version 3):
+
+- **A real read kept across a reload:** the five photos of a printed plan read into a review of 14 items; the land's name marked right and "Use the earlier plan it cites" pressed; the review kept in the browser at once, with both choices. After a reload it came back as left: the fold opened, the page at the review, the focus on "Brought back as you left it", the land's name still checked and the earlier plan still used.
+- **A save that fails as a deploy makes it** (the browser's request for the save refused on purpose): no error page, the review on screen, the message and "Reload the page"; the review kept with its save marked as on its way. "Reload the page" brought it back with both choices.
+- **Discarding it** emptied the store of the review (the sketches kept for the job stayed), and the page opened clean on version 3 with no line. Nothing was saved to the test copy.
+
 ## Not verified yet
 
-- On production, signed in, after the merge: a real read kept across a reload, and a save that fails while a deploy lands.
 - The private-window path (nothing kept, no reload offered) in a browser; its words follow the store's own answer.
-
-## Next
-
-- Check it on production after the merge.

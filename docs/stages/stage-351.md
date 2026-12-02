@@ -58,9 +58,9 @@ A reviewer who hadn't seen the work read the change and found ten things. Every 
 
 On a test copy of a real job on production (build 446b7211ce16, after stage 352 merged): a title piece's words changed in place (a tap selects the piece, and "Change … here" opens its field over the words), then put back with undo; the scale piece dragged right, its scale bar moving to the scale line's left and staying inside the frame (stage 352).
 
-## Not verified yet
+## A moved piece in the PDF (after stage 353)
 
-- A PDF printed with a moved piece. The test copy's PDF was refused, rightly, because its lot's area is doubted, so this waits for a plan whose checks pass.
+The test copy's PDF is refused, rightly, because its lot's area is doubted, so a moved piece couldn't be printed from it. `pdf.test.ts` now prints the sample plan twice, as it is and with the statement dragged 5 mm to the right, and reads both PDFs' bytes: the statement's words are 5 mm (in points) to the right at the same height, the same glyphs, and no other text moved. The test fails with the piece left where it was, and with a second piece moved as well.
 
 ## Next
 
