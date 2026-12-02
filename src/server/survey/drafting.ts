@@ -26,7 +26,7 @@ export const BRIEF_LIMITS = { min: 20, max: 4_000 } as const;
  * Photos or scans of an earlier plan or deed: a photo as the browser shrank it, or a scanned PDF as it is (stage 296), within the 6 MB a
  * server action carries.
  */
-export const PHOTO_LIMITS = { count: 3, bytes: 1_800_000, pdfBytes: 3_000_000, pdfPages: 10, totalBytes: 5_500_000 } as const;
+export const PHOTO_LIMITS = { count: 6, bytes: 1_800_000, pdfBytes: 3_000_000, pdfPages: 10, totalBytes: 5_500_000 } as const;
 
 export interface SurveyDraftDeps {
   recordAiDraft(input: { orgId: string; actor: string; projectId: string; operation: "survey_draft" | "survey_read"; model: string; accepted: number; dropped: number; questions: number }): Promise<RpcResult<null>>;
@@ -145,7 +145,7 @@ export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDra
     source,
     { ...input, operation: "survey_read", promptTokens: approxTokens(SURVEY_READ_PROMPT) + approxTokens(surveyReadMessage()) + SURVEY_READ_TOKENS_PER_IMAGE * pages.reduce((a, b) => a + b, 0), manual: MANUAL_SURVEY_READ },
     (d) => d.read({ images: input.images }),
-    (o) => acceptDraft(o.output, { document: input.document, points: input.points, source: "ai_photo", brief: "" }),
+    (o) => acceptDraft(o.output, { document: input.document, points: input.points, source: "ai_photo", brief: "", now: new Date() }),
   );
 }
 

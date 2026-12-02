@@ -62,6 +62,8 @@ export function itemOf(doc: SurveyDocument, key: string): { label: string; step:
     const on = leg?.code ? ` on the ${leg.code} line` : leg?.kind === "building" ? " on a building's side" : leg?.kind === "lot" ? " on a lot's side" : "";
     return { label: `A ${c?.kind === "half" ? "half" : "full"} clitch${on} ${id.startsWith("sk-") ? "read from the sketch" : "on the plan"}`, step: "plan" };
   }
+  // Words on the plan read from an old plan (stage 350).
+  if (kind === "text") return { label: `Words on the plan: ${(doc.texts ?? []).find((t) => t.id === id)?.text ?? ""}`, step: "plan" };
   if (key === "notes") return { label: "The notes", step: "plan" };
   if (key === "codes") return { label: "The code list", step: "plan" };
   if (key.startsWith("sheet.")) return { label: itemLabel(key) ?? "A title field", step: "plan" };

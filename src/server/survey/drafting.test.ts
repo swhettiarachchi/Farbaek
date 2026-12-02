@@ -143,12 +143,12 @@ describe("reading an old plan from photos", () => {
     expect(r.value.document.provenance["sheet.district"]).toEqual({ source: "ai_photo", reviewed: false });
   });
 
-  it("takes one to three photos of a sensible size", async () => {
+  it("takes one to six photos of a sensible size (stage 350: an old plan is often photographed in parts)", async () => {
     const f = fakeDeps();
     const create = () => fakeDrafter({ ok: true, output: OUTPUT, usage });
     expect(await readSurveyPhotos(f.deps, { family: "anthropic", create }, { ...common, images: [] })).toMatchObject({ ok: false, code: "INVALID_REQUEST" });
-    const four = Array.from({ length: 4 }, () => ({ mediaType: "image/jpeg" as const, data: jpeg }));
-    expect(await readSurveyPhotos(f.deps, { family: "anthropic", create }, { ...common, images: four })).toMatchObject({ ok: false, code: "INVALID_REQUEST" });
+    const seven = Array.from({ length: 7 }, () => ({ mediaType: "image/jpeg" as const, data: jpeg }));
+    expect(await readSurveyPhotos(f.deps, { family: "anthropic", create }, { ...common, images: seven })).toMatchObject({ ok: false, code: "INVALID_REQUEST" });
     expect(f.calls).toEqual([]);
   });
 

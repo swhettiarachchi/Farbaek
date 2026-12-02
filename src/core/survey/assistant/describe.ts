@@ -56,6 +56,7 @@ export const FIELD_NAMES: Record<AssistField, string> = {
   previousPlanBy: "Earlier plan by",
   previousPlanMine: "Earlier plan is mine",
   previousPlanFiling: "Earlier plan filed as",
+  previousPlanByDesignation: "Earlier plan's surveyor title",
   village: "Village",
   pattu: "Pattu",
   korale: "Korale",

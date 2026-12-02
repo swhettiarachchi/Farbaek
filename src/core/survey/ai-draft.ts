@@ -21,8 +21,9 @@
  * anything is shown, and the document is validated again on save.
  */
 import { z } from "zod";
-import { emptySheetFields, legIndex, pruneProvenance, type Adjoining, type Lot, type ProvenanceSource, type Road, type SurveyDocument } from "./document";
+import { DEFAULT_STATEMENT, DETAIL_SIDES, emptySheetFields, legIndex, pruneProvenance, type Adjoining, type Lot, type ProvenanceSource, type Road, type SurveyDocument } from "./document";
 import { computeParcel, type SurveyPoint } from "./parcel";
+import { PLACED_KINDS, placeDetails, type PlacedDetail } from "./autosurvey/details-placement";
 
 /** The title fields the assistant may fill, by name. Values are text as written. */
 export const DRAFT_FIELDS = [
@@ -43,6 +44,10 @@ export const DRAFT_FIELDS = [
   "district",
   "province",
   "gnDivision",
+  "dsDivision",
+  "previousPlanByDesignation",
+  "statement",
+  "remarks",
   "boundaryNorth",
   "boundaryEast",
   "boundarySouth",
@@ -91,6 +96,19 @@ export const DraftOutputSchema = z.object({
   fields: z.array(z.object({ field: z.enum(DRAFT_FIELDS), value: z.string(), evidence: z.string() })),
   notes: z.array(z.object({ text: z.string(), evidence: z.string() })),
   questions: z.array(z.string()).describe("What the brief doesn't say that the plan needs, as short questions to the surveyor"),
+  placed: z
+    .array(
+      z.object({
+        kind: z.enum(PLACED_KINDS).describe("neighbour: what adjoins the land on a side; road: a road's name; road_from and road_to: the direction texts at a road's ends; words: other words written along a side, such as a drain's; gate, well, building: something standing on or by the land; note: any other note"),
+        text: z.string().describe("Its words as the new plan would write them, in English"),
+        side: z.enum(DETAIL_SIDES).describe("Where it is round the land by the old plan's north arrow, inside it, or unsure"),
+        order: z.string().describe("Its place along that side going clockwise round the land, as a figure (1 first), or empty when the old plan doesn't show it"),
+        evidence: z.string().describe("What you read, as printed, in its own language"),
+      }),
+    )
+    .optional()
+    .describe("Every detail an old plan draws or a deed states that has a place on the plan, empty for a brief"),
+  legend: z.array(z.object({ code: z.string(), meaning: z.string() })).optional().describe("The old plan's Reference, each code and its meaning as printed, empty for a brief"),
 });
 export type DraftOutput = z.infer<typeof DraftOutputSchema>;
 
@@ -99,6 +117,8 @@ export interface AcceptedItem {
   key: string;
   /** What it is, in words, for the review list. */
   label: string;
+  /** What the reader read for it, as printed (stage 350): a name spelled in English letters can be checked against its original. */
+  evidence?: string;
 }
 
 export interface DraftResult {
@@ -106,6 +126,13 @@ export interface DraftResult {
   accepted: AcceptedItem[];
   dropped: { what: string; why: string }[];
   questions: string[];
+  /**
+   * From a photo (stage 350): a field the surveyor typed or confirmed is never overwritten. Where the photo says otherwise, it's offered,
+   * by its key, to take in one press.
+   */
+  suggestions?: { key: string; label: string; value: string; current: string }[];
+  /** Roads whose words a photo filled (stage 350): taking one out of the review puts the road's words back, never the road. */
+  roadEdits?: string[];
 }
 
 /** Lower case, Unicode-normalised, quotes and punctuation as spaces, runs of space as one: so a quote matches however it was typed. */
@@ -172,6 +199,10 @@ const FIELD_LABELS: Record<DraftField, string> = {
   district: "District",
   province: "Province",
   gnDivision: "GN division",
+  dsDivision: "DS division",
+  previousPlanByDesignation: "Its surveyor's title",
+  statement: "Statement",
+  remarks: "Remarks",
   boundaryNorth: "North by",
   boundaryEast: "East by",
   boundarySouth: "South by",
@@ -200,6 +231,10 @@ export const FIELD_KEY: Record<DraftField, string> = {
   district: "sheet.district",
   province: "sheet.province",
   gnDivision: "sheet.gnDivision",
+  dsDivision: "sheet.dsDivision",
+  previousPlanByDesignation: "sheet.previousPlan.byDesignation",
+  statement: "sheet.statement",
+  remarks: "sheet.remarks",
   boundaryNorth: "sheet.boundaries.north",
   boundaryEast: "sheet.boundaries.east",
   boundarySouth: "sheet.boundaries.south",
@@ -225,6 +260,10 @@ const LIMITS: Partial<Record<DraftField, number>> = {
   district: 60,
   province: 60,
   gnDivision: 60,
+  dsDivision: 60,
+  previousPlanByDesignation: 60,
+  statement: 200,
+  remarks: 600,
   boundaryNorth: 200,
   boundaryEast: 200,
   boundarySouth: 200,
@@ -236,7 +275,7 @@ const DATE_FIELDS = new Set<DraftField>(["previousPlanDate", "surveyDate", "part
 const WHOLE_FIELDS = new Set<DraftField>(["boundaryNorth", "boundaryEast", "boundarySouth", "boundaryWest", "statedExtent", "previousPlanFiling"]);
 /** Fields about the new survey: an earlier plan's photo can't fill them (its own number and date are the "previous plan"). */
 const NEW_SURVEY_ONLY = new Set<DraftField>(["planNumber", "surveyDate", "partitionDate"]);
-const MAX = { lots: 60, roads: 20, adjoining: 80, fields: 40, notes: 10, questions: 12, label: 40, sup: 6, note: 80, roadName: 80, direction: 60, adjoiningText: 200, corners: 500, edge: 200, noteText: 300, question: 300 } as const;
+const MAX = { lots: 60, roads: 20, adjoining: 80, fields: 40, notes: 10, questions: 12, label: 40, sup: 6, note: 80, roadName: 80, direction: 60, adjoiningText: 200, corners: 500, edge: 200, noteText: 300, question: 300, placed: 60, legend: 40 } as const;
 
 /** The words that name each kind of survey; a draft's "operation" stands only if its quote says one. */
 const OPERATION_WORDS: Record<Exclude<SurveyDocument["sheet"]["operation"], "custom">, RegExp> = {
@@ -324,8 +363,9 @@ export function writtenWhole(brief: string, value: string): boolean {
  * Drafted lots, roads and adjoining lands replace the document's when the
  * draft has any, under new ids; fields are set one by one. Nothing is computed here.
  */
-export function acceptDraft(output: DraftOutput, input: { document: SurveyDocument; points: readonly SurveyPoint[]; source: Extract<ProvenanceSource, "ai_brief" | "ai_photo">; brief: string }): DraftResult {
+export function acceptDraft(output: DraftOutput, input: { document: SurveyDocument; points: readonly SurveyPoint[]; source: Extract<ProvenanceSource, "ai_brief" | "ai_photo">; brief: string; now?: Date }): DraftResult {
   const doc: SurveyDocument = structuredClone(input.document);
+  const suggestions: NonNullable<DraftResult["suggestions"]> = [];
   const accepted: AcceptedItem[] = [];
   const dropped: { what: string; why: string }[] = [];
   const questions: string[] = [];
@@ -355,7 +395,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
     }
     return numbers.map((n) => byNumber.get(n)!.id);
   };
-  const taken = new Set([...doc.lots.map((l) => l.id), ...doc.roads.map((r) => r.id), ...doc.adjoining.map((a) => a.id)]);
+  const taken = new Set([...doc.lots.map((l) => l.id), ...doc.roads.map((r) => r.id), ...doc.adjoining.map((a) => a.id), ...(doc.texts ?? []).map((t) => t.id)]);
   /** A fresh id, never one an earlier lot, road or label used, so nothing left over can attach to a drafted item. */
   const freshId = (prefix: string, name: string) => {
     const base = `${prefix}-${name.replace(/[^A-Za-z0-9]+/g, "").slice(0, 16) || "x"}`;
@@ -516,6 +556,37 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
   // Title fields.
   const s = doc.sheet;
   const fresh = emptySheetFields();
+  /**
+   * From a photo, a field the surveyor typed or confirmed stays as it is (stage 350): only an empty one, or one Farbaek filled that nobody
+   * has checked, takes what was read. Where the photo says otherwise, it's offered instead. A brief is the surveyor's own words, and stands.
+   */
+  const held = (field: DraftField, value: string): boolean => {
+    if (fromBrief) return false;
+    const key = FIELD_KEY[field];
+    const now = getPath(input.document, key);
+    const current = typeof now === "string" ? now.trim() : now === true ? "yes" : "";
+    const unset = !current || (key === "sheet.statement" && current === DEFAULT_STATEMENT) || (key === "sheet.previousPlan.byDesignation" && current === fresh.previousPlan.byDesignation) || (key === "sheet.operation" && current === fresh.operation);
+    const mine = input.document.provenance[key];
+    const farbaeks = mine !== undefined && !mine.reviewed && (mine.source === "ai_photo" || mine.source === "ai_brief" || mine.source === "auto");
+    // A value the surveyor confirmed is theirs, even Farbaek's default (stage 350 review).
+    if (!mine?.reviewed && (unset || farbaeks)) return false;
+    // A date is compared as a date, however it's written.
+    const sameValue = DATE_FIELDS.has(field) ? (isoDateOf(current) ?? current) === value : fold(current) === fold(value);
+    if (!sameValue && suggestions.length < MAX.fields && !suggestions.some((x) => x.key === key)) suggestions.push({ key, label: FIELD_LABELS[field], value, current });
+    return true;
+  };
+  // A field read twice (a deed and a plan, or two parts of one): the first value stands, and a different second one is asked.
+  const firstRead = new Map<DraftField, string>();
+  const readOnce = (field: DraftField, value: string): boolean => {
+    if (fromBrief) return true;
+    const was = firstRead.get(field);
+    if (was === undefined) {
+      firstRead.set(field, value);
+      return true;
+    }
+    if (fold(was) !== fold(value)) questions.push(`The old plan or deed gives "${FIELD_LABELS[field]}" two ways, ${was} and ${value}: the first is used. Check it on the Plan step.`);
+    return false;
+  };
   for (const f of capped(output.fields, MAX.fields, "Title fields")) {
     const label = FIELD_LABELS[f.field];
     const value = f.value.trim();
@@ -537,6 +608,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
         dropped.push({ what: label, why: op ? NOT_WRITTEN : "It isn't one of the kinds of survey Farbaek writes." });
         continue;
       }
+      if (!readOnce(f.field, op) || held(f.field, op)) continue;
       s.operation = op;
       mark(FIELD_KEY.operation, `${label}: ${op === "subdivision" ? "resurvey and sub division" : op === "amalgamation" ? "resurvey and amalgamation" : "resurvey"}`);
       continue;
@@ -549,6 +621,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
         dropped.push({ what: label, why: NOT_WRITTEN });
         continue;
       }
+      if (!readOnce(f.field, "yes") || held(f.field, "yes")) continue;
       s.previousPlan.mine = true;
       mark(FIELD_KEY.previousPlanMine, `${label}: yes`);
       continue;
@@ -571,6 +644,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
       dropped.push({ what: label, why: `It's longer than ${LIMITS[f.field] ?? 80} characters.` });
       continue;
     }
+    if (!readOnce(f.field, v) || held(f.field, v)) continue;
     switch (f.field) {
       case "previousPlanNumber":
         s.previousPlan.number = v;
@@ -584,6 +658,9 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
         break;
       case "previousPlanFiling":
         s.previousPlan.filing = v;
+        break;
+      case "previousPlanByDesignation":
+        s.previousPlan.byDesignation = v;
         break;
       case "boundaryNorth":
         s.boundaries.north = v;
@@ -601,6 +678,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
         s[f.field] = v;
     }
     mark(FIELD_KEY[f.field], `${label}: ${v}`);
+    if (!fromBrief && f.evidence.trim()) accepted[accepted.length - 1]!.evidence = f.evidence.trim().slice(0, 300);
   }
 
   // Notes, from the brief only, as one item: the notes field is one list the surveyor checks together.
@@ -619,11 +697,43 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
   }
   if (notes.length > 0) mark("notes", `Notes: ${notes.join("; ")}`);
 
+  // What an old plan draws or a deed states that has a place on the plan (stage 350): put in place from the new survey's own points,
+  // each waiting for the surveyor; what can't be placed is kept for them, with the old plan's Reference and scale.
+  let roadEdits: string[] = [];
+  if (!fromBrief) {
+    const details: PlacedDetail[] = [];
+    for (const d of capped(output.placed ?? [], MAX.placed, "Details on the old plan")) {
+      const text = d.text.trim();
+      if (!text || !(PLACED_KINDS as readonly string[]).includes(d.kind) || !(DETAIL_SIDES as readonly string[]).includes(d.side)) continue;
+      if (text.length > MAX.adjoiningText) {
+        dropped.push({ what: text.slice(0, 40), why: `It's longer than ${MAX.adjoiningText} characters.` });
+        continue;
+      }
+      const order = /^\s*([1-9]\d?)\s*$/.exec(d.order ?? "");
+      details.push({ kind: d.kind, text, side: d.side, order: order ? Number(order[1]) : 0, evidence: d.evidence.trim().slice(0, 300) });
+    }
+    const placed = placeDetails(doc, input.points, details, freshId);
+    doc.adjoining = placed.document.adjoining;
+    doc.roads = placed.document.roads;
+    doc.texts = placed.document.texts;
+    doc.provenance = placed.document.provenance;
+    accepted.push(...placed.accepted);
+    roadEdits = placed.roadEdits;
+    for (const q of placed.questions) if (questions.length < MAX.questions && !questions.includes(q)) questions.push(q);
+    const legend = (output.legend ?? []).map((l) => ({ code: l.code.trim(), meaning: l.meaning.trim() })).filter((l) => l.code && l.code.length <= 12 && l.meaning.length <= 60).slice(0, MAX.legend);
+    // A second read (the deed after the old plan) adds to what waits to be placed, never takes it away: answers to the list stay with
+    // their items. The Reference is the latest document's that has one.
+    const before = doc.detailsRead;
+    const more = placed.toPlace.filter((t) => !(before?.toPlace ?? []).some((b) => b.kind === t.kind && fold(b.text) === fold(t.text)));
+    if (more.length > 0 || legend.length > 0)
+      doc.detailsRead = { at: (input.now ?? new Date()).toISOString(), toPlace: [...(before?.toPlace ?? []), ...more].slice(0, 20), legend: legend.length > 0 ? legend : (before?.legend ?? []) };
+  }
+
   for (const q of output.questions) {
     const t = q.trim().slice(0, MAX.question);
     if (t && questions.length < MAX.questions && !questions.includes(t)) questions.push(t);
   }
-  return { document: pruneProvenance(doc), accepted, dropped, questions };
+  return { document: pruneProvenance(doc), accepted, dropped, questions, ...(suggestions.length > 0 ? { suggestions } : {}), ...(roadEdits.length > 0 ? { roadEdits } : {}) };
 }
 
 export interface ReviewState {
@@ -631,6 +741,8 @@ export interface ReviewState {
   removed: ReadonlySet<string>;
   /** Item keys the surveyor marked as right. */
   confirmed: ReadonlySet<string>;
+  /** Suggestions the surveyor took (stage 350), by their keys: the photo's value replaces what the plan has, waiting to be checked. */
+  adopted?: ReadonlySet<string>;
 }
 
 /**
@@ -659,13 +771,23 @@ export function applyReview(base: SurveyDocument, draft: DraftResult, review: Re
       for (const l of base.lots) restoreMark(`lot:${l.id}`);
     } else doc.lots = kept;
   }
-  if ([...draftedKeys].some((k) => k.startsWith("road:"))) {
-    const kept = doc.roads.filter((r) => !out(`road:${r.id}`));
+  // A road whose words a photo filled (stage 350) is the plan's own: taking the item out puts its words back, never takes the road.
+  const edits = new Set(draft.roadEdits ?? []);
+  for (const id of edits) {
+    if (!out(`road:${id}`)) continue;
+    const was = base.roads.find((r) => r.id === id);
+    if (was) doc.roads = doc.roads.map((r) => (r.id === id ? structuredClone(was) : r));
+    restoreMark(`road:${id}`);
+  }
+  if ([...draftedKeys].some((k) => k.startsWith("road:") && !edits.has(k.slice(5)))) {
+    const kept = doc.roads.filter((r) => edits.has(r.id) || !out(`road:${r.id}`));
     if (kept.length === 0) {
       doc.roads = structuredClone(base.roads);
       for (const r of base.roads) restoreMark(`road:${r.id}`);
     } else doc.roads = kept;
   }
+  // Words a photo put along a side (stage 350): taken out with their item.
+  if (doc.texts) doc.texts = doc.texts.filter((t) => !(draftedKeys.has(`text:${t.id}`) && out(`text:${t.id}`)));
   const onPlan = (a: Adjoining) => doc.lots.some((l) => l.id === a.lot && legIndex(l, a.from, a.to) >= 0);
   const adj = doc.adjoining.filter((a) => !out(`adjoining:${a.id}`) && onPlan(a));
   if (adj.length > 0) doc.adjoining = adj;
@@ -684,6 +806,12 @@ export function applyReview(base: SurveyDocument, draft: DraftResult, review: Re
     const p = doc.provenance[k];
     if (p && !out(k) && draftedKeys.has(k)) doc.provenance[k] = { ...p, reviewed: true };
   }
+  // Suggestions taken (stage 350): the photo's value in place of the plan's, read from a photo and waiting to be checked.
+  for (const sug of draft.suggestions ?? []) {
+    if (!review.adopted?.has(sug.key)) continue;
+    setPath(doc, sug.key, sug.key === "sheet.previousPlan.mine" ? sug.value === "yes" : sug.value);
+    doc.provenance[sug.key] = { source: "ai_photo", reviewed: false };
+  }
   return pruneProvenance(doc);
 }
 
@@ -692,3 +820,45 @@ export function itemsInReview(draft: DraftResult, reviewed: SurveyDocument, revi
   return draft.accepted.filter((a) => !review.removed.has(a.key) && reviewed.provenance[a.key] !== undefined && reviewed.provenance[a.key]!.source === draft.document.provenance[a.key]?.source);
 }
 
+
+/** The keys whose words the surveyor can change in the review before saving (stage 350): text fields, labels and words, never a date or a kind. */
+export function editableKey(key: string): boolean {
+  if (key.startsWith("adjoining:") || key.startsWith("text:")) return true;
+  const field = (Object.keys(FIELD_KEY) as DraftField[]).find((f) => FIELD_KEY[f] === key);
+  return field !== undefined && !DATE_FIELDS.has(field) && field !== "operation" && field !== "previousPlanMine";
+}
+
+/** The words an item has on a plan: a field's text, a label's or a word's. */
+export function itemWords(doc: SurveyDocument, key: string): string {
+  if (key.startsWith("adjoining:")) return doc.adjoining.find((a) => `adjoining:${a.id}` === key)?.text ?? "";
+  if (key.startsWith("text:")) return (doc.texts ?? []).find((t) => `text:${t.id}` === key)?.text ?? "";
+  const v = getPath(doc, key);
+  return typeof v === "string" ? v : "";
+}
+
+/**
+ * The plan with the surveyor's own words for items in the review (stage 350), each cut to what its field holds; an empty one leaves the
+ * item as it was. Changing an item's words is checking it, as on the Plan step.
+ */
+export function withEdits(doc: SurveyDocument, edits: Readonly<Record<string, string>>): SurveyDocument {
+  const next = structuredClone(doc);
+  for (const [key, raw] of Object.entries(edits)) {
+    const value = raw.trim();
+    if (!value || !editableKey(key)) continue;
+    if (key.startsWith("adjoining:")) {
+      const a = next.adjoining.find((x) => `adjoining:${x.id}` === key);
+      if (!a) continue;
+      a.text = value.slice(0, MAX.adjoiningText);
+    } else if (key.startsWith("text:")) {
+      const t = (next.texts ?? []).find((x) => `text:${x.id}` === key);
+      if (!t) continue;
+      t.text = value.slice(0, 80);
+    } else {
+      const field = (Object.keys(FIELD_KEY) as DraftField[]).find((f) => FIELD_KEY[f] === key)!;
+      setPath(next, key, value.slice(0, LIMITS[field] ?? 80));
+    }
+    const p = next.provenance[key];
+    if (p) next.provenance[key] = { ...p, reviewed: true };
+  }
+  return next;
+}

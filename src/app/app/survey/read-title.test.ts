@@ -87,10 +87,10 @@ beforeEach(() => {
 describe("reading the deed or an old plan into the title at the start", () => {
   it("saves every fact read, each waiting for the surveyor, on the version it was asked about", async () => {
     const r = await readTitleIntoPlanAction(form());
-    expect(r).toEqual({ status: "done", message: "2 facts read into the title from the deed or old plan, each waiting for you to confirm it.", version: 3, filled: 2 });
+    expect(r).toEqual({ status: "done", message: "2 details read from the deed or old plan and put on the plan, each waiting for you to confirm it.", version: 3, filled: 2 });
     expect(saves).toHaveLength(1);
     expect(saves[0]!.baseVersion).toBe(2);
-    expect(saves[0]!.note).toBe("Title read from a photo of the deed or an old plan: 2 facts");
+    expect(saves[0]!.note).toBe("Details read from a photo of the deed or an old plan: 2");
     const doc = saves[0]!.document as SurveyDocument;
     expect([doc.sheet.landName, doc.sheet.village]).toEqual(["Sample Watta", "Sample Village"]);
     expect(doc.provenance["sheet.landName"]).toEqual({ source: "ai_photo", reviewed: false });
@@ -103,7 +103,7 @@ describe("reading the deed or an old plan into the title at the start", () => {
     // A PDF's bytes decide, never its name: a "PDF" that isn't one is refused.
     expect(await readTitleIntoPlanAction(form({}, [new File(["not a pdf"], "deed.pdf", { type: "application/pdf" })]))).toMatchObject({ status: "error" });
     expect(await readTitleIntoPlanAction(form({}, []))).toMatchObject({ status: "error" });
-    expect(await readTitleIntoPlanAction(form({}, [jpeg(), jpeg(), jpeg(), jpeg()]))).toMatchObject({ status: "error" });
+    expect(await readTitleIntoPlanAction(form({}, [jpeg(), jpeg(), jpeg(), jpeg(), jpeg(), jpeg(), jpeg()]))).toMatchObject({ status: "error" });
     expect(reads.count).toBe(0);
     expect(saves).toEqual([]);
   });

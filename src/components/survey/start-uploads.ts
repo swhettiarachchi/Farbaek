@@ -10,7 +10,7 @@ import { LIBRARY_LIMITS, parseCodeLibrary, type LibraryRead } from "@/core/surve
 import { IMPORT_LIMITS } from "@/core/survey/import/delimited";
 
 /** Photos or scans of the deed or an old plan read at a time, and a scanned PDF's limits: the server's PHOTO_LIMITS (drafting.ts). */
-export const DEED_LIMITS = { photos: 3, pdfBytes: 3_000_000, totalBytes: 5_500_000 } as const;
+export const DEED_LIMITS = { photos: 6, pdfBytes: 3_000_000, totalBytes: 5_500_000 } as const;
 
 /** A survey file's text: UTF-8 first, strictly; a file that isn't (CASS files are often in the Chinese GBK code page) is read as GB18030, and said. */
 export async function decodeSurveyText(file: Blob): Promise<{ content: string; encoding: string | null }> {
