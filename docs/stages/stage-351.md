@@ -33,7 +33,7 @@ The owner's second request (2026-12-02) asked for the details read from an old p
   - the editor opening where the words are printed.
 - **`plan.test.ts`** updated: the sample's parent lot is a text of its own in the title sentence now.
 - **In the browser** (a local dev server with the Sample made editable for the look only, not committed), at 1280 and 375 px, light and dark:
-  - the North row changed in place ("Land claimed by Mangala & Road"), the land name changed by a double click and undone with Ctrl+Z;
+  - the North row changed in place ("Land claimed by Jayasena & Road"), the land name changed by a double click and undone with Ctrl+Z;
   - district and province dragged as one piece and put back;
   - a neighbour's label opened by a double click, an empty save refused with its reason, Escape leaving it;
   - no sideways scroll at 375 px, no console errors.

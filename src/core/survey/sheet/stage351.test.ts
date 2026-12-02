@@ -98,15 +98,15 @@ describe("changing words in place (stage 351)", () => {
   it("keeps the words in the field they came from, and checks a field Farbaek filled", () => {
     const doc = sampleDocument();
     doc.provenance["sheet.boundaries.north"] = { source: "ai_photo", reviewed: false };
-    const r = withWords(doc, "sheet.boundaries.north", "  Land claimed by   Mangala & Road ");
+    const r = withWords(doc, "sheet.boundaries.north", "  Land claimed by   Jayasena & Road ");
     if (!("document" in r)) throw new Error(r.problem);
     expect(r.changed).toBe(true);
-    expect(r.document.sheet.boundaries.north).toBe("Land claimed by Mangala & Road");
+    expect(r.document.sheet.boundaries.north).toBe("Land claimed by Jayasena & Road");
     expect(r.document.provenance["sheet.boundaries.north"]).toEqual({ source: "ai_photo", reviewed: true });
     // The plan it was given is untouched.
     expect(doc.sheet.boundaries.north).toBe("Land of the sample neighbour");
     // The new words are what the sheet prints.
-    expect(texts(front(r.document).items).some((t) => t.source === "sheet.boundaries.north" && t.text.startsWith("Land claimed by Mangala"))).toBe(true);
+    expect(texts(front(r.document).items).some((t) => t.source === "sheet.boundaries.north" && t.text.startsWith("Land claimed by Jayasena"))).toBe(true);
   });
 
   it("never opens a road's worked-out width as its name, and keeps a date as an old plan wrote it when it isn't changed (review)", () => {
@@ -139,12 +139,12 @@ describe("changing words in place (stage 351)", () => {
       if (!("document" in r)) throw new Error(r.problem);
       return r.document;
     };
-    let d = step(doc, "adjoining:adj-west", "Land claimed by Mangala");
-    d = step(d, "road:road-1", "5th Lane of Janatha Mawatha");
-    d = step(d, "road-start:road-1", "From 5th Lane");
+    let d = step(doc, "adjoining:adj-west", "Land claimed by Jayasena");
+    d = step(d, "road:road-1", "Temple Road");
+    d = step(d, "road-start:road-1", "From Temple Road");
     d = step(d, "road-end:road-1", "To Houses and the well");
-    expect(d.adjoining.find((a) => a.id === "adj-west")!.text).toBe("Land claimed by Mangala");
-    expect(d.roads[0]).toMatchObject({ name: "5th Lane of Janatha Mawatha", start: "From 5th Lane", end: "To Houses and the well" });
+    expect(d.adjoining.find((a) => a.id === "adj-west")!.text).toBe("Land claimed by Jayasena");
+    expect(d.roads[0]).toMatchObject({ name: "Temple Road", start: "From Temple Road", end: "To Houses and the well" });
     // A road's words don't check its edges.
     expect(d.provenance["road:road-1"]).toEqual({ source: "ai_photo", reviewed: false });
     // A note emptied is taken off the notes.
@@ -154,7 +154,7 @@ describe("changing words in place (stage 351)", () => {
   it("says why words can't be kept, and changes nothing for the same words", () => {
     const doc = sampleDocument();
     expect(withWords(doc, "sheet.landName", "x".repeat(121))).toEqual({ problem: "Land name takes 120 letters at most." });
-    expect(withWords(doc, "sheet.surveyDate", "14.10.2026")).toEqual({ problem: "Surveyed on needs a date." });
+    expect(withWords(doc, "sheet.surveyDate", "21.10.2026")).toEqual({ problem: "Surveyed on needs a date." });
     expect(withWords(doc, "adjoining:adj-west", "  ")).toMatchObject({ problem: expect.stringContaining("remove it on the Selected tab") });
     expect(withWords(doc, "adjoining:gone", "Land")).toEqual({ problem: "Those words aren't on the plan any more." });
     expect(withWords(doc, "note:7", "A note")).toEqual({ problem: "Those words aren't on the plan any more." });
