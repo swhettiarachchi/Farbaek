@@ -70,4 +70,26 @@ describe("the plan PDF", () => {
     const b = await renderPdf(sheet.pages, meta);
     expect(a.length).toBe(b.length);
   }, 30_000);
+
+  it("prints a title piece where it was dragged on the sheet, by exactly its offset, and nothing else moved (stage 351)", async () => {
+    // Each text as the PDF places it: its position, then its glyphs.
+    const runs = (pdf: string) => [...pdf.matchAll(/(-?[\d.]+) (-?[\d.]+) Tm\n\/F\d+ [\d.]+ Tf\n(\[[^\n]*\] TJ)/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), glyphs: m[3] }));
+    const statement = sheet.pages[0]!.items.find((i) => i.kind === "text" && i.offsetKey === "sheet:statement");
+    expect(statement?.kind === "text" && statement.text).toBe("The boundaries were surveyed as pointed out by the land owner");
+    const moved = structuredClone(doc);
+    moved.labelOffsets["sheet:statement"] = { dx: 5, dy: 0 };
+    const movedSheet = composeSheet({ template: SRI_LANKA_CADASTRAL_V1, document: moved, points: SAMPLE_POINTS, lots, crs: crsById("EPSG:5235"), crsConfirmation: "Confirmed by Test Person on 2026-11-15", surveyor: null, approval: null });
+    const before = runs((await renderPdf(sheet.pages, meta, { compress: false })).toString("latin1"));
+    const after = runs((await renderPdf(movedSheet.pages, meta, { compress: false })).toString("latin1"));
+    expect(after).toHaveLength(before.length);
+    const changed = before.flatMap((b, i) => (b.x !== after[i]!.x || b.y !== after[i]!.y || b.glyphs !== after[i]!.glyphs ? [i] : []));
+    expect(changed.length).toBeGreaterThan(0);
+    for (const i of changed) {
+      // The statement's words, 5 mm to the right on the paper, the same words at the same height.
+      expect(before[i]!.x).toBeCloseTo((statement!.kind === "text" ? statement!.x : 0) * MM_TO_PT, 3);
+      expect(after[i]!.x - before[i]!.x).toBeCloseTo(5 * MM_TO_PT, 5);
+      expect(after[i]!.y).toBe(before[i]!.y);
+      expect(after[i]!.glyphs).toBe(before[i]!.glyphs);
+    }
+  }, 30_000);
 });
