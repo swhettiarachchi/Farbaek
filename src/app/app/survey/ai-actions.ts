@@ -51,7 +51,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export type SurveyDraftState =
   | { status: "idle" }
   | { status: "error"; message: string }
-  | ({ status: "done"; source: "ai_brief" | "ai_photo"; baseVersion: number; model: string } & Pick<DraftResult, "document" | "accepted" | "dropped" | "questions" | "suggestions" | "roadEdits">);
+  | ({ status: "done"; source: "ai_brief" | "ai_photo"; baseVersion: number; model: string } & Pick<DraftResult, "document" | "accepted" | "dropped" | "questions" | "suggestions" | "roadEdits" | "redraw">);
 
 const uuid = z.string().uuid();
 
@@ -178,7 +178,9 @@ export async function readTitleIntoPlanAction(form: FormData): Promise<TitleRead
   // differences are said, to be taken on the Draft step's review.
   const differs = r.value.suggestions?.length ?? 0;
   const listed = r.value.document.detailsRead !== p.data.drawing.document.detailsRead;
-  const differSaid = differs > 0 ? ` ${differs} ${differs === 1 ? "detail differs" : "details differ"} from what you typed: read the old plan on the Draft step to compare and choose.` : "";
+  // An old plan that was itself a resurvey (stage 350 production check): what it cites is said, to be taken on the Draft step's review.
+  const citedSaid = r.value.redraw ? ` ${r.value.redraw.said} If your plan redraws that same survey, read the old plan on the Draft step to use it.` : "";
+  const differSaid = (differs > 0 ? ` ${differs} ${differs === 1 ? "detail differs" : "details differ"} from what you typed: read the old plan on the Draft step to compare and choose.` : "") + citedSaid;
   if (r.value.accepted.length === 0 && !listed) return { status: "done", message: `Nothing on the deed or old plan could be read into the plan, so it wasn't changed.${differSaid}`, version: baseVersion, filled: 0 };
   // Everything read kept, nothing yet confirmed: the same plan the Draft step saves when the surveyor keeps it all.
   const reviewed = applyReview(p.data.drawing.document, r.value, { removed: new Set(), confirmed: new Set() });

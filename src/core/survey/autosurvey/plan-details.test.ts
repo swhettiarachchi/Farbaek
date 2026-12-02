@@ -97,7 +97,7 @@ describe("the survey date written on the sketch", () => {
   it("takes nothing that isn't one date alone", () => {
     // A dot or a dash without a year is a measurement or a range ("4.10", "12.05", "3-4").
     expect(sketchDates(["4.10", "12.05", "3-4", "2.5"], read)).toEqual([]);
-    expect(sketchDates(["1012.632 999.364 0104", "1.43", "biyan + janathamws", "31/02", "14/13", "0102 1013.983 1010.363"], read)).toEqual([]);
+    expect(sketchDates(["1012.632 999.364 0104", "1.43", "sample + templerds", "31/02", "14/13", "0102 1013.983 1010.363"], read)).toEqual([]);
     // The day after the read is last year's.
     expect(sketchDates(["30/11"], read).map((d) => d.iso)).toEqual(["2025-11-30"]);
     // Read late on the 27th in UTC, it was already the 28th in Sri Lanka: the 28th is that day, not last year's.
@@ -106,7 +106,7 @@ describe("the survey date written on the sketch", () => {
 
   it("fills an empty survey date from the sketch, and asks when the sketch gives more than one", () => {
     const sketch = (notes: string[]): SurveyDocument => ({ ...emptyDocument(), sketch: { model: "claude-opus-5-5", readAt: read, files: ["s.jpg"], readings: notes.map((text, i) => ({ id: `r${i + 1}`, file: "s.jpg", kind: "note" as const, text, from: "", to: "", near: "" })), unreadable: [] } });
-    const one = withSketchSurveyDate(sketch(["14/10", "biyan"]));
+    const one = withSketchSurveyDate(sketch(["14/10", "sample"]));
     expect(one.sheet.surveyDate).toBe("2026-10-14");
     expect(one.provenance["sheet.surveyDate"]).toEqual({ source: "auto", reviewed: false });
     // Read from handwriting, it is always the surveyor's to check.
