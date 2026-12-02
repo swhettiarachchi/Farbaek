@@ -59,6 +59,16 @@ On build 446b7211ce16 (the merge of this stage):
 
 - A print on paper at Actual size, the bar measured with a ruler. That needs a printer, so it's the owner's.
 
+## After the production check: "in Plan No." as the print words it
+
+The printed plan read on production says "of lot … in Plan No. …" where the title sentence wrote "depicted in Plan No.". The owner chose to match the print (ADR 0355):
+
+- **The title sentence writes "in Plan No."** ("in my Plan No." for the surveyor's own), and the block-out plan's own clause the same way.
+- **"depicted in" is a drafting choice** on the Title tab, under the earlier plan's fields, stored only when on, carried to the next plan and an office profile and learned like the others.
+- **The Title tab's field is "Earlier plan No."**, as the in-place editor and the review call it.
+- **Checked:** the sentence both ways in `titleSentence` and on the composed sheet, the block-out clause both ways, the setting stored only when on, a profile carrying it; each new test seen to fail with the wording forced either way. The survey tests touched (159), `tsc` with 4 GB, `eslint`.
+- **Not checked yet:** the Title tab's choice in a browser, and the sentence on production after the merge.
+
 ## Next
 
 - What the production checks found in stage 350's review (a false "replaces the plan's road" line, the buttons' names), fixed on `fix/stage-352-production-check`; see stage 350's notes.

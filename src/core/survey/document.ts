@@ -259,6 +259,12 @@ export const settingsSchema = z.object({
    */
   registrationOnSheet: z.literal(true).optional(),
   /**
+   * The title sentence writes "depicted in Plan No." before the earlier plan, as some of a practice's plans do; without it, "in Plan
+   * No.", as the printed plan the sentence was checked against on production (ADR 0355). The block-out plan's own clause follows it.
+   * The surveyor's choice, absent unless chosen.
+   */
+  depictedIn: z.literal(true).optional(),
+  /**
    * The lot's corners drawn without their small circles, as some surveyors draw them (stage 259, ADR 0267). The surveyor's choice, absent
    * unless chosen, so earlier plans and approvals are unchanged.
    */

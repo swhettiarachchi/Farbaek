@@ -12,7 +12,7 @@ import type { DrawingSettings } from "./document";
 import type { OfficeProfileBody } from "./profile";
 
 /** The drafting choices a surveyor makes on the Sheet tab plan by plan (stages 240 to 268), which a profile can carry. */
-export const DRAFTING_SETTINGS = ["wallTicks", "thinBoundary", "noCornerCircles", "noLotLetters", "deedExtentOnFace", "crowdedLegsToSchedule", "registrationOnSheet"] as const satisfies readonly (keyof DrawingSettings)[];
+export const DRAFTING_SETTINGS = ["wallTicks", "thinBoundary", "noCornerCircles", "noLotLetters", "deedExtentOnFace", "crowdedLegsToSchedule", "registrationOnSheet", "depictedIn"] as const satisfies readonly (keyof DrawingSettings)[];
 export type DraftingSetting = (typeof DRAFTING_SETTINGS)[number];
 
 /** Each as the profile form and its summary name it. */
@@ -24,6 +24,7 @@ export const DRAFTING_LABELS: Record<DraftingSetting, string> = {
   deedExtentOnFace: "The deed's extent on the face",
   crowdedLegsToSchedule: "Legs too crowded to letter left to the schedule",
   registrationOnSheet: "The registration in the signature block",
+  depictedIn: "“Depicted in” before the earlier plan's number",
 };
 
 const DRAFTING_WORDS: Record<DraftingSetting, string> = {
@@ -34,6 +35,7 @@ const DRAFTING_WORDS: Record<DraftingSetting, string> = {
   deedExtentOnFace: "give the deed's extent on the face",
   crowdedLegsToSchedule: "leave legs too crowded to letter to the schedule",
   registrationOnSheet: "give your registration in the signature block",
+  depictedIn: "write “depicted in” before the earlier plan's number",
 };
 
 /** How many of the surveyor's most recent plans from the profile a suggestion is judged on, and how many at least must agree. */

@@ -39,7 +39,7 @@ describe("the block-out plan", () => {
     expect(fresh.every((p) => p.id.startsWith("b10c0000-") && p.code === null)).toBe(true);
     // Every corner of every lot is a real or a drawing-only point, and the lots add up to lot B¹.
     expect(d.lots.every((l) => l.points.every((id) => drawn.points.some((p) => p.id === id)))).toBe(true);
-    expect(d.sheet).toMatchObject({ planNumber: "", surveyDate: "", partitionDate: "", planDate: "", operation: "custom", customClause: "a planned sub division of lot B1 depicted in my Plan No.SAMPLE-1 dated 15.11.2026", parentLots: "B1", statedExtent: "", boundaries: { north: "", east: "", south: "", west: "" } });
+    expect(d.sheet).toMatchObject({ planNumber: "", surveyDate: "", partitionDate: "", planDate: "", operation: "custom", customClause: "a planned sub division of lot B1 in my Plan No.SAMPLE-1 dated 15.11.2026", parentLots: "B1", statedExtent: "", boundaries: { north: "", east: "", south: "", west: "" } });
     expect(d.sheet.previousPlan.number).toBe("");
     expect(d.adjoining).toEqual([]);
     expect(d.settings).toMatchObject({ template: "classic", scale: null, faceDimensions: true });
@@ -141,5 +141,17 @@ describe("the block-out review's cases", () => {
     const w1 = byId.get(b.points[1]!)!;
     expect(linesThroughBuildings(sampleDocument().features, SAMPLE_POINTS, [{ cut: 5, a: { e: w0.e, n: w0.n }, b: { e: w1.e, n: w1.n } }])).toEqual([]);
     expect(linesThroughBuildings(sampleDocument().features, SAMPLE_POINTS, m.result.segments)).toEqual([0]);
+  });
+});
+
+describe("the block-out plan's own clause, after stage 352's production check (ADR 0355)", () => {
+  it("names this plan as the title sentence names an earlier one, with \"depicted in\" only when the surveyor chooses it", () => {
+    const doc = sampleDocument();
+    doc.settings.depictedIn = true;
+    const made = divide(doc, SAMPLE_POINTS, division());
+    if (!made.ok) throw new Error(made.error);
+    const drawn = blockOutDocument(doc, SAMPLE_POINTS, made.lot, made.result);
+    if (!drawn.ok) throw new Error(drawn.error);
+    expect(drawn.document.sheet.customClause).toBe("a planned sub division of lot B1 depicted in my Plan No.SAMPLE-1 dated 15.11.2026");
   });
 });

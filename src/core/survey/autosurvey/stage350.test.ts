@@ -172,7 +172,7 @@ describe("found reading plan photos on production (2026-12-02)", () => {
     expect(taken.sheet.previousPlan).toMatchObject({ number: "512/1998", date: "1998-06-03", by: "S.T.Gunasekara", byDesignation: "Licensed Surveyor" });
     expect(taken.lots[0]!.label).toBe("X");
     expect(sentence(taken)).toContain("marked lot X called");
-    expect(sentence(taken)).toContain("resurvey of the existing boundaries of lot 7B/3 depicted in Plan No.512/1998 dated 03.06.1998 made by S.T.Gunasekara, Licensed Surveyor");
+    expect(sentence(taken)).toContain("resurvey of the existing boundaries of lot 7B/3 in Plan No.512/1998 dated 03.06.1998 made by S.T.Gunasekara, Licensed Surveyor");
     for (const k of ["sheet.parentLots", "sheet.previousPlan.number", "lot:lot-x"]) expect(taken.provenance[k]).toEqual({ source: "ai_photo", reviewed: false });
     expect(surveyDocumentSchema.safeParse(taken).success).toBe(true);
     // What the surveyor typed or checked isn't offered, and a brief cites nothing.
@@ -268,7 +268,7 @@ describe("after the review of stage 350", () => {
   it("takes a field read twice once, the first, and asks about the second", () => {
     const r = read({ fields: [{ field: "previousPlanNumber", value: "2933", evidence: "Plan No. 2933" }, { field: "previousPlanNumber", value: "512/1998", evidence: "Plan No. 512/1998" }] });
     expect(r.document.sheet.previousPlan.number).toBe("2933");
-    expect(r.accepted.filter((a) => a.key === "sheet.previousPlan.number")).toEqual([{ key: "sheet.previousPlan.number", label: "Depicted in Plan No.: 2933", evidence: "Plan No. 2933" }]);
+    expect(r.accepted.filter((a) => a.key === "sheet.previousPlan.number")).toEqual([{ key: "sheet.previousPlan.number", label: "Earlier plan No.: 2933", evidence: "Plan No. 2933" }]);
     expect(r.questions[0]).toContain("two ways, 2933 and 512/1998");
   });
 

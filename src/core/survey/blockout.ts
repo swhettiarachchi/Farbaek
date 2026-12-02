@@ -117,9 +117,11 @@ export function blockOutDocument(doc: SurveyDocument, points: readonly SurveyPoi
   const named = names.length <= 8 ? andList(names) : `${names[0]} to ${names[names.length - 1]} (${names.length} in all)`;
   const corners = names.length === 0 ? "The dividing lines run between surveyed corners" : names.length === 1 ? `Corner ${named} is worked out from the surveyed corners and` : `Corners ${named} are worked out from the surveyed corners and`;
   const note = `Sub division of lot ${lotName(lot) || "without a label"} planned by Farbaek Survey Studio (${result.engine}). ${names.length === 0 ? `${corners}.` : `${corners} not yet pegged.`}`;
-  // The title: a planned sub division of this plan's lot, depicted in this plan (the parent's own earlier plan is a different one).
+  // The title: a planned sub division of this plan's lot, in this plan (the parent's own earlier plan is a different one), worded as
+  // the title sentence words an earlier plan ("depicted in" only when the surveyor writes it so, ADR 0355).
   const s = doc.sheet;
-  const here = s.planNumber.trim() ? ` depicted in my Plan No.${s.planNumber.trim()}${s.planDate.trim() ? ` dated ${dotDate(s.planDate)}` : ""}` : "";
+  const word = doc.settings.depictedIn === true ? "depicted in" : "in";
+  const here = s.planNumber.trim() ? ` ${word} my Plan No.${s.planNumber.trim()}${s.planDate.trim() ? ` dated ${dotDate(s.planDate)}` : ""}` : "";
   const clause = `a planned sub division of lot ${lotName(lot) || "without a label"}${here}`;
   // Roads beside the lot, not every road on the plan: a far one would shrink the scale.
   const near = (r: SurveyDocument["roads"][number]) => {

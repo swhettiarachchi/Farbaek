@@ -226,7 +226,7 @@ export function SheetFields({ doc, update, readOnly, surveyors, suggested, paper
   );
   const s = doc.sheet;
   const st = doc.settings;
-  const sentence = runsText(titleSentence(s, doc.lots, s.extractOf ? (doc.lots.find((l) => l.id === s.extractOf) ?? null) : null));
+  const sentence = runsText(titleSentence(s, doc.lots, s.extractOf ? (doc.lots.find((l) => l.id === s.extractOf) ?? null) : null, st));
   return (
     <div className="grid gap-5 rounded-md bg-surface p-4 ring-1 ring-line">
       <fieldset className="grid gap-3">
@@ -451,13 +451,20 @@ export function SheetFields({ doc, update, readOnly, surveyors, suggested, paper
         </div>
         {s.operation === "custom" ? field("After “being”", s.customClause, "customClause", (d, v) => void (d.sheet.customClause = v), 800, { long: true }) : null}
         <div className="grid gap-3 @md:grid-cols-2">
-          {field("Depicted in Plan No.", s.previousPlan.number, "previousPlan.number", (d, v) => void (d.sheet.previousPlan.number = v), 40)}
+          {field("Earlier plan No.", s.previousPlan.number, "previousPlan.number", (d, v) => void (d.sheet.previousPlan.number = v), 40)}
           {field("Dated", s.previousPlan.date, "previousPlan.date", (d, v) => void (d.sheet.previousPlan.date = v), 20, { type: "date" })}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {check("It's my own earlier plan (“my Plan No.”)", s.previousPlan.mine, (d, v) => (void (d.sheet.previousPlan.mine = v), touched(d, "sheet.previousPlan.mine")))}
           <CheckMark doc={doc} field="sheet.previousPlan.mine" update={update} readOnly={readOnly} />
         </div>
+        {/* ADR 0355: "in Plan No." unless the surveyor writes "depicted in"; stored only when on, and in reach while on so it can be turned off. */}
+        {s.previousPlan.number.trim() || st.depictedIn === true
+          ? check("Write “depicted in Plan No.” rather than “in Plan No.”", st.depictedIn === true, (d, v) => {
+              if (v) d.settings.depictedIn = true;
+              else delete d.settings.depictedIn;
+            })
+          : null}
         {s.previousPlan.mine && !doc.provenance["sheet.previousPlan.by"] ? null : (
           <div className="grid gap-3 @md:grid-cols-2">
             {field("Made by", s.previousPlan.by, "previousPlan.by", (d, v) => void (d.sheet.previousPlan.by = v), 80)}

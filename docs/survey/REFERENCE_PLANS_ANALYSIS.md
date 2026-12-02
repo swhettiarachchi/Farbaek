@@ -92,6 +92,7 @@ situated at <village> Village in <pattu> of <korale>
   - "resurvey of the existing boundaries & sub division of lot <x> depicted in Plan No.<n> dated <d> made by <name>, Licensed Surveyor";
   - "resurvey of the existing boundaries & amalgamation of lots <x> & <y> depicted in my Plan No.<n> dated <d>" ("my Plan" when it's the same surveyor's earlier plan);
   - per lot group: "Lot <x> being resurvey of … depicted in my Plan No.<n> dated <d>. Lots <list> being resurvey of the existing boundaries & sub division of remaining portion of lot <x> depicted in Plan No.<n> dated <d> made by <name>, Licensed Surveyor (Filed of record in <court>, Case No.<n>)".
+  - a later printed plan from practice, checked on production on 2026-12-02, words a plain resurvey "of lot <x> in Plan No.<n> dated <d> made by <name>, Licensed Surveyor", without "depicted". The sheet writes "in" by default since ADR 0355, and "depicted in" when the surveyor chooses it.
 - **Extracts** begin "of Lot <x> out of <two> (02) allotments of land marked lots <x> & <y> called …".
 
 ## Formats

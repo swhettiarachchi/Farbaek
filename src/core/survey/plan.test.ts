@@ -251,11 +251,11 @@ describe("roads, field codes and formats (synthetic)", () => {
   it("composes the title sentence for each kind of survey, never inventing a missing part", () => {
     const doc = sampleDocument();
     const text = (s = doc.sheet, l = doc.lots, x: typeof doc.lots[number] | null = null) => runsText(titleSentence(s, l, x));
-    expect(text()).toBe("of three (03) allotments of land marked lots B1, B2 & B3 called SAMPLE WATTA being resurvey of the existing boundaries & sub division of lot B depicted in Plan No.SAMPLE-0 dated 15.01.2020 made by A. Sample, Licensed Surveyor situated at Sample Village in Sample Pattu of Sample Korale");
+    expect(text()).toBe("of three (03) allotments of land marked lots B1, B2 & B3 called SAMPLE WATTA being resurvey of the existing boundaries & sub division of lot B in Plan No.SAMPLE-0 dated 15.01.2020 made by A. Sample, Licensed Surveyor situated at Sample Village in Sample Pattu of Sample Korale");
     const runs = titleSentence(doc.sheet, doc.lots);
     expect(runs.filter((r) => r.style === "sup").map((r) => r.text)).toEqual(["1", "2", "3"]);
     const one = { ...doc.sheet, operation: "amalgamation" as const, parentLots: "3 & 5", previousPlan: { ...doc.sheet.previousPlan, mine: true }, alias: "Second Name", nowKnownAs: "" };
-    expect(text(one, [{ id: "a", label: "A", sup: "", note: "", points: [] }])).toBe("of an allotment of land marked lot A called SAMPLE WATTA alias SECOND NAME being resurvey of the existing boundaries & amalgamation of lots 3 & 5 depicted in my Plan No.SAMPLE-0 dated 15.01.2020 situated at Sample Village in Sample Pattu of Sample Korale");
+    expect(text(one, [{ id: "a", label: "A", sup: "", note: "", points: [] }])).toBe("of an allotment of land marked lot A called SAMPLE WATTA alias SECOND NAME being resurvey of the existing boundaries & amalgamation of lots 3 & 5 in my Plan No.SAMPLE-0 dated 15.01.2020 situated at Sample Village in Sample Pattu of Sample Korale");
     expect(text({ ...doc.sheet, landName: "", previousPlan: { ...doc.sheet.previousPlan, filing: "Sample Court, Case No. 1/P" } })).toContain("called .......... being");
     expect(text({ ...doc.sheet, previousPlan: { ...doc.sheet.previousPlan, filing: "Sample Court, Case No. 1/P" } })).toContain("(Filed of record in Sample Court, Case No. 1/P)");
     expect(text(doc.sheet, doc.lots, doc.lots[1]!)).toMatch(/^of Lot B2 out of three \(03\) allotments of land marked lots B1, B2 & B3/);

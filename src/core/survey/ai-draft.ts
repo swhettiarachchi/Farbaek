@@ -219,7 +219,7 @@ const FIELD_LABELS: Record<DraftField, string> = {
   nowKnownAs: "Now called and known as",
   operation: "The survey",
   parentLots: "Of lot",
-  previousPlanNumber: "Depicted in Plan No.",
+  previousPlanNumber: "Earlier plan No.",
   previousPlanDate: "Its date",
   previousPlanBy: "Made by",
   previousPlanMine: "My own earlier plan",

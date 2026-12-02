@@ -94,7 +94,7 @@ Two faults were left, both fixed on `fix/stage-352-production-check`:
 
 Seen and not changed here:
 
-- The template writes "depicted in Plan No." where the printed plan says "in Plan No.". Which wording to keep is the owner's call.
+- The template wrote "depicted in Plan No." where the printed plan says "in Plan No.". The owner chose the print's wording: see stage 352's notes and ADR 0355.
 - A deploy that lands while the review is open reloads the page, and the read is lost: it has to be done again. Keeping a read across a reload is its own piece of work.
 
 ### Verified

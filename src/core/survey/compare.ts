@@ -75,6 +75,7 @@ const SETTING_LABELS: Record<keyof DrawingSettings, string> = {
   boundaryMm: "Lot boundary thickness",
   deedExtentOnFace: "The deed's extent on the face",
   registrationOnSheet: "The registration in the signature block",
+  depictedIn: "“Depicted in” before the earlier plan",
   severalSheets: "Over several sheets",
 };
 
@@ -290,7 +291,7 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   // Sheet settings and presentation.
   for (const key of Object.keys(SETTING_LABELS) as (keyof DrawingSettings)[]) {
     // A setting left out of a document is off: "crowded legs to the schedule" and "the deed's extent on the face" are absent until chosen.
-    const optional = key === "crowdedLegsToSchedule" || key === "deedExtentOnFace" || key === "noCornerCircles" || key === "noLotLetters" || key === "wallTicks" || key === "thinBoundary" || key === "registrationOnSheet";
+    const optional = key === "crowdedLegsToSchedule" || key === "deedExtentOnFace" || key === "noCornerCircles" || key === "noLotLetters" || key === "wallTicks" || key === "thinBoundary" || key === "registrationOnSheet" || key === "depictedIn";
     const a = optional ? (before.settings[key] ?? false) : before.settings[key];
     const b = optional ? (after.settings[key] ?? false) : after.settings[key];
     if (a !== b && (key === "lineMm" || key === "boundaryMm")) {
