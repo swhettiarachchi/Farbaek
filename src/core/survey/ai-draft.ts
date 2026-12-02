@@ -109,6 +109,18 @@ export const DraftOutputSchema = z.object({
     .optional()
     .describe("Every detail an old plan draws or a deed states that has a place on the plan, empty for a brief"),
   legend: z.array(z.object({ code: z.string(), meaning: z.string() })).optional().describe("The old plan's Reference, each code and its meaning as printed, empty for a brief"),
+  cited: z
+    .object({
+      lot: z.string().describe("The old plan's own lot, its letter or number as in marked lot X: X"),
+      parentLots: z.string().describe("The lot or lots the old plan says it resurveyed, without the word lot, e.g. 7B/3"),
+      planNumber: z.string().describe("The number of the earlier plan the old plan cites, e.g. 512/1998"),
+      planDate: z.string().describe("That plan's date, as printed"),
+      planBy: z.string().describe("The surveyor who made that plan, as printed"),
+      planByDesignation: z.string().describe("That surveyor's title, such as Licensed Surveyor, or empty"),
+      evidence: z.string().describe("The old plan's words for it, as printed"),
+    })
+    .optional()
+    .describe("Only when an old plan's own title says it was itself a resurvey of an earlier plan: that earlier plan and the old plan's own lot. Left out otherwise, and for a brief"),
 });
 export type DraftOutput = z.infer<typeof DraftOutputSchema>;
 
@@ -133,6 +145,25 @@ export interface DraftResult {
   suggestions?: { key: string; label: string; value: string; current: string }[];
   /** Roads whose words a photo filled (stage 350): taking one out of the review puts the road's words back, never the road. */
   roadEdits?: string[];
+  /**
+   * An old plan that was itself a resurvey (stage 350 production check). Read as the earlier plan of this land, the new plan resurveys the
+   * old plan's own lot. For a plan that redraws the same survey, the earlier plan the old plan's title cites, and its lot, are offered in
+   * one press: `said` says what it cites, `values` are the title fields it fills, and `lot` the plan's one lot that takes its letter.
+   */
+  redraw?: { said: string; values: { key: string; value: string }[]; lot?: { id: string; label: string } };
+}
+
+/** A lot as the title sentence takes it: its letter or number, since the sentence writes "lot" or "lots" itself ("lot X" is X). */
+export function lotWordOff(value: string): string {
+  const v = value.trim().replace(/^lots?\b\.?\s*(?:(?:no\b\.?|number\b)\s*)?/i, "").trim();
+  return v || value.trim();
+}
+
+/** A pattu or korale as its field is written, ending in its own word: "Ihala", read where the plan prints "Ihala Pattu", keeps "Pattu". */
+export function withDivisionWord(value: string, evidence: string, word: "Pattu" | "Korale"): string {
+  const v = value.trim();
+  if (fold(v).split(" ").at(-1) === word.toLowerCase()) return v;
+  return hasPhrase(evidence, `${v} ${word}`) ? `${v} ${word}` : v;
 }
 
 /** Lower case, Unicode-normalised, quotes and punctuation as spaces, runs of space as one: so a quote matches however it was typed. */
@@ -560,16 +591,24 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
    * From a photo, a field the surveyor typed or confirmed stays as it is (stage 350): only an empty one, or one Farbaek filled that nobody
    * has checked, takes what was read. Where the photo says otherwise, it's offered instead. A brief is the surveyor's own words, and stands.
    */
-  const held = (field: DraftField, value: string): boolean => {
-    if (fromBrief) return false;
-    const key = FIELD_KEY[field];
+  const currentOf = (key: string): string => {
     const now = getPath(input.document, key);
-    const current = typeof now === "string" ? now.trim() : now === true ? "yes" : "";
+    return typeof now === "string" ? now.trim() : now === true ? "yes" : "";
+  };
+  /** Whether the surveyor typed or confirmed the field: empty, Farbaek's default or Farbaek's unchecked value isn't theirs. */
+  const theirs = (key: string): boolean => {
+    const current = currentOf(key);
     const unset = !current || (key === "sheet.statement" && current === DEFAULT_STATEMENT) || (key === "sheet.previousPlan.byDesignation" && current === fresh.previousPlan.byDesignation) || (key === "sheet.operation" && current === fresh.operation);
     const mine = input.document.provenance[key];
     const farbaeks = mine !== undefined && !mine.reviewed && (mine.source === "ai_photo" || mine.source === "ai_brief" || mine.source === "auto");
     // A value the surveyor confirmed is theirs, even Farbaek's default (stage 350 review).
-    if (!mine?.reviewed && (unset || farbaeks)) return false;
+    return Boolean(mine?.reviewed) || !(unset || farbaeks);
+  };
+  const held = (field: DraftField, value: string): boolean => {
+    if (fromBrief) return false;
+    const key = FIELD_KEY[field];
+    const current = currentOf(key);
+    if (!theirs(key)) return false;
     // A date is compared as a date, however it's written.
     const sameValue = DATE_FIELDS.has(field) ? (isoDateOf(current) ?? current) === value : fold(current) === fold(value);
     if (!sameValue && suggestions.length < MAX.fields && !suggestions.some((x) => x.key === key)) suggestions.push({ key, label: FIELD_LABELS[field], value, current });
@@ -631,7 +670,9 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
       dropped.push({ what: label, why: NOT_WRITTEN });
       continue;
     }
-    let v = value;
+    // As the title sentence writes them (stage 350 production check): "lot" is the sentence's own word, so "lot X" read whole printed
+    // "lot lot X"; and a pattu or korale keeps its word as printed.
+    let v = f.field === "parentLots" ? lotWordOff(value) : !fromBrief && (f.field === "pattu" || f.field === "korale") ? withDivisionWord(value, f.evidence, f.field === "pattu" ? "Pattu" : "Korale") : value;
     if (DATE_FIELDS.has(f.field)) {
       const iso = isoDateOf(value);
       if (!iso) {
@@ -679,6 +720,37 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
     }
     mark(FIELD_KEY[f.field], `${label}: ${v}`);
     if (!fromBrief && f.evidence.trim()) accepted[accepted.length - 1]!.evidence = f.evidence.trim().slice(0, 300);
+  }
+
+  // The earlier plan an old plan's own title cites (stage 350 production check), offered for a plan that redraws the same survey: only
+  // into fields the surveyor hasn't typed or confirmed, and only when it changes something.
+  let redraw: DraftResult["redraw"];
+  const c = fromBrief ? undefined : output.cited;
+  const citedNumber = c?.planNumber.trim() ?? "";
+  if (c && citedNumber && citedNumber.length <= (LIMITS.previousPlanNumber ?? 80)) {
+    const values: { key: string; value: string }[] = [];
+    const offer = (field: DraftField, raw: string) => {
+      const value = DATE_FIELDS.has(field) ? isoDateOf(raw.trim()) : raw.trim();
+      const key = FIELD_KEY[field];
+      if (value && value.length <= (LIMITS[field] ?? 80) && !theirs(key)) values.push({ key, value });
+    };
+    const parent = lotWordOff(c.parentLots);
+    offer("parentLots", parent);
+    offer("previousPlanNumber", citedNumber);
+    offer("previousPlanDate", c.planDate);
+    offer("previousPlanBy", c.planBy);
+    offer("previousPlanByDesignation", c.planByDesignation);
+    // The plan's one lot takes the old plan's letter or number when it has none: a plain one, as X or 12.
+    const own = lotWordOff(c.lot);
+    const only = doc.lots.length === 1 ? doc.lots[0]! : null;
+    const lot = only && !only.label.trim() && /^([a-z]{1,3}|\d{1,4})$/i.test(own) ? { id: only.id, label: own } : undefined;
+    const changes = values.some((x) => fold(String(getPath(doc, x.key) ?? "")) !== fold(x.value)) || lot !== undefined;
+    if (changes) {
+      const by = c.planBy.trim();
+      const title = c.planByDesignation.trim();
+      const said = `The old plan is itself a resurvey of ${parent ? `lot ${parent} in ` : ""}Plan No. ${citedNumber}${c.planDate.trim() ? ` dated ${c.planDate.trim()}` : ""}${by ? ` made by ${by}${title ? `, ${title}` : ""}` : ""}.`;
+      redraw = { said: said.slice(0, 300), values, ...(lot ? { lot } : {}) };
+    }
   }
 
   // Notes, from the brief only, as one item: the notes field is one list the surveyor checks together.
@@ -733,7 +805,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
     const t = q.trim().slice(0, MAX.question);
     if (t && questions.length < MAX.questions && !questions.includes(t)) questions.push(t);
   }
-  return { document: pruneProvenance(doc), accepted, dropped, questions, ...(suggestions.length > 0 ? { suggestions } : {}), ...(roadEdits.length > 0 ? { roadEdits } : {}) };
+  return { document: pruneProvenance(doc), accepted, dropped, questions, ...(suggestions.length > 0 ? { suggestions } : {}), ...(roadEdits.length > 0 ? { roadEdits } : {}), ...(redraw ? { redraw } : {}) };
 }
 
 export interface ReviewState {
@@ -743,6 +815,8 @@ export interface ReviewState {
   confirmed: ReadonlySet<string>;
   /** Suggestions the surveyor took (stage 350), by their keys: the photo's value replaces what the plan has, waiting to be checked. */
   adopted?: ReadonlySet<string>;
+  /** The earlier plan the old plan cites, taken for a plan that redraws the same survey (`DraftResult.redraw`). */
+  redraw?: boolean;
 }
 
 /**
@@ -796,6 +870,20 @@ export function applyReview(base: SurveyDocument, draft: DraftResult, review: Re
     for (const a of doc.adjoining) restoreMark(`adjoining:${a.id}`);
   }
 
+  // The earlier plan the old plan cites, taken (stage 350 production check): its fields and the lot's letter, read from a photo and
+  // waiting to be checked. Before the items taken out, so taking one out still puts back what the plan had.
+  if (review.redraw && draft.redraw) {
+    for (const v of draft.redraw.values) {
+      setPath(doc, v.key, v.value);
+      doc.provenance[v.key] = { source: "ai_photo", reviewed: false };
+    }
+    const lot = draft.redraw.lot ? doc.lots.find((l) => l.id === draft.redraw!.lot!.id && !l.label.trim()) : undefined;
+    if (lot) {
+      lot.label = draft.redraw.lot!.label;
+      const k = `lot:${lot.id}`;
+      if (!(doc.provenance[k] && !doc.provenance[k]!.reviewed)) doc.provenance[k] = { source: "ai_photo", reviewed: false };
+    }
+  }
   for (const k of review.removed) {
     if (k.startsWith("sheet.") || k === "notes") {
       setPath(doc, k, getPath(base, k));

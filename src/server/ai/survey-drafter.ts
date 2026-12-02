@@ -27,7 +27,7 @@ How to fill it:
 - notes: notes the brief asks to print on the plan.
 - evidence: for every item, copy the exact words of the brief it comes from, unchanged, including every point number and lot label the item uses. If there are no words in the brief to quote, the item doesn't belong in the draft.
 - questions: up to 12 short questions about what the plan needs and the brief doesn't say, such as missing corners, which leg an adjoining land is on, the district or province, the earlier plan, or the dates. Never ask about anything Farbaek computes.
-- placed and legend: leave empty: they are for reading an old plan.
+- placed, legend and cited: leave empty: they are for reading an old plan.
 
 Never invent names, plan numbers, dates, lot labels, point numbers, owners, roads or adjoining lands. When unsure, leave it out and ask.
 
@@ -38,17 +38,18 @@ export const SURVEY_READ_PROMPT = `You help a licensed land surveyor in Sri Lank
 The document is the earlier record of this land, not the new plan. Read everything on it that the new plan needs, and say what each thing is:
 
 Title fields ("fields"):
-- An old plan's own number, date and surveyor go in "previousPlanNumber", "previousPlanDate" and "previousPlanBy", and that surveyor's title (Licensed Surveyor, Licensed Surveyor & Leveller, Superintendent of Surveys) in "previousPlanByDesignation"; never in "planNumber", "surveyDate" or "partitionDate", which belong to the new survey. Its own lot (lot X, lot 4) goes in "parentLots". The older plan it says it was itself a resurvey of is not the earlier plan: leave that out. When the old plan's own number can't be read, leave the previous plan fields out and ask.
+- An old plan's own number, date and surveyor go in "previousPlanNumber", "previousPlanDate" and "previousPlanBy", and that surveyor's title (Licensed Surveyor, Licensed Surveyor & Leveller, Superintendent of Surveys) in "previousPlanByDesignation"; never in "planNumber", "surveyDate" or "partitionDate", which belong to the new survey. Its own lot goes in "parentLots" as its letter or number alone, without the word lot ("lot X" is X, "lots 4 and 5" is 4 and 5). When the old plan's own number can't be read, leave the previous plan fields out and ask.
+- An old plan whose own title says it was itself a resurvey ("being resurvey of the existing boundaries of lot 7B/3 in Plan No.512/1998 dated 03.06.1998 made by S.T.Gunasekara, Licensed Surveyor") cites an older plan. That older plan is not the earlier plan for the fields above: give it in "cited", with the old plan's own lot, as printed. Leave "cited" out when the title cites no plan.
 - A deed that says the land is depicted in a plan gives that plan's number, date and surveyor the same way, and its lot. "previousPlanFiling" is where that plan was filed of record, as printed.
 - Give each field once. Where two documents or two parts give a field differently, give the one on the old plan itself and ask about the other.
-- The land's name ("called ..."), alias and "now called and known as" name, the village, pattu, korale, district, province, GN division and DS division, what bounds the entire land on each side ("North by" and so on, whole, as printed) and the lots it describes ("parentLots") are read as printed.
+- The land's name ("called ..."), alias and "now called and known as" name, the village, the pattu and korale with their own words ("Ihala Pattu", "Pahala Korale"), district, province, GN division and DS division, what bounds the entire land on each side ("North by" and so on, whole, as printed) and the lots it describes ("parentLots") are read as printed.
 - "statedExtent" is the extent exactly as printed, such as "0 A. 2 R. 04.60 P." or "0.21398 Hectares ( 0 A. 0 R. 05.00 P. )". Never convert or recompute it.
 - "statement" is how the boundaries were found, such as "The boundaries were surveyed as pointed out by the land owner". "remarks" are other remarks printed for the land.
 - "operation" is resurvey, subdivision or amalgamation, only if the document says what the new survey is for; usually leave it out.
 
 Details with a place on the plan ("placed"), each one thing, with its kind, its words, where it is and its place along that side:
-- neighbour: what adjoins the land beside one side, as the drawing labels it or the deed says, such as "Land claimed by Mangala". Where one side has several, as in "South by Land claimed by Ranjith Palitha & land claimed by Ananda Weerasinghe", give each one on its own. A road beside the land is a neighbour named "Road" as well as a road.
-- road: a road's name, such as "Janatha Mawatha"; road_from and road_to: the direction texts at its two ends, such as "From 5th Lane of Janatha Mawatha" and "To Houses".
+- neighbour: what adjoins the land beside one side, as the drawing labels it or the deed says, such as "Land claimed by Jayasena". Where one side has several, as in "South by Land claimed by Rathnayake & land claimed by Fernando", give each one on its own. A road beside the land is a neighbour named "Road" as well as a road.
+- road: a road's name, such as "Temple Road"; road_from and road_to: the direction texts at its two ends, such as "From Temple Road" and "To Houses".
 - words: other words written along a side, such as "Proposed Drain".
 - gate, well, building: something drawn standing on or beside the land, such as a gate, a well or a permanent building marked P. note: any other note on the drawing.
 - side: where it is round the land by the old plan's north arrow (north, north_east, east, south_east, south, south_west, west, north_west), inside the land, or unsure. Use the north arrow, not the way the page is turned. A deed's "North by" is north.

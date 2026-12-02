@@ -119,7 +119,7 @@ const GENERIC = /^(?:auto[\s_-]?save.*|untitled.*|drawing\d*|noname|new(?: proje
 const RANK: Partial<Record<ImportFormat, number>> = { sdr: 0, gsi: 0, jobxml: 0, landxml: 0, fieldbook: 0, sokkialist: 1, delimited: 1, geojson: 1, dxf: 2 };
 
 /**
- * The project's name: the surveyor's own; else the project a printout names ("BIYAN-JANATHAMW5, 28 Nov 2026"); else the job's own file
+ * The project's name: the surveyor's own; else the project a printout names ("SAMPLE-TEMPLERD5, 28 Nov 2026"); else the job's own file
  * ("Survey from bankuwatta job, 23 Nov 2026"), passing over names a program gives every file it saves; else the job an instrument file
  * names; else the day. Shown in the name box for the surveyor to keep or change.
  */

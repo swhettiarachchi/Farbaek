@@ -46,3 +46,9 @@ The owner sent photos of their father's printed plan and asked for the details a
 - **Nothing is moved by a read.** Where the old drawing's label sat is used only to pick which side, and in which order.
 - **No migration.** `detailsRead` is optional in the plan document, and absent on every earlier plan.
 - **Still to do:** stage 351 lets the surveyor edit and drag every detail on the sheet itself; stage 352 finishes printing.
+
+## After the production check (2026-12-02)
+
+- **Words that belong to a road go beside the road:** a drain, a footpath, a pavement, a kerb, a culvert or a reservation goes along the leg nearest a drawn road, or beside the neighbour named "Road". Other words go beside the neighbour nearest their place along the side; the longest leg is the last choice.
+- **An old plan that cites an earlier plan** is read with that plan (`cited`), and the review offers it as the earlier plan in one press. It's never taken by itself: only the surveyor knows whether the new plan resurveys the old plan or redraws the survey the old plan made. It fills only fields the surveyor hasn't typed or checked.
+- **Lots and divisions as the sentence takes them:** a lot without its word, a pattu or korale with its word when the photo prints it.

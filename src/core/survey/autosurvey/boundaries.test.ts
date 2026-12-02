@@ -45,8 +45,8 @@ describe("what adjoins each side, from the drawing", () => {
       ],
       west: [{ text: "Land claimed by A. Perera", why: '"Land claimed by A. Perera" is beside 4 to 1 on the plan' }],
     });
-    const named = plan({ roads: [{ ...plan().roads[0]!, name: "Janatha Mawatha" }] });
-    expect(drawnBoundaries(named, POINTS)?.north?.[0]?.text).toBe("Janatha Mawatha");
+    const named = plan({ roads: [{ ...plan().roads[0]!, name: "Temple Road" }] });
+    expect(drawnBoundaries(named, POINTS)?.north?.[0]?.text).toBe("Temple Road");
   });
 
   it("places a name written on the sketch outside a side, read without doubt; never one inside the lot or read with doubt", () => {

@@ -3,12 +3,14 @@
  * and where it is on the old plan, by its north arrow; this decides where it goes on the new one, from the new survey's own points. Nothing
  * here is measured from the old drawing.
  *
- * - **A neighbour** ("Land claimed by Mangala") becomes a label beside the land's sides that face that way: one on the side's longest leg,
+ * - **A neighbour** ("Land claimed by Jayasena") becomes a label beside the land's sides that face that way: one on the side's longest leg,
  *   several in order along the side, each over its share of the legs, or together on the longest when there are more of them than legs.
  *   "Road" isn't labelled where the plan draws a road, and a label the plan already has beside that side isn't added again.
  * - **The road's name and its "From …" and "To …"** go on the plan's one road, only where they're empty: its ends are told apart by the
  *   side of the land each is on.
- * - **Words along a side** ("Proposed Drain") are written along that side's longest leg, to be dragged where the surveyor wants them.
+ * - **Words along a side** ("Proposed Drain") are written beside what the old plan writes them with: words a road carries (a drain, a
+ *   footpath) along the leg nearest the road on that side, other words beside the neighbour nearest their place along the side, else along
+ *   the side's longest leg. The surveyor drags them where they want.
  * - **A gate, a well, a building or a note** where it stands isn't measured, so it's kept for the surveyor to place.
  *
  * Only the land's outer sides take a neighbour: a leg two lots share is inside the land. Everything placed is marked as read from a photo
@@ -59,7 +61,7 @@ const SIDE_WORDS: Record<DetailSide, string> = {
 export const sideWords = (s: DetailSide) => SIDE_WORDS[s];
 /** Where a detail is, said after its name: "on the north", "inside the land", "on the old plan". */
 const whereSaid = (s: DetailSide) => (s === "inside" ? "inside the land" : s === "unsure" ? "on the old plan" : `on ${SIDE_WORDS[s]}`);
-/** Two names for one neighbour ("Mangala" and "Land claimed by Mangala"): one is the other's words, or the same. */
+/** Two names for one neighbour ("Jayasena" and "Land claimed by Jayasena"): one is the other's words, or the same. */
 const sameName = (a: string, b: string) => {
   const [x, y] = [fold(a), fold(b)];
   return x === y || (x.length >= 4 && ` ${y} `.includes(` ${x} `)) || (y.length >= 4 && ` ${x} `.includes(` ${y} `));
@@ -121,11 +123,17 @@ function outerLegs(doc: SurveyDocument, points: readonly SurveyPoint[]): Leg[] {
   return out;
 }
 
-/** The legs of one side in order along it, split into `n` runs one after another, and each run's longest leg: one for each neighbour in turn. */
-function spread(legs: readonly Leg[], n: number): Leg[] {
+/** The legs of one side in order along it, split into `n` runs one after another: one for each neighbour in turn. */
+function runs(legs: readonly Leg[], n: number): Leg[][] {
   const ordered = [...legs].sort((x, y) => x.along - y.along);
-  return Array.from({ length: n }, (_, k) => ordered.slice(Math.floor((k * ordered.length) / n), Math.floor(((k + 1) * ordered.length) / n)).reduce((best, l) => (l.length > best.length ? l : best)));
+  return Array.from({ length: n }, (_, k) => ordered.slice(Math.floor((k * ordered.length) / n), Math.floor(((k + 1) * ordered.length) / n)));
 }
+const longest = (legs: readonly Leg[]) => legs.reduce((best, l) => (l.length > best.length ? l : best));
+/** Each run's longest leg. */
+const spread = (legs: readonly Leg[], n: number): Leg[] => runs(legs, n).map(longest);
+
+/** Words a road carries, written along its edge on a plan: a drain, a footpath, a pavement, a reservation. */
+const ROAD_WORDS = /\b(drains?|foot ?paths?|pavements?|kerbs?|curbs?|culverts?|road ?side|reservation)\b/i;
 
 /**
  * The plan with the old plan's details put in place. Called with a plan already holding the read's title fields; it adds labels, a
@@ -156,14 +164,16 @@ export function placeDetails(doc: SurveyDocument, points: readonly SurveyPoint[]
     const [dx, dy] = [p.e - middle!.e, p.n - middle!.n];
     return Math.abs(dy) >= Math.abs(dx) ? (dy > 0 ? "north" : "south") : dx > 0 ? "east" : "west";
   };
-  const roadSides = new Set<Side>(
-    middle
-      ? next.roads.flatMap((r) => {
-          const edge = [...r.edgeA, ...r.edgeB].map((pid) => allPts.find((p) => p.id === pid)).filter((p): p is SurveyPoint => Boolean(p));
-          return edge.length > 0 ? [directionOf({ e: edge.reduce((s, p) => s + p.e, 0) / edge.length, n: edge.reduce((s, p) => s + p.n, 0) / edge.length })] : [];
-        })
-      : [],
-  );
+  // Each drawn road's edge points, by the side of the land the road is on.
+  const roadPoints = new Map<Side, SurveyPoint[]>();
+  if (middle)
+    for (const r of next.roads) {
+      const edge = [...r.edgeA, ...r.edgeB].map((pid) => allPts.find((p) => p.id === pid)).filter((p): p is SurveyPoint => Boolean(p));
+      if (edge.length === 0) continue;
+      const side = directionOf({ e: edge.reduce((s, p) => s + p.e, 0) / edge.length, n: edge.reduce((s, p) => s + p.n, 0) / edge.length });
+      roadPoints.set(side, [...(roadPoints.get(side) ?? []), ...edge]);
+    }
+  const roadSides = new Set<Side>(roadPoints.keys());
 
   // Neighbours, side by side, in order along each side; the same neighbour read twice (a deed and a plan) once.
   const neighbours = details.filter((d, i) => d.kind === "neighbour" && d.text.trim() && !details.slice(0, i).some((e) => e.kind === "neighbour" && e.side === d.side && sameName(e.text, d.text)));
@@ -248,7 +258,19 @@ export function placeDetails(doc: SurveyDocument, points: readonly SurveyPoint[]
     }
   }
 
-  // Words along a side, along its longest leg.
+  // Words along a side (stage 350 production check: "Proposed Drain" went along the longest leg, away from the road it runs beside):
+  // words a road carries along the leg nearest the road on that side, drawn or read; other words beside the neighbour nearest their place
+  // along the side; else along the side's longest leg.
+  const sideRuns = (side: Side) => {
+    const readHere = neighbours.filter((d) => d.side === side).sort((x, y) => (x.order || 99) - (y.order || 99));
+    const sideLegs = legs.filter((l) => l.side === side);
+    if (readHere.length === 0 || readHere.length > sideLegs.length) return [];
+    return runs(sideLegs, readHere.length).map((r, k) => ({ order: readHere[k]!.order || k + 1, road: isRoadWord(readHere[k]!.text), legs: r }));
+  };
+  const nearestRoad = (l: Leg, road: readonly SurveyPoint[]) => {
+    const mid = { e: (l.a.e + l.b.e) / 2, n: (l.a.n + l.b.n) / 2 };
+    return Math.min(...road.map((p) => Math.hypot(p.e - mid.e, p.n - mid.n)));
+  };
   for (const d of details.filter((x) => x.kind === "words" && x.text.trim())) {
     const text = d.text.trim().slice(0, 80);
     // Only along a leg between two surveyed points (stage 350 review): words stand at a point the project has.
@@ -258,7 +280,17 @@ export function placeDetails(doc: SurveyDocument, points: readonly SurveyPoint[]
       continue;
     }
     if ((next.texts ?? []).some((t) => fold(t.text) === fold(text))) continue;
-    const leg = sideLegs.reduce((b, l) => (l.length > b.length ? l : b));
+    const side = d.side as Side;
+    const road = roadPoints.get(side);
+    let leg: Leg;
+    if (ROAD_WORDS.test(text) && road) leg = sideLegs.reduce((b, l) => (nearestRoad(l, road) < nearestRoad(b, road) ? l : b));
+    else {
+      const here = sideRuns(side);
+      // Beside "Road" when the words are a road's; else beside the neighbour nearest their place, the later one when two are as near.
+      const run = (ROAD_WORDS.test(text) ? here.find((r) => r.road) : undefined) ?? (d.order > 0 && here.length > 0 ? here.reduce((b, r) => (Math.abs(r.order - d.order) <= Math.abs(b.order - d.order) ? r : b)) : undefined);
+      const pool = run ? run.legs.filter((l) => l.surveyed) : [];
+      leg = longest(pool.length > 0 ? pool : sideLegs);
+    }
     const id = freshId("txt", text);
     next.texts = [...(next.texts ?? []), { id, text, at: leg.a.id, along: leg.b.id }];
     mark(`text:${id}`, `"${text}", along ${SIDE_WORDS[d.side]} side between ${name(leg)}`, [d.evidence]);

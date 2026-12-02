@@ -59,10 +59,30 @@ A fresh review found four faults and five smaller ones, each fixed and tested:
   - dates are compared as dates;
   - a field read twice keeps the first value and asks about the second;
   - the reader is told that an old plan's own number is the earlier plan, not the plan it resurveyed;
-  - one neighbour read twice, or read as "Mangala" beside "Land claimed by Mangala", is labelled once;
+  - one neighbour read twice, or read as "Jayasena" beside "Land claimed by Jayasena", is labelled once;
   - "Road" is left off only on the side a drawn road lies on;
   - names are never cut in half;
   - the plan's limits on labels and things to place are kept, and said;
   - each choice's button names its field;
   - the review shows what was read for each item, so a name spelled in English letters can be checked against its original;
   - the assistant's limit for the earlier surveyor's title matches the plan's.
+
+## Checked on production, and fixed after
+
+The owner's five photos of plan 2933's print were read as an old plan into a test copy of the job on production (build 926a13168595), and two versions were saved. Most details came out where the print has them. Five didn't, each now fixed on `fix/stage-350-production-read` with a test in `stage350.test.ts`:
+
+- **"Proposed Drain" went along the side's longest leg,** away from the road it runs beside. Words that belong to a road (a drain, a footpath, a pavement, a kerb, a culvert, a reservation) now go along the leg nearest a drawn road, or beside the neighbour named "Road". Other words go beside the neighbour nearest their place along the side, and only then along the longest leg.
+- **The title read "lot lot X".** The reader gave the lot with its word. "Lot", "lots" and "lot no." are now taken off, since the sentence writes its own.
+- **The pattu and korale lost their words,** so the sentence read "in Ihala of Pahala" (made-up names). When the photo prints "Pattu" or "Korale" after the name, the field keeps it, and the reader is told to give it.
+- **The old plan was itself a resurvey of an earlier plan.** The read took the old plan as the earlier plan, which is right when the new plan resurveys it. When the new plan redraws the same survey, the earlier plan is the one the old plan cites. The reader now gives that cited plan, and the review offers it in one press ("Use the earlier plan it cites"): the lots it was, its number, date, surveyor and title, and the old plan's own lot for a single unnamed lot. It fills only what the surveyor hasn't typed or checked, and each value waits for a check.
+- **The Draft step's card** still said a read fills the title only. It now says what's read, where it goes, and that nothing is measured from a photo.
+
+The tests and the reader's prompt carried the real job's names (the land, its neighbours, the earlier plan and its surveyor). They're made-up names now, here and in three older tests and comments that named its road.
+
+### Verified
+
+- `stage350.test.ts` (20 tests, 4 new), with the autosurvey, draft, AI and survey action tests (303), `tsc` with 4 GB and `eslint` on every changed file.
+
+### Not verified yet
+
+- The five photos read again on production after the merge, on a fresh test copy.

@@ -81,6 +81,8 @@ export function DraftPanel(props: DraftPanelProps) {
   const [confirmed, setConfirmed] = useState<ReadonlySet<string>>(new Set());
   // Suggestions taken, and the surveyor's own words for items, before saving (stage 350).
   const [adopted, setAdopted] = useState<ReadonlySet<string>>(new Set());
+  // The earlier plan the old plan cites, taken for a plan that redraws the same survey (stage 350 production check).
+  const [redraw, setRedraw] = useState(false);
   const [edits, setEdits] = useState<Readonly<Record<string, string>>>({});
   const [editing, setEditing] = useState<{ key: string; value: string } | null>(null);
   const [running, startRunning] = useTransition();
@@ -104,7 +106,7 @@ export function DraftPanel(props: DraftPanelProps) {
     return { known: found.size, unknown };
   }, [brief, props.points]);
 
-  const review = useMemo(() => ({ removed, confirmed, adopted }), [removed, confirmed, adopted]);
+  const review = useMemo(() => ({ removed, confirmed, adopted, redraw }), [removed, confirmed, adopted, redraw]);
   const proposal = useMemo(() => (result ? withEdits(applyReview(props.document, result, review), edits) : null), [result, props.document, review, edits]);
   const preview = useMemo(() => (proposal ? buildPlan({ points: props.points, document: proposal, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: null, approval: null }) : null), [proposal, props.points, props.crsId, props.crsConfirmation]);
 
@@ -115,6 +117,7 @@ export function DraftPanel(props: DraftPanelProps) {
     setRemoved(new Set());
     setConfirmed(new Set());
     setAdopted(new Set());
+    setRedraw(false);
     setEdits({});
     setEditing(null);
     setError(null);
@@ -190,6 +193,7 @@ export function DraftPanel(props: DraftPanelProps) {
     setRemoved(new Set());
     setConfirmed(new Set());
     setAdopted(new Set());
+    setRedraw(false);
     setEdits({});
     setEditing(null);
   };
@@ -303,6 +307,33 @@ export function DraftPanel(props: DraftPanelProps) {
                 <ul className="grid gap-2">{g.items.map(row)}</ul>
               </section>
             ))}
+
+            {result.redraw ? (
+              <section aria-label="The earlier plan the old plan cites" className="grid gap-2">
+                <h3 className="text-sm font-medium text-ink">The earlier plan the old plan cites</h3>
+                <div className="grid gap-2 rounded-sm bg-canvas-2 p-3 ring-1 ring-line">
+                  <p className="break-words text-sm text-ink">{result.redraw.said}</p>
+                  <p className="text-sm text-ink-3">
+                    Read as the earlier plan of this land, your plan resurveys the old plan&apos;s own lot. If your plan redraws the same survey, use the earlier plan it cites
+                    {result.redraw.lot ? `, and lot ${result.redraw.lot.label}` : ""} instead.
+                  </p>
+                  <button
+                    type="button"
+                    aria-pressed={redraw}
+                    onClick={() => {
+                      // What was marked right before changes with it, so it's checked again.
+                      const keys = new Set(result.redraw!.values.map((v) => v.key));
+                      setConfirmed((c) => new Set([...c].filter((k) => !keys.has(k))));
+                      setRedraw((r) => !r);
+                    }}
+                    className={buttonClasses(redraw ? "primary" : "secondary", "sm", "w-fit")}
+                  >
+                    {redraw ? <CheckCircleIcon size={16} weight="fill" aria-hidden /> : null}
+                    {redraw ? "Using the earlier plan it cites" : "Use the earlier plan it cites"}
+                  </button>
+                </div>
+              </section>
+            ) : null}
 
             {suggestions.length > 0 ? (
               <section aria-label="Differs from the plan" className="grid gap-2">
@@ -458,8 +489,7 @@ export function DraftPanel(props: DraftPanelProps) {
       <Card>
         <CardTitle icon={CameraIcon}>Read an old plan</CardTitle>
         <p className="mt-1 text-sm text-ink-2">
-          Photograph or scan the earlier plan or the deed. Farbaek reads its title, the earlier plan&apos;s number, date and surveyor, the location, what bounds the land and the extent as stated. It never takes points, measurements or notes from a photo: those come from your survey. Lay the sheet
-          flat in even light and photograph the title and the boundaries close up.
+          Photograph or scan the earlier plan or the deed. Farbaek reads its title, the earlier plan&apos;s number, date and surveyor, the location, what bounds the land, the extent as stated, and what the drawing shows: the neighbours on each side, the road and where it leads, words along a side, a gate or a well. It puts each beside your own survey&apos;s sides, waiting for you to check it, and never takes points or measurements from a photo. Lay the sheet flat in even light and photograph the title and the boundaries close up.
         </p>
         <div className="mt-4 grid gap-3">
           {photos.length > 0 ? (
