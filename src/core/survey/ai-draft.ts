@@ -908,6 +908,15 @@ export function itemsInReview(draft: DraftResult, reviewed: SurveyDocument, revi
   return draft.accepted.filter((a) => !review.removed.has(a.key) && reviewed.provenance[a.key] !== undefined && reviewed.provenance[a.key]!.source === draft.document.provenance[a.key]?.source);
 }
 
+/**
+ * How many of the plan's own lots, roads and adjoining lands saving the reviewed draft would drop: those no longer in it. A draft from a
+ * description draws its own in their place; an old plan's photo names the plan's road and adds labels beside its own, and drops none
+ * (stage 350's production check: the review said "The draft replaces the plan's 1 road" when it had only named it).
+ */
+export function replacedByDraft(plan: SurveyDocument, reviewed: SurveyDocument): { lots: number; roads: number; adjoining: number } {
+  const gone = (mine: readonly { id: string }[], next: readonly { id: string }[]) => mine.filter((x) => !next.some((y) => y.id === x.id)).length;
+  return { lots: gone(plan.lots, reviewed.lots), roads: gone(plan.roads, reviewed.roads), adjoining: gone(plan.adjoining, reviewed.adjoining) };
+}
 
 /** The keys whose words the surveyor can change in the review before saving (stage 350): text fields, labels and words, never a date or a kind. */
 export function editableKey(key: string): boolean {

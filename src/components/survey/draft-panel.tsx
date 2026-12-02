@@ -4,7 +4,7 @@ import { CameraIcon, CheckCircleIcon, CircleNotchIcon, FileTextIcon, FloppyDiskI
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { applyReview, editableKey, itemWords, itemsInReview, rawTokens, withEdits, type AcceptedItem } from "@/core/survey/ai-draft";
+import { applyReview, editableKey, itemWords, itemsInReview, rawTokens, replacedByDraft, withEdits, type AcceptedItem } from "@/core/survey/ai-draft";
 import { sideWords } from "@/core/survey/autosurvey/details-placement";
 import { itemLabel } from "@/core/survey/compare";
 import { lotName, type SurveyDocument } from "@/core/survey/document";
@@ -208,14 +208,12 @@ export function DraftPanel(props: DraftPanelProps) {
     const suggestions = result.suggestions ?? [];
     const toPlace = proposal.detailsRead?.toPlace ?? [];
     const legend = proposal.detailsRead?.legend ?? [];
-    const drafted = (prefix: string) => new Set(result.accepted.filter((a) => a.key.startsWith(prefix)).map((a) => a.key.slice(prefix.length)));
-    const draftedLots = drafted("lot:");
-    const draftedRoads = drafted("road:");
-    const draftedAdjoining = drafted("adjoining:");
+    // What saving would drop of the plan's own: never what a read only names or adds beside it.
+    const gone = replacedByDraft(props.document, proposal);
     const replaces = [
-      proposal.lots.some((l) => draftedLots.has(l.id)) && props.document.lots.length > 0 ? count(props.document.lots.length, "lot", "lots") : null,
-      proposal.roads.some((r) => draftedRoads.has(r.id)) && props.document.roads.length > 0 ? count(props.document.roads.length, "road", "roads") : null,
-      proposal.adjoining.some((a) => draftedAdjoining.has(a.id)) && props.document.adjoining.length > 0 ? count(props.document.adjoining.length, "adjoining land", "adjoining lands") : null,
+      gone.lots > 0 ? count(gone.lots, "lot", "lots") : null,
+      gone.roads > 0 ? count(gone.roads, "road", "roads") : null,
+      gone.adjoining > 0 ? count(gone.adjoining, "adjoining land", "adjoining lands") : null,
     ].filter(Boolean);
     const page = preview?.sheet.pages[0];
     const row = (a: AcceptedItem) => {
@@ -263,7 +261,7 @@ export function DraftPanel(props: DraftPanelProps) {
           </span>
           <span className="flex flex-wrap items-center gap-2">
             {canEdit ? (
-              <button type="button" aria-label={`Change the words of ${a.label}`} onClick={() => setEditing({ key: a.key, value: words })} className={buttonClasses("ghost", "icon")}>
+              <button type="button" aria-label={`Change the words of ${shown}`} onClick={() => setEditing({ key: a.key, value: words })} className={buttonClasses("ghost", "icon")}>
                 <PencilSimpleIcon size={16} weight="bold" aria-hidden />
               </button>
             ) : null}
@@ -277,7 +275,7 @@ export function DraftPanel(props: DraftPanelProps) {
             )}
             <button
               type="button"
-              aria-label={`Take out ${a.label}`}
+              aria-label={`Take out ${shown}`}
               onClick={() => {
                 setRemoved((s) => new Set(s).add(a.key));
                 setEdits((m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== a.key)));

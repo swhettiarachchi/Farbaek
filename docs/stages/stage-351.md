@@ -54,9 +54,13 @@ A reviewer who hadn't seen the work read the change and found ten things. Every 
 - **A date kept as an old plan wrote it** (15.01.2020) couldn't be saved unchanged. The same words now change nothing, and the date opens as the date it is.
 - **"Move the title up" said to the assistant wrote an offset nothing used.** A title piece moves by its piece's key, as dragging does.
 
+## Checked on production
+
+On a test copy of a real job on production (build 446b7211ce16, after stage 352 merged): a title piece's words changed in place (a tap selects the piece, and "Change … here" opens its field over the words), then put back with undo; the scale piece dragged right, its scale bar moving to the scale line's left and staying inside the frame (stage 352).
+
 ## Not verified yet
 
-- On production after the merge: on a test copy of plan 2933, double-tap the title's parts and the neighbours' labels, drag a piece, save a version, and print the PDF to see the moved piece where it was dropped.
+- A PDF printed with a moved piece. The test copy's PDF was refused, rightly, because its lot's area is doubted, so this waits for a plan whose checks pass.
 
 ## Next
 

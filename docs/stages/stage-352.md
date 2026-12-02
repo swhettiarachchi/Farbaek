@@ -46,10 +46,19 @@ The owner's first request (2026-12-02) asked how a surveyor prints a finished pl
 - **In the browser** (a local dev server with the demo workspace): the card on the Sample's Export step at 1280 and 375 px, light and dark, no sideways scroll; the Sheet tab's A1 and registration choices; the PDF route serving the file with its page names.
 - Survey core, components, server, app and design tests (2,048 passed; the only two failures are local-only harnesses that are never committed), `tsc` with 4 GB, `eslint` on every changed file.
 
+## Checked on production
+
+On build 446b7211ce16 (the merge of this stage):
+
+- **The Export step's card** says the sheet as composed (its paper, which way up and its scale), Actual size and never Fit to page, and the ruler's check.
+- **The sample plan's PDF** (`/survey/sample-plan.pdf`): its pages are named Plan and Schedule, it asks viewers not to scale it (`/PrintScaling /None`), and the scale bar's four parts, measured from the file's drawing, run exactly 40.000 mm: 20 m at 1:500.
+- **The checks and sources report's PDF** names no pages.
+- **A test copy's PDF was refused** (409) because its lot's area is doubted: the export guard working, not a fault.
+
 ## Not verified yet
 
-- On production after the merge: print a test copy of a real plan from the PDF at Actual size and measure the scale bar with a ruler; open the PDF in a viewer that shows page labels.
+- A print on paper at Actual size, the bar measured with a ruler. That needs a printer, so it's the owner's.
 
 ## Next
 
-- The production checks of stages 350 (the fix), 351 and 352 once merged.
+- What the production checks found in stage 350's review (a false "replaces the plan's road" line, the buttons' names), fixed on `fix/stage-352-production-check`; see stage 350's notes.

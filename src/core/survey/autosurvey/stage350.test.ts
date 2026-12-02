@@ -3,7 +3,7 @@
  * whose north side is two legs, and a reader's answer faked here. No model is called.
  */
 import { describe, expect, it, vi } from "vitest";
-import { acceptDraft, applyReview, DraftOutputSchema, editableKey, itemWords, lotWordOff, withDivisionWord, withEdits, type DraftOutput } from "../ai-draft";
+import { acceptDraft, applyReview, DraftOutputSchema, editableKey, itemWords, lotWordOff, replacedByDraft, withDivisionWord, withEdits, type DraftOutput } from "../ai-draft";
 import { titleSentence } from "../description";
 import { emptyDocument, surveyDocumentSchema, unreviewed, type SurveyDocument } from "../document";
 import { KEEP_KEY } from "../keep-keys";
@@ -285,5 +285,34 @@ describe("after the review of stage 350", () => {
   it("keeps what was read for each placed detail, to check a name spelled in English letters against its original", () => {
     const r = read({ placed: [{ kind: "neighbour", text: "Land claimed by Jayasena", side: "north", order: "1", evidence: "මංගල ට අයිති ඉඩම" }] });
     expect(r.accepted.find((a) => a.key.startsWith("adjoining:"))?.evidence).toBe("මංගල ට අයිති ඉඩම");
+  });
+});
+
+describe("found checking stage 350 on production after stage 352", () => {
+  it("never says an old plan's photo replaces the road it only named, nor the labels it added beside the plan's", () => {
+    const doc = plan({ roads: [{ id: "road-1", name: "", edgeA: [id("6"), id("7")], edgeB: [id("8"), id("9")], width: "feet", start: "", end: "" }], adjoining: [{ id: "adj-0", text: "Land claimed by Rathnayake", lot: "lot-x", from: id("2"), to: id("3") }] });
+    const r = read({ placed: [detail("road", "Temple Road", "north"), detail("neighbour", "Land claimed by Silva", "south")] }, doc);
+    const reviewed = applyReview(doc, r, { removed: new Set(), confirmed: new Set() });
+    expect(reviewed.roads[0]?.name).toBe("Temple Road");
+    expect(reviewed.adjoining.map((a) => a.text)).toEqual(["Land claimed by Rathnayake", "Land claimed by Silva"]);
+    expect(replacedByDraft(doc, reviewed)).toEqual({ lots: 0, roads: 0, adjoining: 0 });
+  });
+
+  it("says what a description's own lot and road take the place of, and nothing once every drafted one is taken out", () => {
+    const doc = plan({ roads: [{ id: "road-1", name: "Old Road", edgeA: [id("6"), id("7")], edgeB: [id("8"), id("9")], width: "feet", start: "", end: "" }], adjoining: [{ id: "adj-0", text: "Land claimed by Rathnayake", lot: "lot-x", from: id("2"), to: id("3") }] });
+    const r = acceptDraft(
+      {
+        ...empty(),
+        lots: [{ label: "A", sup: "", note: "", corners: ["1", "2", "3", "4"], evidence: "Lot A, points 1 2 3 4" }],
+        roads: [{ name: "New Road", edgeA: ["6", "7"], edgeB: ["8", "9"], start: "", end: "", evidence: "New Road along 6 7 and 8 9" }],
+      },
+      { document: doc, points: POINTS, source: "ai_brief", brief: "Lot A, points 1 2 3 4. New Road along 6 7 and 8 9.", now: new Date("2026-12-02T08:00:00Z") },
+    );
+    const reviewed = applyReview(doc, r, { removed: new Set(), confirmed: new Set() });
+    expect(replacedByDraft(doc, reviewed)).toEqual({ lots: 1, roads: 1, adjoining: 1 });
+    const drafted = r.accepted.filter((a) => a.key.startsWith("lot:") || a.key.startsWith("road:")).map((a) => a.key);
+    expect(drafted).toHaveLength(2);
+    const kept = applyReview(doc, r, { removed: new Set(drafted), confirmed: new Set() });
+    expect(replacedByDraft(doc, kept)).toEqual({ lots: 0, roads: 0, adjoining: 0 });
   });
 });
