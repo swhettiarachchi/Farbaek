@@ -67,7 +67,8 @@ The printed plan read on production says "of lot … in Plan No. …" where the 
 - **"depicted in" is a drafting choice** on the Title tab, under the earlier plan's fields, stored only when on, carried to the next plan and an office profile and learned like the others.
 - **The Title tab's field is "Earlier plan No."**, as the in-place editor and the review call it.
 - **Checked:** the sentence both ways in `titleSentence` and on the composed sheet, the block-out clause both ways, the setting stored only when on, a profile carrying it; each new test seen to fail with the wording forced either way. The survey tests touched (159), `tsc` with 4 GB, `eslint`.
-- **Not checked yet:** the Title tab's choice in a browser, and the sentence on production after the merge.
+- **On production** (build c9f095f937c1): the test copy's title sentence and its drawn sheet say "in Plan No.", as the print does.
+- **Not checked yet:** the Title tab's choice in a browser.
 
 ## Next
 

@@ -381,6 +381,8 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
               readOff={aiOff(readAi)}
               provider={readAi?.provider ?? null}
               aiCost={draftCost}
+              orgId={ctx.current.id}
+              userId={ctx.mode === "live" ? me : null}
             />
           </div>
         </Disclosure>

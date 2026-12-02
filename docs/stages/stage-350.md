@@ -95,12 +95,12 @@ Two faults were left, both fixed on `fix/stage-352-production-check`:
 Seen and not changed here:
 
 - The template wrote "depicted in Plan No." where the printed plan says "in Plan No.". The owner chose the print's wording: see stage 352's notes and ADR 0355.
-- A deploy that lands while the review is open reloads the page, and the read is lost: it has to be done again. Keeping a read across a reload is its own piece of work.
+- A deploy that lands while the review is open reloads the page, and the read is lost: it has to be done again. Keeping a read across a reload is its own piece of work: stage 353, ADR 0356.
 
 ### Verified
 
 - `stage350.test.ts` (22 tests, 2 new, each seen to fail with the old way of counting), the autosurvey and draft tests (180), `tsc` with 4 GB and `eslint` on every changed file.
 
-### Not verified yet
+### Checked on production after the merge
 
-- The review's line and the buttons' names on production after the merge.
+On build c9f095f937c1 (the merge of `fix/stage-352-production-check`), the five photos read again into the test copy: the review has no "replaces" line, and once "Use the earlier plan it cites" is pressed the buttons beside the items name the words the rows show.

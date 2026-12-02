@@ -1,6 +1,6 @@
 "use client";
 
-import { CameraIcon, CheckCircleIcon, CircleNotchIcon, FileTextIcon, FloppyDiskIcon, MapPinSimpleIcon, PenNibIcon, PencilSimpleIcon, QuestionIcon, TrashIcon, WarningCircleIcon, XIcon } from "@/components/icons";
+import { ArrowClockwiseIcon, CameraIcon, CheckCircleIcon, CircleNotchIcon, FileTextIcon, FloppyDiskIcon, InfoIcon, MapPinSimpleIcon, PenNibIcon, PencilSimpleIcon, QuestionIcon, TrashIcon, WarningCircleIcon, XIcon } from "@/components/icons";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
@@ -8,6 +8,7 @@ import { applyReview, editableKey, itemWords, itemsInReview, rawTokens, replaced
 import { sideWords } from "@/core/survey/autosurvey/details-placement";
 import { itemLabel } from "@/core/survey/compare";
 import { lotName, type SurveyDocument } from "@/core/survey/document";
+import { bringBack, keepReview } from "@/core/survey/kept-review";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { buildPlan } from "@/core/survey/view";
 import { draftSurveyPlanAction, readOldPlanAction, type SurveyDraftState } from "@/app/app/survey/ai-actions";
@@ -19,6 +20,7 @@ import { LABEL_CLASSES, inputClasses, textareaClasses } from "@/components/ui/fi
 import { StatusBadge } from "@/components/ui/status-badge";
 import { shrink } from "./photo";
 import { SheetSvg } from "./sheet-svg";
+import { reviewKey, stage, staged, unstage } from "./staging";
 
 const BRIEF_MAX = 4_000;
 /** Photos of an old plan or deed at a time (PHOTO_LIMITS.count): a plan is often photographed in parts. */
@@ -43,6 +45,9 @@ export interface DraftPanelProps {
   provider: string | null;
   /** What the AI costs here, in a sentence (ADR 0212): free while Survey Studio is tested, or the workspace's own key. */
   aiCost: string;
+  /** The workspace, and the signed-in person (null in the demo): whose browser keeps a review while it's open (stage 353). */
+  orgId: string;
+  userId: string | null;
 }
 
 type Done = Extract<SurveyDraftState, { status: "done" }>;
@@ -69,6 +74,8 @@ const TO_PLACE_HOW: Record<"gate" | "well" | "building" | "note", string> = {
   note: "Add it as a note on the Plan step if it belongs on the new plan.",
 };
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** One write to the browser's store after another, so a review saved or discarded is never kept again by a write still on its way. */
+const serial = (chain: { current: Promise<unknown> }, write: () => Promise<unknown>) => (chain.current = chain.current.then(write, write));
 
 export function DraftPanel(props: DraftPanelProps) {
   const router = useRouter();
@@ -88,6 +95,72 @@ export function DraftPanel(props: DraftPanelProps) {
   const [running, startRunning] = useTransition();
   const [saving, startSaving] = useTransition();
   const [which, setWhich] = useState<"draft" | "read" | null>(null);
+
+  // The review is kept in this browser while it's open (stage 353, ADR 0356): a deploy that fails a save, or a reload, brings it back
+  // as it was left, on the same version of the plan.
+  const keptAt = props.userId ? reviewKey(props.orgId, props.userId, props.projectId) : null;
+  const reviewId = `draft-review-${props.projectId}`;
+  const noticeId = `draft-notice-${props.projectId}`;
+  // Set once a read starts or a review ends on this page, so a review kept before never takes its place.
+  const settled = useRef(false);
+  const writes = useRef<Promise<unknown>>(Promise.resolve());
+  // When the read on the page was first kept: a week from then it's put away, however often it's opened (ADR 0356).
+  const since = useRef(0);
+  const [broughtBack, setBroughtBack] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  // A save that never reached Farbaek or whose answer never came back, as when a deploy lands: the page is offered to reload.
+  const [unsent, setUnsent] = useState(false);
+
+  useEffect(() => {
+    if (!keptAt) return;
+    let live = true;
+    void staged<unknown>(keptAt).then((look) => {
+      if (!live || settled.current || look.status !== "found") return;
+      const back = bringBack(look.value, { projectId: props.projectId, version: props.baseVersion }, Date.now());
+      if (back.status !== "back") {
+        void serial(writes, () => unstage(keptAt));
+        setNotice(
+          back.status === "moved"
+            ? back.sent
+              ? `Your save of the read you were checking may have gone through: the plan is now version ${props.baseVersion}. Look for it on the Plan step, and read it again if it isn't there.`
+              : `The plan changed to version ${props.baseVersion} after the read you were checking was made, so the read can't be saved onto it and was put away. Read it again.`
+            : back.status === "expired"
+              ? "The read you were checking was made more than a week ago, so it was put away. Read it again."
+              : "The read you were checking couldn't be brought back. Read it again.",
+        );
+        return;
+      }
+      since.current = back.since;
+      setResult({ status: "done", ...back.result });
+      setRemoved(back.choices.removed);
+      setConfirmed(back.choices.confirmed);
+      setAdopted(back.choices.adopted);
+      setRedraw(back.choices.redraw);
+      setEdits(back.choices.edits);
+      setBroughtBack(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [keptAt, props.projectId, props.baseVersion]);
+
+  // Kept as it changes: every choice made on the review is in the browser before the next press.
+  useEffect(() => {
+    if (!keptAt || !result) return;
+    const kept = keepReview(props.projectId, result, { removed, confirmed, adopted, redraw, edits }, { since: since.current });
+    void serial(writes, () => stage(keptAt, kept));
+  }, [keptAt, props.projectId, result, removed, confirmed, adopted, redraw, edits]);
+
+  // What came back is often folded away under "Other ways to draw the plan": it's opened, shown, and its line takes the focus, so a
+  // screen reader says it.
+  useEffect(() => {
+    if (!broughtBack && !notice) return;
+    const el = document.getElementById(broughtBack ? reviewId : noticeId);
+    if (!el) return;
+    for (let d = el.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
+    el.scrollIntoView({ block: "start" });
+    (broughtBack ? document.getElementById(`${reviewId}-back`) : el)?.focus({ preventScroll: true });
+  }, [broughtBack, notice, reviewId, noticeId]);
 
   // Object URLs of the photo previews, released when the panel goes away.
   const urls = useRef<string[]>([]);
@@ -113,6 +186,7 @@ export function DraftPanel(props: DraftPanelProps) {
   const take = (r: SurveyDraftState) => {
     if (r.status === "error") return setError(r.message);
     if (r.status !== "done") return;
+    since.current = Date.now();
     setResult(r);
     setRemoved(new Set());
     setConfirmed(new Set());
@@ -121,17 +195,30 @@ export function DraftPanel(props: DraftPanelProps) {
     setEdits({});
     setEditing(null);
     setError(null);
+    setBroughtBack(false);
+    setUnsent(false);
   };
 
   const draft = () => {
+    settled.current = true;
     setWhich("draft");
     setError(null);
-    startRunning(async () => take(await draftSurveyPlanAction({ projectId: props.projectId, baseVersion: props.baseVersion, brief })));
+    setNotice(null);
+    // A request a deploy cuts off is said, and the description stays as typed.
+    startRunning(async () =>
+      take(
+        await draftSurveyPlanAction({ projectId: props.projectId, baseVersion: props.baseVersion, brief }).catch(
+          (): SurveyDraftState => ({ status: "error", message: "The description didn't reach Farbaek, or its answer didn't come back: Farbaek may be updating. Your words are still here. Draft the plan again in a minute." }),
+        ),
+      ),
+    );
   };
 
   const read = () => {
+    settled.current = true;
     setWhich("read");
     setError(null);
+    setNotice(null);
     // Within what one request carries (stage 296): checked here, so a request too large to send is said, not lost.
     if (photos.reduce((sum, p) => sum + p.blob.size, 0) > TOTAL_MAX) return setError("The photos and scans are too large together. Remove one, or use a smaller scan.");
     startRunning(async () => {
@@ -139,7 +226,11 @@ export function DraftPanel(props: DraftPanelProps) {
       form.set("projectId", props.projectId);
       form.set("baseVersion", String(props.baseVersion));
       photos.forEach((p, i) => form.append("photo", p.pdf ? new File([p.blob], `scan-${i + 1}.pdf`, { type: "application/pdf" }) : new File([p.blob], `photo-${i + 1}.jpg`, { type: "image/jpeg" })));
-      take(await readOldPlanAction(form).catch((): SurveyDraftState => ({ status: "error", message: "The photos couldn't be sent: they may be too large together. Remove one, or use a smaller scan." })));
+      take(
+        await readOldPlanAction(form).catch(
+          (): SurveyDraftState => ({ status: "error", message: "The photos couldn't be sent, or their answer didn't come back. They may be too large together: remove one, or use a smaller scan. Or Farbaek may be updating: read them again in a minute." }),
+        ),
+      );
     });
   };
 
@@ -179,16 +270,42 @@ export function DraftPanel(props: DraftPanelProps) {
 
   const save = () => {
     if (!proposal || !result) return;
+    setError(null);
+    setUnsent(false);
     startSaving(async () => {
       const note = result.source === "ai_brief" ? "Drafted from your description" : "Details read from an old plan or deed";
-      const r = await saveSurveyDrawingAction({ projectId: props.projectId, baseVersion: result.baseVersion, document: proposal, note });
-      if (r.status === "error") return setError(r.message);
+      // Kept with a mark that its save is on its way, so a reload that finds the plan saved can say this save may have gone through;
+      // and whether the browser keeps it at all decides what a failed save says.
+      const choices = { removed, confirmed, adopted, redraw, edits };
+      const kept = keptAt !== null && (await serial(writes, () => stage(keptAt, keepReview(props.projectId, result, choices, { since: since.current, sent: true })))) === true;
+      // A deploy restarts the server: a save sent while one lands fails, and the review stays as it is.
+      const r = await saveSurveyDrawingAction({ projectId: props.projectId, baseVersion: result.baseVersion, document: proposal, note }).catch(() => null);
+      if (r === null) {
+        setUnsent(kept);
+        return setError(
+          kept
+            ? "The save didn't reach Farbaek, or its answer didn't come back: Farbaek may be updating. This browser keeps your review, so reload the page in a minute and it comes back as you left it."
+            : "The save didn't reach Farbaek, or its answer didn't come back: Farbaek may be updating. Keep this page open and save again in a minute: this browser couldn't keep your review.",
+        );
+      }
+      if (r.status === "error") {
+        // Refused, so not saved: the mark comes off.
+        if (keptAt) void serial(writes, () => stage(keptAt, keepReview(props.projectId, result, choices, { since: since.current })));
+        return setError(r.message);
+      }
+      settled.current = true;
+      if (keptAt) await serial(writes, () => unstage(keptAt));
       router.push(`/app/survey/${props.projectId}?step=plan`);
       router.refresh();
     });
   };
 
   const discard = () => {
+    settled.current = true;
+    if (keptAt) void serial(writes, () => unstage(keptAt));
+    setBroughtBack(false);
+    setUnsent(false);
+    setError(null);
     setResult(null);
     setRemoved(new Set());
     setConfirmed(new Set());
@@ -289,11 +406,16 @@ export function DraftPanel(props: DraftPanelProps) {
       );
     };
     return (
-      <Card>
+      <Card id={reviewId} className="scroll-mt-24">
         <CardTitle icon={CheckCircleIcon}>Check the draft</CardTitle>
         <p className="mt-1 text-sm text-ink-2">
           {result.source === "ai_brief" ? "Read from your description." : "Read from your photos."} Every area, extent and width on the sheet is computed from your points, not by the AI. Mark each item as right, take out what isn&apos;t, then save it as a new version. You can change anything afterwards on the Lots and Plan steps.
         </p>
+        {broughtBack ? (
+          <p id={`${reviewId}-back`} role="status" tabIndex={-1} className="mt-3 text-sm text-ink outline-none">
+            Brought back as you left it. This browser keeps your review for a week, until you save or discard it or sign out.
+          </p>
+        ) : null}
         {replaces.length > 0 ? <p className="mt-3 text-sm text-ink">The draft replaces the plan&apos;s {replaces.length > 1 ? `${replaces.slice(0, -1).join(", ")} and ${replaces[replaces.length - 1]}` : replaces[0]}. Take out every drafted one of a kind to keep the plan&apos;s own.</p> : null}
 
         <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
@@ -432,6 +554,12 @@ export function DraftPanel(props: DraftPanelProps) {
             {error}
           </p>
         ) : null}
+        {unsent ? (
+          <button type="button" onClick={() => window.location.reload()} className={buttonClasses("secondary", "sm", "mt-3")}>
+            <ArrowClockwiseIcon size={16} weight="bold" aria-hidden />
+            Reload the page
+          </button>
+        ) : null}
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-line pt-4">
           <button type="button" onClick={save} disabled={saving || (groups.length === 0 && adopted.size === 0 && proposal.detailsRead === props.document.detailsRead)} className={buttonClasses("primary", "md")}>
             {saving ? <CircleNotchIcon size={16} weight="bold" className="motion-safe:animate-spin" aria-hidden /> : <FloppyDiskIcon size={16} weight="bold" aria-hidden />}
@@ -450,6 +578,12 @@ export function DraftPanel(props: DraftPanelProps) {
   const pickerOff = photos.length >= PHOTO_MAX || running || shrinking || props.readOff !== null;
   return (
     <div className="grid gap-6">
+      {notice ? (
+        <p id={noticeId} role="status" tabIndex={-1} className="flex scroll-mt-24 items-start gap-2 text-sm text-ink outline-none">
+          <InfoIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-info" aria-hidden />
+          {notice}
+        </p>
+      ) : null}
       <Card>
         <CardTitle icon={PenNibIcon}>Describe the job</CardTitle>
         <p className="mt-1 text-sm text-ink-2">
