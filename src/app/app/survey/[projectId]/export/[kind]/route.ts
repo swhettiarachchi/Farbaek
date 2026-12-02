@@ -102,7 +102,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ proj
       title: `Block-out plan of lot ${made.lot.label}${made.lot.sup} (from version ${data.drawing.version})`,
       subject: "Planned sub division, not yet surveyed; not certified",
       createdAt: new Date(data.drawing.createdAt),
-    });
+    }, { planPages: true });
     // The choices that made it, so the record says what was printed (the options column holds 4 KB: a long one keeps only its SHA-256).
     const asked = JSON.stringify(division);
     blockOutOptions = { content: "blockout", lot: made.lot.id, scale: made.sheet.scale, paper: made.sheet.paper, engine: made.result.engine, divisionSha256: createHash("sha256").update(asked).digest("hex"), ...(asked.length <= 2000 ? { division } : {}) };
@@ -120,7 +120,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ proj
       title: `${data.drawing.document.sheet.planNumber.trim() || data.project.name} (version ${data.drawing.version})`,
       subject: input.approval ? `Approved in Farbaek by ${input.approval.by} on ${input.approval.at}` : "Draft survey plan, not certified",
       createdAt: new Date(data.drawing.createdAt),
-    });
+    }, { planPages: true });
   } else if (kind === "dxf") {
     body = Buffer.from(writeDxf({ document: data.drawing.document, points: withConstructed(data.points, data.drawing.document), lots: view.lots, crs: view.crs, scale: view.sheet.scale ?? 500, projectName: data.project.name, status: `${status} ${crsStatus}` }), "ascii");
   } else if (kind === "csv") {

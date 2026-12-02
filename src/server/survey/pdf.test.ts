@@ -35,6 +35,19 @@ describe("the plan PDF", () => {
     expect(pdf).not.toContain("/BaseFont /Helvetica");
   }, 30_000);
 
+  it("names a plan's pages for a viewer: the plan, then the schedule (stage 352)", async () => {
+    const pdf = (await renderPdf(sheet.pages, meta, { compress: false, planPages: true })).toString("latin1");
+    expect(pdf).toMatch(new RegExp("/PageLabels [0-9]+ 0 R"));
+    expect(pdf).toContain("/P (Plan)");
+    expect(pdf).toContain("/P (Schedule)");
+  }, 30_000);
+
+  it("never calls the pages of anything else, such as the checks report, a plan and its schedule", async () => {
+    const pdf = (await renderPdf(sheet.pages, meta, { compress: false })).toString("latin1");
+    expect(pdf).not.toContain("/PageLabels");
+    expect(pdf).not.toContain("/P (Plan)");
+  }, 30_000);
+
   it("draws the boundary at exactly the plan's scale", async () => {
     const pdf = (await renderPdf(sheet.pages, meta, { compress: false })).toString("latin1");
     const v = sheet.viewport!;

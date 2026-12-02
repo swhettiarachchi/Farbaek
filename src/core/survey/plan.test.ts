@@ -608,7 +608,9 @@ describe("the second review's re-check (synthetic)", () => {
   it("keeps drawing labels off the north arrow", () => {
     const sheet = compose(sampleDocument());
     const front = sheet.pages[0]!.items;
-    const arrow = front.filter((i) => i.kind === "path" && i.layer === "TITLE");
+    // The arrow by name: the scale bar beside "Scale:-" (stage 352) is a title-block line on the right too.
+    const arrow = front.filter((i) => i.kind === "path" && i.layer === "TITLE" && i.entity === "north");
+    expect(arrow.length).toBeGreaterThan(0);
     const xs = arrow.flatMap((i) => (i.kind === "path" ? i.points.map((p) => p[0]) : []));
     const right = Math.min(...xs.filter((x) => x > 150));
     const labels = front.filter((i) => i.kind === "text" && i.layer === "ADJOINING") as { x: number }[];

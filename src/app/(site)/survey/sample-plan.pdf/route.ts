@@ -18,7 +18,7 @@ export async function GET() {
     title: "Farbaek Survey Studio sample plan (synthetic data)",
     subject: "Sample survey plan from synthetic points. Draft, not certified.",
     createdAt: new Date(data.drawing.createdAt),
-  });
+  }, { planPages: true });
   return new Response(new Uint8Array(body), {
     headers: {
       "content-type": "application/pdf",

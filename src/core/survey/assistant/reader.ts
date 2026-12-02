@@ -288,9 +288,9 @@ function readOne(original: string): ReadResult {
 
   // The sheet.
   // Paper sizes as written or as a recogniser writes them said aloud ("a three" for A3).
-  const paper = /^(?:(?:prepare|set up|set|make|get|ready) (?:it|this|the plan|the sheet|this plan)? ?(?:up )?for |print (?:it )?on |use |)(a[234]|a (?:two|three|four))(?: paper| printing| sheet| size)?(?: (portrait|landscape))?( (?:at|at a scale of|at scale|scale) (?:1 ?: ?\d+(?: \d{3})*|(?:one|1) (?:is )?to .+))?$/.exec(t);
+  const paper = /^(?:(?:prepare|set up|set|make|get|ready) (?:it|this|the plan|the sheet|this plan)? ?(?:up )?for |print (?:it )?on |use |)(a[1234]|a (?:one|two|three|four))(?: paper| printing| sheet| size)?(?: (portrait|landscape))?( (?:at|at a scale of|at scale|scale) (?:1 ?: ?\d+(?: \d{3})*|(?:one|1) (?:is )?to .+))?$/.exec(t);
   if (paper) {
-    const size = ({ "a two": "A2", "a three": "A3", "a four": "A4" } as Record<string, string>)[paper[1]!] ?? paper[1]!.toUpperCase();
+    const size = ({ "a one": "A1", "a two": "A2", "a three": "A3", "a four": "A4" } as Record<string, string>)[paper[1]!] ?? paper[1]!.toUpperCase();
     const ops: AssistOp[] = [{ op: "set_sheet", setting: "paper", value: size, quote: original }];
     if (paper[2]) ops.push({ op: "set_sheet", setting: "orientation", value: paper[2], quote: original });
     if (paper[3]) ops.push({ op: "set_number", setting: "scale", quote: asSaid(original, paper[3].trim()) });

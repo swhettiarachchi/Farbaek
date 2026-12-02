@@ -367,12 +367,15 @@ export function checkTurn(input: CheckInput): CheckedTurn {
       case "set_sheet": {
         const v = op.value.trim().toLowerCase();
         if (op.setting === "paper") {
-          const paper = v === "auto" || v === "automatic" ? "auto" : (["A4", "A3", "A2"] as const).find((p) => p.toLowerCase() === v);
-          if (!paper) return dropped.push({ what: "The paper", why: "Farbaek prints on A4, A3 or A2, or picks the paper itself." }), null;
-          // The paper's name must be in the words: "zoom in" never changes it.
-          // ("a three", as a recogniser writes A3 said aloud, names it too.)
-          const spokenPaper = { A2: "two", A3: "three", A4: "four" }[paper as "A2"];
-          if (paper === "auto" ? !/\b(auto|automatic|automatically|best)\b/i.test(op.quote) : !new RegExp(`(?<![\\p{L}\\p{N}])(?:${paper}(?![\\p{N}])|a ${spokenPaper}\\b)`, "iu").test(op.quote))
+          const paper = v === "auto" || v === "automatic" ? "auto" : (["A4", "A3", "A2", "A1"] as const).find((p) => p.toLowerCase() === v);
+          if (!paper) return dropped.push({ what: "The paper", why: "Farbaek prints on A4, A3, A2 or A1, or picks the paper itself." }), null;
+          // The paper's name must be in the words: "zoom in" never changes it. Written, it isn't a lot's name ("rename lot A1"); said
+          // aloud as a recogniser writes it ("a three"), it ends the words or comes before what a paper is ("a one landscape"), never
+          // ordinary speech ("a one metre wide road", "a one way arrow").
+          const spokenPaper = { A1: "one", A2: "two", A3: "three", A4: "four" }[paper as "A2"];
+          const written = `(?<!\\b(?:lot|lots|plot|plots|block|parcel|no\\.?|number)\\s+)(?<![\\p{L}\\p{N}])${paper}(?![\\p{L}\\p{N}])`;
+          const said = `(?<![\\p{L}\\p{N}])a ${spokenPaper}(?=\\s*(?:$|[.,;!?)]|(?:paper|sheet|size|page|portrait|landscape|please|instead)\\b))`;
+          if (paper === "auto" ? !/\b(auto|automatic|automatically|best)\b/i.test(op.quote) : !new RegExp(`${written}|${said}`, "iu").test(op.quote))
             return dropped.push({ what: "The paper", why: `The words don't name ${paper === "auto" ? "automatic paper" : paper}.` }), null;
           return { kind: "sheet", setting: "paper", value: paper, quote: op.quote };
         }

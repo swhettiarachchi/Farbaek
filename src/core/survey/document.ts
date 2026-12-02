@@ -51,7 +51,8 @@ const text = (max: number) => z.string().max(max).transform((s) => s.replace(/[\
 const pointRef = z.string().uuid();
 const entityId = z.string().min(1).max(40).regex(/^[A-Za-z0-9_-]+$/);
 
-export const PAPER_SIZES = { A4: [210, 297], A3: [297, 420], A2: [420, 594] } as const;
+/** ISO 216 A sizes, mm. A1 (stage 352) is printed only when chosen: automatic paper stops at A2. */
+export const PAPER_SIZES = { A4: [210, 297], A3: [297, 420], A2: [420, 594], A1: [594, 841] } as const;
 export type PaperSize = keyof typeof PAPER_SIZES;
 
 /** Symbols placed on one plan, at most (stage 346): a plan's document is kept whole in each version, within 512 KB. */
@@ -224,8 +225,8 @@ export type TemplateId = (typeof TEMPLATES)[number];
 export const settingsSchema = z.object({
   /** classic: the Sri Lankan layout seen on practising surveyors' plans; panel: the stage 190 layout with a side panel. */
   template: z.enum(TEMPLATES),
-  /** "auto" picks the smallest A-size the drawing fits at the scale. */
-  paper: z.enum(["auto", "A4", "A3", "A2"]),
+  /** "auto" picks the smallest of A4, A3 and A2 the drawing fits at the scale; A1 only when chosen (stage 352). */
+  paper: z.enum(["auto", "A4", "A3", "A2", "A1"]),
   orientation: z.enum(["landscape", "portrait"]),
   /** The chosen scale denominator, or null to use the suggested one. */
   scale: z.number().int().min(50).max(100_000).nullable(),
@@ -251,6 +252,12 @@ export const settingsSchema = z.object({
    * chosen.
    */
   deedExtentOnFace: z.literal(true).optional(),
+  /**
+   * The classic layout's signature block gives the surveyor's registration under their title, when their details have one (stage 352,
+   * ADR 0354). The panel layout always gives it. The surveyor's choice, absent unless chosen: the printed plans it was checked against
+   * don't carry it.
+   */
+  registrationOnSheet: z.literal(true).optional(),
   /**
    * The lot's corners drawn without their small circles, as some surveyors draw them (stage 259, ADR 0267). The surveyor's choice, absent
    * unless chosen, so earlier plans and approvals are unchanged.

@@ -12,7 +12,7 @@ export interface SheetTemplate {
   version: number;
   name: string;
   /** Margins from the paper edge to the frame, mm, by paper size. */
-  margin: { A4: number; A3: number; A2: number };
+  margin: { A4: number; A3: number; A2: number; A1: number };
   /** Font sizes, mm. */
   text: { title: number; heading: number; body: number; small: number; label: number; tableBody: number };
   /** Line weights, mm. */
@@ -54,7 +54,7 @@ export const SRI_LANKA_CADASTRAL_V1: SheetTemplate = {
   id: "lk-cadastral",
   version: 1,
   name: "Sri Lankan land survey plan",
-  margin: { A4: 8, A3: 10, A2: 12 },
+  margin: { A4: 8, A3: 10, A2: 12, A1: 15 },
   text: { title: 5, heading: 2.6, body: 2.4, small: 1.9, label: 2.2, tableBody: 2.2 },
   lines: { frame: 0.6, boundary: 0.5, feature: 0.3, panel: 0.25, thin: 0.18 },
   panel: { landscapeShare: 0.3, landscapeMin: 96, landscapeMax: 140, portraitShare: 0.34, portraitMin: 92, portraitMax: 170 },
@@ -110,13 +110,13 @@ export function drawingLines(settings: { lineMm?: number; boundaryMm?: number; t
  * The classic Sri Lankan sheet (stage 191): portrait, the layout and wording
  * seen on practising surveyors' plans (docs/survey/REFERENCE_PLANS_ANALYSIS.md).
  * Observed in practice, not an official specification. Sizes are shares of
- * the frame's height, so the sheet keeps its proportions on A4, A3 and A2.
+ * the frame's height, so the sheet keeps its proportions on A4, A3, A2 and A1.
  */
 export const SRI_LANKA_CLASSIC_V1 = {
   id: "lk-classic",
   version: 1,
   name: "Sri Lankan plan (classic)",
-  margin: { A4: 8, A3: 10, A2: 12 },
+  margin: { A4: 8, A3: 10, A2: 12, A1: 15 },
   /** Text heights as shares of the frame height. */
   text: { region: 0.02, heading: 0.018, planNumber: 0.015, lotLabel: 0.013, description: 0.0095, body: 0.0088, label: 0.0075, small: 0.0068 },
   /** Line weights, mm. */

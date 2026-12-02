@@ -85,7 +85,7 @@ export const ON_DEVICE_ENGLISH = ["en-IN", "en-GB", "en-US"] as const;
 export const SURVEY_PHRASES: readonly string[] = [
   "bearing", "bearings", "distance", "northing", "easting", "perch", "perches", "rood", "roods", "hectare", "hectares", "acre",
   "lot", "lots", "superscript", "boundary", "adjoining", "access road", "reservation", "traverse", "chainage", "station",
-  "survey point", "point number", "scale", "landscape", "portrait", "A2", "A3", "A4", "Kandawala", "SLD99", "plan number",
+  "survey point", "point number", "scale", "landscape", "portrait", "A1", "A2", "A3", "A4", "Kandawala", "SLD99", "plan number",
   "north arrow", "title block", "undo", "redo", "apply", "discard", "stop listening",
 ];
 
