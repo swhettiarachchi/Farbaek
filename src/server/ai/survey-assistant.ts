@@ -29,7 +29,7 @@ The operations:
 - history: undo or redo.
 - set_layer: show or hide ("visible") and lock or unlock ("locked") one layer; "keep" leaves that part alone.
 - move_label: move a label left, right, up or down ("slight" for slightly or a little, "some" for a bit more, "far" for a lot), or "back" to where Farbaek puts it.
-- set_sheet: paper (A4, A3, A2 or auto), orientation (portrait or landscape), template (classic or panel), or on/off for faceDimensions (bearings and distances on the face of the plan), overleaf, slant, permitBox. "Prepare for A3 printing" is paper A3.
+- set_sheet: paper (A4, A3, A2, A1 or auto), orientation (portrait or landscape), template (classic or panel), or on/off for faceDimensions (bearings and distances on the face of the plan), overleaf, slant, permitBox. "Prepare for A3 printing" is paper A3.
 - set_number: scale, perchDecimals, secondDecimals or distanceDecimals, with the quote holding the value as said ("scale one to five hundred", "automatic scale").
 - add_lot: a new lot. "label" is its name as said ("lot B4"); "corners" its points in the order said, or the picked points; "note" a reservation as said ("Res. for Access, 10ft. wide") or empty. "Create the boundary using these points" is add_lot with corners from the selection; if no name was said, ask what to call the lot.
 - edit_lot: change one lot's label, note or corners.

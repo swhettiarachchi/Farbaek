@@ -2,6 +2,7 @@ import "server-only";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import PDFDocument from "pdfkit";
+import { pageLabels } from "@/core/survey/sheet/print";
 import type { SceneColor, SceneItem, SheetPage } from "@/core/survey/sheet/scene";
 import { SURVEY_ENGINE_VERSION } from "@/core/survey/version";
 
@@ -35,7 +36,7 @@ export interface PdfMeta {
   createdAt: Date;
 }
 
-export function renderPdf(pages: readonly SheetPage[], meta: PdfMeta, options: { compress?: boolean } = {}): Promise<Buffer> {
+export function renderPdf(pages: readonly SheetPage[], meta: PdfMeta, options: { compress?: boolean; planPages?: boolean } = {}): Promise<Buffer> {
   const f = loadFonts();
   const first = pages[0];
   if (!first) return Promise.reject(new Error("Nothing to print."));
@@ -59,6 +60,14 @@ export function renderPdf(pages: readonly SheetPage[], meta: PdfMeta, options: {
   for (const page of pages) {
     doc.addPage({ size: [page.widthMm * MM_TO_PT, page.heightMm * MM_TO_PT], margin: 0 });
     for (const item of page.items) draw(doc, item);
+  }
+  // The pages' names in a viewer (stage 352, ADR 0354): "Plan" or "Sheet 1", then "Schedule", for a plan's sheets only (a report's pages
+  // aren't a plan and its schedule). A String object, unlike a plain string, is written as PDF text, not a name.
+  if (options.planPages) {
+    const kit = doc as unknown as { _root: { data: Record<string, unknown> }; ref: (data: unknown) => { end: () => void } };
+    const labels = kit.ref({ Nums: pageLabels(pages).flatMap((r) => [r.start, { ...(r.numbered ? { S: "D" } : {}), P: Object(r.prefix) as unknown }]) });
+    labels.end();
+    kit._root.data.PageLabels = labels;
   }
 
   return new Promise((resolve, reject) => {

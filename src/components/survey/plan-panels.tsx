@@ -246,6 +246,7 @@ export function SheetFields({ doc, update, readOnly, surveyors, suggested, paper
               <option value="A4">A4</option>
               <option value="A3">A3</option>
               <option value="A2">A2</option>
+              <option value="A1">A1</option>
             </select>
           </label>
           <label className="grid gap-1.5">
@@ -290,6 +291,14 @@ export function SheetFields({ doc, update, readOnly, surveyors, suggested, paper
           ? check("Extent line gives the deed's extent (the stated extent); the computed one goes in the schedule", st.deedExtentOnFace === true, (d, v) => {
               if (v) d.settings.deedExtentOnFace = true;
               else delete d.settings.deedExtentOnFace;
+            })
+          : null}
+        {/* ADR 0354: the classic signature block gives the registration only when chosen, stored only when on (the panel layout always
+            gives it). Once on, it stays in reach under another layout so it can always be turned off. */}
+        {st.registrationOnSheet === true || st.template === "classic"
+          ? check("The surveyor's registration in the signature block", st.registrationOnSheet === true, (d, v) => {
+              if (v) d.settings.registrationOnSheet = true;
+              else delete d.settings.registrationOnSheet;
             })
           : null}
         {/* ADR 0267: both are on unless turned off; off is stored, on removes the setting, so a plan that never changes them is as before. */}

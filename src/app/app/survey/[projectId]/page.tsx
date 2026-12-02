@@ -56,6 +56,7 @@ import { SURVEY_MODE_COOKIE, parseMode, stepsFor } from "@/core/survey/modes";
 import { autoDoubt, doubtContext, drawnWithoutDoubt, exceptionsFor, planStatus, type PlanStatus } from "@/core/survey/exceptions";
 import { readModelKey } from "@/server/ai/workspace-ai";
 import { fmt } from "@/core/survey/sheet/compose";
+import { printGuide } from "@/core/survey/sheet/print";
 import { compareDocuments, type ChangeArea } from "@/core/survey/compare";
 import { withConstructed } from "@/core/survey/construct";
 import { buildPlan } from "@/core/survey/view";
@@ -116,6 +117,8 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
   const readOnly = surveyReadOnlyReason(ctx, sample);
   const input = await planInputFor(data);
   const view = buildPlan(input);
+  // How to print it, said from the sheet as composed: the paper Farbaek chose, the PDF's pages, the ruler checks (stage 352).
+  const printing = printGuide(view.sheet);
   const doc = data.drawing.document;
   const crs = crsById(data.project.crsId);
   const approval = input.approvalStatus.current;
@@ -520,14 +523,17 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
           <div className="grid gap-6">
             <Card>
               <CardTitle icon={PrinterIcon}>Printing to scale</CardTitle>
+              <p className="mt-1 text-sm text-ink-2">
+                This plan is laid out on <span className="font-medium text-ink">{printing.sheet}</span>.
+              </p>
               <ol className="mt-3 grid list-decimal gap-1.5 pl-5 text-sm text-ink-2">
-                <li>
-                  Print on {doc.settings.paper} {doc.settings.orientation}, at <span className="font-medium text-ink">100% or Actual size</span>. Fit to page changes the scale.
-                </li>
-                <li>Measure the 100 mm check line at the top of the drawing with a ruler. If it isn&apos;t 100 mm, the printer changed the scale.</li>
-                <li>Sign the printed plan. In Farbaek, approval records the surveyor&apos;s review; the signature on paper is what certifies a plan.</li>
+                {printing.steps.map((s) => (
+                  <li key={s}>{s}</li>
+                ))}
               </ol>
-              {view.sheet.scale ? <p className="mt-3 text-sm text-ink-3">This sheet is drawn at 1:{fmt(view.sheet.scale, 0)}.</p> : null}
+              <Link href={`${base}?step=plan`} className="mt-2 inline-flex min-h-10 items-center font-medium text-sm text-accent underline-offset-2 hover:underline">
+                Change the paper or scale on the Sheet tab
+              </Link>
             </Card>
 
             <Card>

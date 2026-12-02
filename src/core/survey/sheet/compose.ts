@@ -32,7 +32,7 @@ import { drawTexts } from "./texts";
 import { drawPlacedSymbols, drawPlacedWords, legendGlyph, legendPictureWidth, placedAt, reservePlaced, shownPlaced } from "./placed";
 import { librarySymbol } from "../symbols/library";
 import { sketchNumbers } from "../sketchintel/number-sides";
-import { Placer, atPage, textQuad, cornerCode, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawRoads, drawScaleBar, drawSketchNumbers, drawSimpleNorth, overlappingEntities, overlappingLabels, suggestScale, type DrawCtx } from "./draw";
+import { Placer, atPage, textQuad, cornerCode, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawRoads, drawScaleBar, drawSketchNumbers, drawSimpleNorth, overlappingEntities, overlappingLabels, scaleBarMetres, suggestScale, type DrawCtx } from "./draw";
 import { textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
 import { MAX_GRID_PLACES, MAX_SHEETS, clipItems, gridEdges, keyToSheets, matchLines, matchSpot, numberSheets, showsDrawing, tileGrid, type Sheet } from "./tiles";
 import { drawingLines, type SheetTemplate } from "./template";
@@ -101,6 +101,11 @@ export interface ComposedSheet {
   /** The paper the sheet was laid out on (resolved when the setting is "auto"). */
   paper: PaperSize;
   findings: Finding[];
+  /**
+   * How a ruler checks the printed scale (stage 352, ADR 0354): the scale bar's round length and its length on paper (null when the
+   * sheet has no room for one), and whether the 100 mm check line is drawn. Null without a scale.
+   */
+  printCheck?: { barMetres: number | null; barMm: number | null; line: boolean } | null;
 }
 
 /** Devanagari to Sinhala, U+0900 to U+0DFF: scripts the embedded fonts can't draw. */
@@ -611,7 +616,10 @@ function composePanel(input: ComposeInput): ComposedSheet {
   }
   if (doc.settings.overleaf) pages.push(...overleafPages(input, { w, h, m, text: t.text, frame: t.lines.frame, thin: t.lines.thin, planCaption: t.captions.planNumber }));
   commonFindings(pages, drawings, scale, findings, { inner: [m, m, w - m, h - m], ctx: contexts });
-  return { pages, viewport, scale, suggestedScale: suggested, paper, findings };
+  // The panel layout draws its scale bar under every drawing, and the check line where the drawing is at least 104 mm wide.
+  const barM = scale && viewport ? scaleBarMetres(scale) : null;
+  const printCheck = scale && viewport ? { barMetres: barM, barMm: barM === null ? null : (barM * 1000) / scale, line: vp.w >= 104 } : null;
+  return { pages, viewport, scale, suggestedScale: suggested, paper, findings, printCheck };
 }
 
 type Panel = (c: Column) => void;
@@ -873,5 +881,9 @@ export function overleafPages(input: ComposeInput, st: OverleafStyle): SheetPage
   if (deedExtentFace(doc, input.lots).shown) paragraph("The front of the plan gives the extent in the deed; the extent above is computed from this survey.");
   for (const n of st.notes ?? [BEARING_CONVENTION, `Computed by ${SURVEY_ENGINE_VERSION}.`]) paragraph(n);
   pages.push({ widthMm: w, heightMm: h, role: "overleaf", items });
+  // A schedule of several pages says which each is, bottom right inside the frame (stage 352), so printed pages go back in order.
+  if (pages.length > 1) {
+    pages.forEach((p, i) => p.items.push({ kind: "text", x: right, y: h - m - 3, text: `Page ${i + 1} of ${pages.length}`, size: T.small, weight: "regular", font: "sans", anchor: "end", rotate: 0, color: "muted", layer: "TITLE", ...slant }));
+  }
   return pages;
 }

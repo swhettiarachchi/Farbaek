@@ -96,7 +96,7 @@ The sheet frame and panel rules are on a separate `SHEET` layer that the panel d
 
 ## The Sheet panel
 
-Paper (A4, A3, A2), orientation, scale (the suggested scale or any of `STANDARD_SCALES`), the overleaf schedule, and the development permit box (for UDA areas). Then the plan fields, the boundary descriptions ("What adjoins each side, as you found it. Farbaek never fills these in."), the references (the legend: edit, remove, add up to 30, or start again from the examples), and the responsible surveyor, chosen from members who have entered their details.
+Paper (A4, A3, A2, or A1 when chosen), orientation, scale (the suggested scale or any of `STANDARD_SCALES`), the overleaf schedule, and the development permit box (for UDA areas). Then the plan fields, the boundary descriptions ("What adjoins each side, as you found it. Farbaek never fills these in."), the references (the legend: edit, remove, add up to 30, or start again from the examples), and the responsible surveyor, chosen from members who have entered their details.
 
 ## Saving
 

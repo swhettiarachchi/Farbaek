@@ -159,7 +159,7 @@ From [STANDARDS_RESEARCH.md](STANDARDS_RESEARCH.md), all sources accessed 15 Nov
 | --- | --- | --- |
 | Certification by a registered licensed surveyor | verified_official (Survey Act s.13) | No certificate wording. The DRAFT line, and empty Signature and Seal boxes |
 | Scale and north point | verified_official for UDA plans (reg. 9(c)) | Always drawn |
-| International A-series metric sheet | verified_official for UDA plans (reg. 9(q)) | A4, A3, A2 |
+| International A-series metric sheet | verified_official for UDA plans (reg. 9(q)) | A4, A3, A2, and A1 when chosen (stage 352) |
 | 7.5 cm × 5 cm development permit box on the front page | verified_official for UDA plans (reg. 9(p)) | Optional setting, off by default |
 | Previous plans referenced, or a note that none exist | verified_official for UDA plans (reg. 9(j)) | The Previous plans field, and the `SHEET_PREVIOUS_PLANS` finding |
 | Boundaries in black | verified_official for UDA plans (reg. 9(i)) | The PDF draws the boundary in black. Previous boundaries in red are not supported |

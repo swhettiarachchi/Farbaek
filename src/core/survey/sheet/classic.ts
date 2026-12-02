@@ -10,7 +10,8 @@
  *
  * Paper and scale are chosen automatically unless the surveyor fixed them:
  * 1:500 first, on A4 then A3, then the next standard scale; A2 only when
- * nothing smaller fits.
+ * nothing smaller fits; A1 only when chosen (stage 352). Beside "Scale:-" a
+ * scale bar and "Print at 100% (actual size)" let a ruler check the print.
  */
 import { BEARING_CONVENTION } from "../angles";
 import { drawClitches, reserveClitches } from "./clitches";
@@ -28,13 +29,36 @@ import { SURVEY_ENGINE_VERSION } from "../version";
 import { BLANK, commonFindings, drawCtx, entireAreaM2, overleafPages, plotStamp, sheetExtent, usedCodes, type ComposeInput, type ComposedSheet } from "./compose";
 import { drawTexts } from "./texts";
 import { drawPlacedSymbols, drawPlacedWords, legendGlyph, legendPictureWidth, reservePlaced } from "./placed";
-import { movedPart } from "./entities";
+import { movedPart, offsetKeyForEntity, partKey } from "./entities";
+import type { Quad } from "./labels";
 import { atPage, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawNeedleNorth, drawRoads, drawSketchNumbers, quadsOverlap, textQuad, type DrawCtx } from "./draw";
 import { advanceWidth, textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
 import { drawingLines, SRI_LANKA_CLASSIC_V1 as T } from "./template";
 import { MAX_GRID_PLACES, MAX_SHEETS, clipItems, gridEdges, keyToSheets, matchLines, matchSpot, numberSheets, showsDrawing, tileGrid, type Sheet } from "./tiles";
 
 const PREFERRED_SCALES = [500, 1000, 1250, 2000, 2500, 4000, 5000, 10000] as const;
+
+/** Under the classic sheet's scale bar (stage 352): a print fitted to the page is no longer at the plan's scale. */
+export const PRINT_NOTE = "Print at 100% (actual size)";
+
+/**
+ * The classic scale bar's length in metres (stage 352, ADR 0354): a round length (1, 2 or 5 times a power of ten) between 15 and 80 mm on
+ * paper that fits the room, the nearest to 50 mm (the longer of two as near), or null when none fits. At every standard scale it's a
+ * whole number of millimetres: 20 m is 40 mm at 1:500, 50 m is 50 mm at 1:1000.
+ */
+export function barMetres(scale: number, roomMm: number): number | null {
+  let best: { metres: number; off: number } | null = null;
+  for (let k = -1; k <= 6; k++) {
+    for (const m of [1, 2, 5]) {
+      const metres = Number((m * 10 ** k).toPrecision(6));
+      const mm = (metres * 1000) / scale;
+      if (mm < 15 || mm > 80 || mm > roomMm) continue;
+      const off = Math.abs(mm - 50);
+      if (!best || off < best.off - 1e-9 || (Math.abs(off - best.off) <= 1e-9 && metres > best.metres)) best = { metres, off };
+    }
+  }
+  return best?.metres ?? null;
+}
 
 interface Frame {
   paper: PaperSize;
@@ -130,6 +154,16 @@ function addressLines(address: string): string[] {
   return address.split(/,\s*/).map((s) => s.trim()).filter(Boolean).slice(0, 4);
 }
 
+/**
+ * The surveyor's registration as the signature block gives it (stage 352): as typed when it names itself ("Reg. No. 1234", "Licence
+ * 45"), else after "Registration:", as the panel layout writes it.
+ */
+export function registrationLine(registration: string): string {
+  const r = registration.trim();
+  const low = r.toLowerCase();
+  return low.startsWith("reg") || low.startsWith("lic") ? r : `Registration: ${r}`;
+}
+
 export function composeClassic(input: ComposeInput): ComposedSheet {
   const { document: doc } = input;
   const s = doc.sheet;
@@ -195,11 +229,12 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     const footer: SceneItem[] = [];
     const ft = (x: number, yy: number, value: string, size: number, opts: Partial<{ anchor: SceneText["anchor"]; weight: SceneText["weight"]; color: SceneColor; entity: string; upright: boolean; source: string }> = {}) =>
       footer.push({ kind: "text", x, y: yy, text: value, size, weight: opts.weight ?? "regular", font: "sans", anchor: opts.anchor ?? "start", rotate: 0, color: opts.color ?? "ink", layer: "TITLE", ...(slant && !opts.upright ? { slant } : {}), ...(opts.entity ? { entity: opts.entity } : {}), ...(opts.source ? { source: opts.source } : {}) });
-    // Signature block, bottom right: name, designation, date.
+    // Signature block, bottom right: name, designation, the registration when the surveyor chose to give it (stage 352), date.
     const sigX = f.x0 + f.fw * 0.68;
-    const sigLines = [sv?.name.trim() || BLANK, sv?.designation.trim() || BLANK, s.planDate.trim() ? dotDate(s.planDate) : BLANK];
+    const registration = doc.settings.registrationOnSheet === true ? (sv?.registration.trim() ?? "") : "";
+    const sigLines = [sv?.name.trim() || BLANK, sv?.designation.trim() || BLANK, ...(registration ? [registrationLine(registration)] : []), s.planDate.trim() ? dotDate(s.planDate) : BLANK];
     const sigTop = y - sigLines.length * zf.body * 1.35;
-    sigLines.forEach((l, i) => ft(sigX, sigTop + (i + 1) * zf.body * 1.35, l, zf.body, { entity: "signature", ...(i === 2 ? { source: "sheet.planDate" } : {}) }));
+    sigLines.forEach((l, i) => ft(sigX, sigTop + (i + 1) * zf.body * 1.35, l, zf.body, { entity: "signature", ...(i === sigLines.length - 1 ? { source: "sheet.planDate" } : {}) }));
     if (sigLines.some((l) => textWidth(l, zf.body) > f.fw * 0.3)) tooWide = true;
     // Statement and the overleaf pointer, bottom left.
     const statementLines = wrap(s.statement.trim(), zf.body, f.fw * 0.42);
@@ -385,12 +420,65 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   }
 
   // Scale line, then the title block.
-  tail.push({ kind: "text", x: f.x0 + f.fw * 0.5, y: lay.scaleY, text: `${T.captions.scale} ${scale ? `1:${fmt(scale, 0)}` : BLANK}`, size: z.body, weight: "regular", font: "sans", anchor: "middle", rotate: 0, color: "ink", layer: "TITLE", entity: "scale", ...(slant ? { slant } : {}) });
+  const scaleText = `${T.captions.scale} ${scale ? `1:${fmt(scale, 0)}` : BLANK}`;
+  tail.push({ kind: "text", x: f.x0 + f.fw * 0.5, y: lay.scaleY, text: scaleText, size: z.body, weight: "regular", font: "sans", anchor: "middle", rotate: 0, color: "ink", layer: "TITLE", entity: "scale", ...(slant ? { slant } : {}) });
+  // The scale bar beside it (stage 352, ADR 0354): a round length a ruler checks on the printed sheet, on every paper (A4 portrait has no
+  // room for the check line), with "Print at 100% (actual size)" under it. Part of the scale piece, so it moves with it.
+  let bar: { metres: number; mm: number } | null = null;
+  if (scale) {
+    const cx = f.x0 + f.fw * 0.5;
+    const noteW = textWidth(PRINT_NOTE, z.small);
+    // How far from the middle the bar keeps: past the scale line, and past the heading wherever the note under the bar shares its height
+    // ("BLOCK OUT PLAN" is wider than the scale line, "PLAN" isn't).
+    const heading = lay.footer.find((i): i is SceneText => i.kind === "text" && i.entity === "heading");
+    const underHeading = heading !== undefined && heading.y - heading.size * 0.72 < lay.scaleY + z.small * 2.65;
+    const reach = Math.max(textWidth(scaleText, z.body) / 2 + z.body * 1.5, underHeading ? textWidth(heading.text, heading.size) / 2 + z.small * 1.5 : 0);
+    // The bar goes where the surveyor dragged the scale piece (stage 351), so it's laid out to stay on the sheet once moved: to the right of
+    // the scale line where it fits, else to its left, else not at all.
+    const dx = doc.labelOffsets[partKey("scale")]?.dx ?? 0;
+    const tip = textWidth("000 m", z.small) / 2;
+    const sides = [
+      { right: true, room: f.x0 + f.fw * 0.97 - (cx + reach + dx) },
+      // On the left the length's figure is at the inner end: it keeps its half-width from the scale line too.
+      { right: false, room: cx - reach - tip + dx - (f.x0 + f.fw * 0.03) },
+    ];
+    const side = sides.map((s) => ({ ...s, metres: s.room >= noteW ? barMetres(scale, s.room - tip) : null })).find((s) => s.metres !== null);
+    if (side && side.metres !== null) {
+      const metres = side.metres;
+      const mm = (metres * 1000) / scale;
+      const bx = side.right ? cx + reach : cx - reach - tip - mm;
+      bar = { metres, mm };
+      const thin = drawingLines(doc.settings, T.lines).thin;
+      const top = lay.scaleY - z.body * 0.55;
+      const seg = mm / 4;
+      for (let i = 0; i < 4; i++) {
+        tail.push({ kind: "path", points: [[bx + i * seg, top], [bx + (i + 1) * seg, top], [bx + (i + 1) * seg, lay.scaleY], [bx + i * seg, lay.scaleY]], closed: true, width: thin, color: "ink", fill: i % 2 === 0 ? "ink" : "paper", layer: "TITLE", entity: "scale" });
+      }
+      const small = (x: number, y: number, text: string, anchor: SceneText["anchor"], color: SceneColor = "ink") =>
+        tail.push({ kind: "text", x, y, text, size: z.small, weight: "regular", font: "sans", anchor, rotate: 0, color, layer: "TITLE", entity: "scale", ...(slant ? { slant } : {}) });
+      // The figures under the bar, clear of the check line above it; half of 5 m is 2.5 m, never "3".
+      const half = metres / 2;
+      small(bx, lay.scaleY + z.small * 1.15, "0", "middle");
+      small(bx + 2 * seg, lay.scaleY + z.small * 1.15, fmt(half, Number.isInteger(half) ? 0 : 1), "middle");
+      small(bx + mm, lay.scaleY + z.small * 1.15, `${fmt(metres, Number.isInteger(metres) ? 0 : 1)} m`, "middle");
+      // The note from the bar's end nearer the scale line, running outward, away from it and the heading.
+      small(side.right ? bx : bx + mm, lay.scaleY + z.small * 2.45, PRINT_NOTE, side.right ? "start" : "end", "muted");
+    }
+  }
 
   // The sheet's own parts where the surveyor dragged them (stage 351, ADR 0353), each piece by its own offset, and the room of those moved,
   // which the drawing's words keep clear of.
   const below = parts([...tail, ...lay.footer]);
-  const movedRoom = [...front, ...below].flatMap((i) => (i.kind === "text" && i.offsetKey && doc.labelOffsets[i.offsetKey] ? [textQuad(i)] : []));
+  const movedRoom = [...front, ...below].flatMap((i): Quad[] => {
+    if (i.kind === "text") return i.offsetKey && doc.labelOffsets[i.offsetKey] ? [textQuad(i)] : [];
+    // A moved piece's lines too, such as the scale bar (stage 352): the box round them.
+    const key = i.kind === "path" && i.entity ? offsetKeyForEntity(i.entity) : null;
+    if (i.kind !== "path" || !key?.startsWith("sheet:") || !doc.labelOffsets[key]) return [];
+    const xs = i.points.map(([x]) => x);
+    const ys = i.points.map(([, y]) => y);
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    return [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]];
+  });
 
   // --- The drawing.
   let viewport: Viewport | null = null;
@@ -556,5 +644,5 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     findings.push({ code: "LABELS_ON_TITLE", severity: "warning", message: `${onTitle.length === 1 ? "A label in the drawing covers" : `${onTitle.length} labels in the drawing cover`} the Reference or the title.`, target: { kind: "sheet" }, detail: onTitle.slice(0, 4).map((t) => `"${t.text.slice(0, 30)}"`).join(", "), action: "Drag it clear in the editor, or choose a larger sheet or scale.", blocks: [] });
   }
   commonFindings(pages, drawings, scale, findings, { inner: [f.x0, f.y0, f.x0 + f.fw, f.y0 + f.fh], ctx: contexts });
-  return { pages, viewport, scale, suggestedScale: suggested, paper: f.paper, findings };
+  return { pages, viewport, scale, suggestedScale: suggested, paper: f.paper, findings, printCheck: scale ? { barMetres: bar?.metres ?? null, barMm: bar?.mm ?? null, line: checkLine !== null } : null };
 }
