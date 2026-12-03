@@ -160,7 +160,11 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
           <Confirmed items={confirmed} projectId={projectId} baseVersion={baseVersion} readOnly={readOnly} />
         </div>
       ) : (
-        <FoldOnPhones count={open}>
+        <FoldOnPhones
+          count={open}
+          // Drawn afresh for each of the two places it shows (folded on a phone, open on a large screen): the same drawing put
+          // in both would carry every id inside it twice, and a filled icon's cut-out is found by its id.
+          body={() => (
           <div className="grid gap-5">
             {readOnly ? <p className="text-sm text-ink-3">{readOnly}</p> : null}
             <p className="hidden text-sm text-ink-2 lg:block">
@@ -190,7 +194,8 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
             <Habits doc={doc} projectId={projectId} baseVersion={baseVersion} readOnly={readOnly} />
             <Confirmed items={confirmed} projectId={projectId} baseVersion={baseVersion} readOnly={readOnly} />
           </div>
-        </FoldOnPhones>
+          )}
+        />
       )}
     </Card>
   );
@@ -259,7 +264,7 @@ function Confirmed({ items, projectId, baseVersion, readOnly }: { items: { key: 
  * On a large screen the list shows as it is. Below that it folds to one line saying how many things are left, so the sheet isn't
  * pushed below the fold on a phone (stage 196); a tap opens it.
  */
-function FoldOnPhones({ count, children }: { count: number; children: ReactNode }) {
+function FoldOnPhones({ count, body }: { count: number; /** Draws the list. Called once for each place, so each is its own drawing. */ body: () => ReactNode }) {
   return (
     <>
       <details className="group mt-2 lg:hidden">
@@ -273,9 +278,9 @@ function FoldOnPhones({ count, children }: { count: number; children: ReactNode 
             <CaretDownIcon size={14} weight="bold" className="transition-transform duration-150 group-open:rotate-180" aria-hidden />
           </span>
         </summary>
-        <div className="pt-2">{children}</div>
+        <div className="pt-2">{body()}</div>
       </details>
-      <div className="mt-3 hidden lg:block">{children}</div>
+      <div className="mt-3 hidden lg:block">{body()}</div>
     </>
   );
 }

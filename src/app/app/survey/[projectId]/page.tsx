@@ -275,8 +275,10 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
           {data.points.length === 0 ? (
             <p className="mt-4 text-sm text-ink-2">No points yet. Import a file on the Import step.</p>
           ) : (
-            // A long list scrolls in its own frame, the column names and point numbers staying in view (stage 196).
-            <div className="mt-4 max-h-[min(70svh,40rem)] overflow-auto overscroll-contain rounded-md ring-1 ring-line">
+            // A long list scrolls in its own frame, the column names and point numbers staying in view (stage 196). The frame is
+            // `relative` so the words kept for screen readers in its last column scroll with it: placed from the page instead, they
+            // sat past the screen's edge and the whole page scrolled sideways on a phone (stage 355).
+            <div className="relative mt-4 max-h-[min(70svh,40rem)] overflow-auto overscroll-contain rounded-md ring-1 ring-line">
               <table className="w-full min-w-[40rem] border-separate border-spacing-0 text-left text-label sm:text-sm">
                 <thead className="sticky top-0 z-10 bg-canvas-2 text-ink-2">
                   <tr>
@@ -306,7 +308,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                         <td className="p-2 text-ink-2">{p.code ?? ""}</td>
                         <td className={`p-2 ${f && f.uses.length === 0 ? "text-ink" : "text-ink-2"}`}>{f ? pointWords(f) : ""}</td>
                         <td className="p-2">
-                          <Link href={`${base}?step=plan&point=${p.id}`} className="inline-flex min-h-10 items-center font-medium text-accent underline-offset-2 hover:underline">
+                          <Link href={`${base}?step=plan&point=${p.id}`} className="inline-flex min-h-10 items-center font-medium text-accent underline-offset-2 hover:underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center">
                             Show<span className="sr-only"> point {p.pointId} on the drawing</span>
                           </Link>
                         </td>
@@ -533,7 +535,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                   <li key={s}>{s}</li>
                 ))}
               </ol>
-              <Link href={`${base}?step=plan`} className="mt-2 inline-flex min-h-10 items-center font-medium text-sm text-accent underline-offset-2 hover:underline">
+              <Link href={`${base}?step=plan`} className="mt-2 inline-flex min-h-10 items-center font-medium text-sm text-accent underline-offset-2 hover:underline pointer-coarse:min-h-11">
                 Change the paper or scale on the Sheet tab
               </Link>
             </Card>

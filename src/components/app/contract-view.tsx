@@ -79,7 +79,7 @@ export async function ContractView({ record }: { record: ContractRecord }) {
           {intact ? <span title={`sha256:${record.sha256}`}>Unchanged since it was written</span> : "This doesn't match what was saved. Don't approve it."}
         </span>
       </div>
-      <p className="mt-3 text-lg font-medium leading-snug">{c.outcome}</p>
+      <p className="mt-3 text-body font-medium leading-snug sm:text-lg">{c.outcome}</p>
       <p className="mt-1 text-xs text-ink-3">
         Written <LocalTime iso={record.createdAt} />
         {record.approvedAt ? (

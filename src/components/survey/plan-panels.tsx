@@ -202,7 +202,8 @@ export function SheetFields({ doc, update, readOnly, surveyors, suggested, paper
   const field = (label: string, value: string, key: string, set: (d: SurveyDocument, v: string) => void, max: number, opts: { long?: boolean; hint?: string; type?: string } = {}) => {
     const id = `sheet-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
     return (
-      <div className="grid gap-1.5">
+      // `content-start`: beside a field with a hint under it, a field without one kept its own height instead of stretching to fill the row (stage 355).
+      <div className="grid content-start gap-1.5">
         <span className="flex flex-wrap items-center gap-2">
           <label htmlFor={id} className={LABEL_CLASSES}>
             {label}

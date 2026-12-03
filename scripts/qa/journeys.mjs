@@ -1,0 +1,617 @@
+// End-to-end journeys (stage 354, ADR 0357): what a person does across pages, in a real browser, from the first press to
+// the result. The unit tests hold each rule and the audits hold each page; this holds the joins between them, which is
+// where a change in one place breaks another: a question handed from one page to the next, a redirect, a choice that
+// has to survive a reload.
+//
+// It runs against the demo workspace (sample data, read-only), so it never sends a message, starts a build or spends
+// anything. Each journey gets a fresh browser profile and stops at its first failed step.
+//
+//   pnpm qa:journeys
+//   pnpm qa:journeys --only=home-ask,palette-needs
+//   pnpm qa:journeys --shots=D:/FarbaekWork/tmp/journeys     (a picture of the page where a journey failed)
+//   pnpm qa:journeys --repeat=3                              (each journey three times: one that passes only sometimes is unsteady)
+//
+// It writes a JSON report and exits 1 when a journey fails. It can't hold anything that needs a real account: signing
+// in, sending to a model, building, paying. Those are named in docs/farbaek/FARBAEK_TEST_REPORT.md.
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+
+const args = process.argv.slice(2);
+const flag = (name) => args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const BASE = (flag("base") ?? "http://localhost:3000").replace(/\/$/, "");
+const OUT = flag("out") ?? join(tmpdir(), `farbaek-journeys-${Date.now()}.json`);
+const SHOTS = flag("shots") ?? null;
+const ONLY = flag("only")?.split(",") ?? null;
+/** How many times each journey is walked. More than once shows a journey that only passes some of the time. */
+const REPEAT = Number(flag("repeat") ?? 1);
+
+function chromePath() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    "/usr/bin/google-chrome",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  ];
+  const found = candidates.find((p) => p && existsSync(p));
+  if (!found) throw new Error("Chrome wasn't found. Set CHROME_PATH.");
+  return found;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Asks again until it is so, or says what it was waiting for. A page that streams and hydrates is not ready at once. */
+async function eventually(check, what, ms = 12_000) {
+  const end = Date.now() + ms;
+  let last = null;
+  while (Date.now() < end) {
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch (e) {
+      last = e;
+    }
+    await sleep(150);
+  }
+  throw new Error(`${what} (waited ${Math.round(ms / 1000)} s${last instanceof Error ? `: ${last.message.split("\n")[0]}` : ""})`);
+}
+
+/** How long a step waits for another page to open. In development a page is compiled the first time it is asked for. */
+const OPENS = 45_000;
+
+/**
+ * Types into a box and presses Enter until the next page has opened. A box drawn by the server takes Enter only once
+ * the page has hydrated, so one press can be lost; and once the next page is on its way the box is gone, so it is never
+ * typed into again.
+ */
+async function enterUntil(page, box, text, arrived, what) {
+  await eventually(
+    async () => {
+      if (await arrived()) return true;
+      if ((await box.count()) > 0 && (await box.isVisible().catch(() => false))) {
+        await box.fill(text, { timeout: 2_000 }).catch(() => undefined);
+        await box.press("Enter", { timeout: 2_000 }).catch(() => undefined);
+      }
+      for (let i = 0; i < 40 && !(await arrived()); i += 1) await sleep(150);
+      return arrived();
+    },
+    what,
+    OPENS,
+  );
+}
+
+function must(condition, what) {
+  if (!condition) throw new Error(what);
+}
+
+const path = (page) => new URL(page.url()).pathname;
+
+async function open(page, route) {
+  await page.goto(BASE + route, { waitUntil: "load" });
+}
+
+/** The palette, opened with its shortcut. The shortcut is set up when the page hydrates, so it is pressed until it takes. */
+async function openPalette(page) {
+  const dialog = page.locator("dialog[open]");
+  await eventually(async () => {
+    if ((await dialog.count()) > 0) return true;
+    await page.keyboard.press("Control+k");
+    await sleep(300);
+    return (await dialog.count()) > 0;
+  }, "the palette opens with Ctrl+K");
+  return dialog;
+}
+
+const options = (page) => page.locator("dialog[open] [role=option]");
+const firstOption = async (page) => ((await options(page).first().textContent()) ?? "").trim();
+
+/** Types into the palette's box, replacing what was there. */
+async function typeInPalette(page, text) {
+  // The palette's own box: an answer in place can bring a field of its own (the pause's reason).
+  const box = page.locator('dialog[open] input[role="combobox"]');
+  await box.fill(text);
+  await sleep(150);
+}
+
+/** Chat's message box. In the demo it can be typed in and never sent. */
+const chatBox = (page) => page.locator("textarea").first();
+
+const JOURNEYS = [
+  {
+    id: "home-ask",
+    title: "A question asked on Home waits in Chat's box, unsent",
+    async run({ page, step }) {
+      const question = "What is a good name for a bakery near the sea?";
+      await step("Home opens with its one question", async () => {
+        await open(page, "/app");
+        await eventually(async () => (await page.getByRole("heading", { level: 1 }).first().textContent())?.includes("What can I help you with?"), "Home shows its heading");
+      });
+      await step("the question is typed and entered", async () => {
+        await enterUntil(page, page.getByRole("textbox", { name: "Ask Farbaek AI" }), question, async () => path(page) === "/app/chat", "Enter on Home's box opens Chat");
+      });
+      await step("it is in Chat's box, and nothing was sent", async () => {
+        await eventually(async () => (await chatBox(page).inputValue()) === question, "Chat's box holds the question");
+        must(path(page) === "/app/chat", "a conversation was started, so something was sent");
+        must(!decodeURIComponent(page.url()).includes("bakery"), "the question is in the address");
+      });
+    },
+  },
+  {
+    id: "palette-needs",
+    title: "Ctrl+K then Enter says what needs you, and a row opens its page",
+    async run({ page, step, note }) {
+      let sentence = "";
+      await step("the palette opens on a page that isn't Home", async () => {
+        await open(page, "/app/projects");
+        await openPalette(page);
+        await eventually(async () => (await firstOption(page)).startsWith("What needs me?"), "the first row is What needs me?");
+      });
+      await step("Enter answers in the palette", async () => {
+        await page.keyboard.press("Enter");
+        const status = page.locator("dialog[open] [role=status]");
+        sentence = await eventually(async () => {
+          const text = ((await status.first().textContent().catch(() => "")) ?? "").trim();
+          return /needs you\./.test(text) ? text : null;
+        }, "the palette says what needs you");
+        must(sentence.includes("sample work"), "the demo's answer doesn't say it is sample work");
+        note(sentence);
+        const rows = await options(page).allTextContents();
+        must(rows.length >= 1 && rows.at(-1).trim().startsWith("All work"), "the answer doesn't end with All work");
+      });
+      await step("All work says the same sentence", async () => {
+        const reply = await page.request.get(`${BASE}/app/work/status`);
+        must(reply.ok(), `the status route answered ${reply.status()}`);
+        must(reply.headers()["cache-control"] === "no-store", "the status route can be cached");
+        const { data } = await reply.json();
+        must(sentence.startsWith(data.sentence), "the palette and the route say different things");
+      });
+      await step("Enter on the first row opens its page", async () => {
+        const rows = await options(page).count();
+        if (rows < 2) return note("nothing needs you in the demo right now, so there was no row to open");
+        await page.keyboard.press("Enter");
+        await eventually(async () => path(page) !== "/app/projects" && path(page).startsWith("/app/"), "the row's page opens", OPENS);
+        must((await page.locator("dialog[open]").count()) === 0, "the palette stayed open over the page");
+      });
+    },
+  },
+  {
+    id: "palette-go",
+    title: "A page that was named opens, and a question is not taken for one",
+    async run({ page, step }) {
+      await step("\"bill\" leads with Billing and opens it", async () => {
+        await open(page, "/app");
+        await openPalette(page);
+        await typeInPalette(page, "bill");
+        await eventually(async () => (await firstOption(page)).startsWith("Billing and usage"), "Billing leads the list");
+        await page.keyboard.press("Enter");
+        await eventually(async () => path(page) === "/app/billing", "Billing opens", OPENS);
+      });
+      await step("a question leads with Ask, not with a page that shares its words", async () => {
+        await openPalette(page);
+        await typeInPalette(page, "what can I do");
+        await eventually(async () => (await firstOption(page)).startsWith("Ask Farbaek AI:"), "Ask leads for a question");
+      });
+    },
+  },
+  {
+    id: "palette-ask",
+    title: "A question from the palette waits in Chat's box, also when a chat is already open",
+    async run({ page, step }) {
+      const first = "How tall is Adam's Peak?";
+      const second = "What changed in solar panel prices?";
+      await step("asked from Tasks, it arrives in Chat's box", async () => {
+        await open(page, "/app/tasks");
+        await openPalette(page);
+        await typeInPalette(page, first);
+        await eventually(async () => (await firstOption(page)).startsWith("Ask Farbaek AI:"), "Ask leads");
+        await page.keyboard.press("Enter");
+        await eventually(async () => path(page) === "/app/chat" && (await chatBox(page).inputValue()) === first, "Chat's box holds the question", OPENS);
+      });
+      await step("asked again from the open chat as research, it arrives without a reload", async () => {
+        await page.evaluate(() => {
+          window.__journeyMark = true;
+        });
+        await openPalette(page);
+        await typeInPalette(page, second);
+        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press("Enter");
+        await eventually(async () => (await chatBox(page).inputValue()) === second, "Chat's box holds the second question");
+        must(await page.evaluate(() => window.__journeyMark === true), "the page was loaded again to hand the question over");
+        must(path(page) === "/app/chat", "a conversation was started, so something was sent");
+      });
+    },
+  },
+  {
+    id: "palette-pause",
+    title: "\"Pause everything\" shows the real pause, and words alone press nothing",
+    async run({ page, step }) {
+      await step("the request leads the list", async () => {
+        await open(page, "/app/scheduled");
+        await openPalette(page);
+        await typeInPalette(page, "pause everything");
+        await eventually(async () => (await firstOption(page)).startsWith("Pause everything"), "Pause everything leads");
+      });
+      await step("choosing it shows the pause with its button, off in the demo, and says why", async () => {
+        await page.keyboard.press("Enter");
+        const button = page.locator("dialog[open]").getByRole("button", { name: /Pause agents now/ });
+        await eventually(async () => (await button.count()) === 1, "the pause's own button is shown");
+        must(await button.isDisabled(), "the demo could press the pause");
+        must(((await page.locator("dialog[open]").textContent()) ?? "").includes("The demo workspace is read-only."), "the button is off without its reason");
+        const said = ((await page.locator("dialog[open] [role=status]").first().textContent()) ?? "").trim();
+        must(said.includes("Nothing is paused until you press the button below."), "nothing says the words alone paused nothing");
+      });
+      await step("typing again puts it away", async () => {
+        await typeInPalette(page, "pause every");
+        await eventually(async () => (await page.locator("dialog[open]").getByRole("button", { name: /Pause agents now/ }).count()) === 0, "the pause is put away");
+      });
+    },
+  },
+  {
+    id: "build-one-place",
+    title: "Build starts in one place, and the older addresses lead to it in one step",
+    async run({ page, step }) {
+      for (const older of ["/app/new", "/app/workbench"]) {
+        await step(`${older} leads to /app/build in one redirect`, async () => {
+          const response = await page.goto(BASE + older, { waitUntil: "load" });
+          must(path(page) === "/app/build", `${older} ended at ${path(page)}`);
+          let hops = 0;
+          for (let r = response?.request().redirectedFrom(); r; r = r.redirectedFrom()) hops += 1;
+          must(hops === 1, `${older} took ${hops} redirects`);
+        });
+      }
+      await step("the page has the box, the projects and the templates", async () => {
+        await eventually(async () => (await page.getByRole("heading", { level: 1 }).first().textContent())?.includes("What shall we build?"), "Build shows its heading");
+        const headings = (await page.getByRole("heading").allTextContents()).map((h) => h.trim());
+        for (const name of ["Open a project", "Start from a template"]) must(headings.includes(name), `no "${name}" on Build`);
+        must((await page.locator("textarea").count()) >= 1, "Build has no box");
+      });
+      await step("a project opens in Build's workspace", async () => {
+        const link = page.locator('a[href^="/app/workbench/"]').first();
+        const href = await link.getAttribute("href");
+        await link.click();
+        await eventually(async () => path(page) === href, "the workspace opens", OPENS);
+        await eventually(async () => (await page.locator("body").innerText()).length > 200, "the workspace draws", OPENS);
+      });
+    },
+  },
+  {
+    id: "research",
+    title: "Research lists what was researched, and hands a new question to Chat",
+    async run({ page, step }) {
+      const question = "Which solar panels last longest in coastal air?";
+      await step("the page lists the demo's sample research, said as a sample", async () => {
+        await open(page, "/app/research");
+        await eventually(async () => (await page.getByRole("heading", { level: 1 }).first().textContent())?.includes("What should we research?"), "Research shows its heading");
+        const text = await page.locator("body").innerText();
+        must(text.includes("Your research"), "no list of research");
+        must(/sample/i.test(text), "the demo's research isn't said to be a sample");
+        must(/sources? cited/.test(text), "a row doesn't say what it cited");
+      });
+      await step("a question from its box waits in Chat, set to check the web", async () => {
+        await enterUntil(page, page.getByPlaceholder("What do you want to find out?"), question, async () => path(page) === "/app/chat", "Enter on Research's box opens Chat");
+        await eventually(async () => (await chatBox(page).inputValue()) === question, "Chat's box holds the question");
+        must(new URL(page.url()).searchParams.get("research") === "1" || !page.url().includes("?"), "Chat was not told it is research");
+      });
+    },
+  },
+  {
+    id: "chat-sample",
+    title: "A saved chat opens with its answer",
+    async run({ page, step }) {
+      await step("Chat lists the demo's sample chats", async () => {
+        await open(page, "/app/chat");
+        await eventually(async () => (await page.locator('a[href^="/app/chat/0"]').count()) >= 1, "sample chats are listed");
+      });
+      await step("one opens, with its question and its answer", async () => {
+        const link = page.locator('a[href^="/app/chat/0"]').first();
+        const href = await link.getAttribute("href");
+        await link.click();
+        await eventually(async () => path(page) === href, "the chat opens", OPENS);
+        await eventually(async () => (await page.locator("main, [role=main], body").first().innerText()).length > 400, "the answer is drawn");
+        must((await page.getByRole("heading", { level: 1, name: "What can I help you with?" }).count()) === 0, "the empty chat is still showing");
+      });
+    },
+  },
+  {
+    id: "scheduled",
+    title: "Scheduled work is listed, and the demo says why it can't be changed",
+    async run({ page, step }) {
+      await step("the tasks are listed as samples, with their controls off", async () => {
+        await open(page, "/app/scheduled");
+        await eventually(async () => (await page.locator("body").innerText()).includes("Your tasks"), "the tasks are listed");
+        const text = await page.locator("body").innerText();
+        must(text.includes("Sample:"), "the demo's tasks aren't said to be samples");
+        const run = page.getByRole("button", { name: "Run now" }).first();
+        must(await run.isDisabled(), "the demo could run a task");
+      });
+      await step("the Agents tab opens and can be read", async () => {
+        await page.locator('a[href="/app/scheduled/agents"]').first().click();
+        await eventually(async () => path(page) === "/app/scheduled/agents", "Agents opens", OPENS);
+        await sleep(500);
+        must(!(await page.locator("body").innerText()).includes("couldn't be read"), "the agents couldn't be read");
+      });
+    },
+  },
+  {
+    id: "all-work",
+    title: "All work and the assistant's answer are one board",
+    async run({ page, step, note }) {
+      await step("the page says the route's sentence", async () => {
+        const reply = await page.request.get(`${BASE}/app/work/status`);
+        must(reply.ok(), `the status route answered ${reply.status()}`);
+        const { data } = await reply.json();
+        note(data.sentence);
+        await open(page, "/app/work");
+        await eventually(async () => (await page.locator("body").innerText()).includes(data.sentence), "All work says the same sentence");
+        must(Array.isArray(data.needsYou) && Array.isArray(data.working) && data.pause, "the answer is missing a part");
+        for (const row of [...data.needsYou, ...data.working]) must(typeof row.href === "string" && row.href.startsWith("/app/"), `a row opens ${row.href}`);
+      });
+      await step("the four lists and the pause are there", async () => {
+        const headings = (await page.getByRole("heading").allTextContents()).map((h) => h.trim());
+        for (const name of ["Needs you", "In progress", "Scheduled", "Just finished", "Pause everything"]) must(headings.includes(name), `no "${name}" on All work`);
+      });
+    },
+  },
+  {
+    id: "look",
+    title: "Dark is the person's choice, and it is kept across pages and a reload",
+    async run({ page, step }) {
+      // The look is told from the page itself: what colour it is drawn in, whichever way the choice reaches it.
+      const theme = () =>
+        page.evaluate(() => {
+          const [r, g, b] = (getComputedStyle(document.body).backgroundColor.match(/\d+(\.\d+)?/g) ?? ["255", "255", "255"]).map(Number);
+          return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 < 0.35 ? "dark" : "light";
+        });
+      await step("Settings offers the look, and Dark turns the page", async () => {
+        await open(page, "/app/settings");
+        const dark = page.getByRole("radiogroup", { name: "Appearance" }).getByRole("radio", { name: "Dark" });
+        await eventually(async () => {
+          await dark.click();
+          await sleep(250);
+          return (await theme()) === "dark";
+        }, "choosing Dark turns the page dark");
+      });
+      await step("another page is dark too, and still is after a reload", async () => {
+        await open(page, "/app/tasks");
+        must((await theme()) === "dark", "the next page wasn't dark");
+        await page.reload({ waitUntil: "load" });
+        must((await theme()) === "dark", "the choice was lost on a reload");
+      });
+      await step("Light turns it back", async () => {
+        await open(page, "/app/settings");
+        const light = page.getByRole("radiogroup", { name: "Appearance" }).getByRole("radio", { name: "Light" });
+        await eventually(async () => {
+          await light.click();
+          await sleep(250);
+          return (await theme()) !== "dark";
+        }, "choosing Light turns the page light");
+      });
+    },
+  },
+  {
+    id: "level",
+    title: "How much Farbaek shows is a choice, and never a lock",
+    async run({ page, step, note }) {
+      const tools = async () => {
+        // The palette lists every page whatever the level: that is what "never a lock" means.
+        return page.locator('aside a[href^="/app/"], nav a[href^="/app/"]').count();
+      };
+      let standard = 0;
+      await step("at Standard, More tools lists the essentials", async () => {
+        await open(page, "/app/settings");
+        const more = page.getByRole("button", { name: /More tools/ }).first();
+        await eventually(async () => (await more.count()) > 0, "the sidebar has More tools");
+        if ((await more.getAttribute("aria-expanded")) !== "true") await more.click();
+        await sleep(300);
+        standard = await tools();
+        must(standard > 0, "no links in the menu");
+      });
+      await step("Advanced lists more, with no reload", async () => {
+        await page.evaluate(() => {
+          window.__journeyMark = true;
+        });
+        const advanced = page.getByRole("radiogroup", { name: "How much Farbaek shows" }).getByRole("radio", { name: /^Advanced/ });
+        await advanced.click();
+        const now = await eventually(async () => {
+          const n = await tools();
+          return n > standard ? n : null;
+        }, "Advanced lists more tools");
+        note(`${standard} links at Standard, ${now} at Advanced`);
+        must(await page.evaluate(() => window.__journeyMark === true), "the page was loaded again to change the level");
+      });
+      await step("at Standard, a tool the menu doesn't list still opens from the palette", async () => {
+        const standardChoice = page.getByRole("radiogroup", { name: "How much Farbaek shows" }).getByRole("radio", { name: /^Standard/ });
+        await standardChoice.click();
+        await sleep(300);
+        await openPalette(page);
+        await typeInPalette(page, "sandbox");
+        await eventually(async () => (await firstOption(page)).startsWith("Test space"), "the palette still finds Test space");
+        await page.keyboard.press("Enter");
+        await eventually(async () => path(page) === "/app/sandbox", "Test space opens", OPENS);
+      });
+    },
+  },
+  {
+    id: "survey",
+    title: "Survey Studio's sample survey opens, and its plan is drawn",
+    async run({ page, step, note }) {
+      await step("Survey Studio lists the sample, said to be made-up data", async () => {
+        await open(page, "/app/survey");
+        await eventually(async () => (await page.getByRole("heading", { level: 1 }).first().textContent())?.includes("Survey Studio"), "Survey Studio shows its heading", OPENS);
+        const sample = page.locator('a[href="/app/survey/sample"]').first();
+        must((await sample.count()) === 1, "the sample survey isn't listed");
+        must(/synthetic|sample/i.test((await sample.textContent()) ?? ""), "the sample isn't said to be made-up data");
+      });
+      await step("it opens with its steps, the plan and the export among them", async () => {
+        await page.locator('a[href="/app/survey/sample"]').first().click();
+        await eventually(async () => path(page) === "/app/survey/sample", "the sample opens", OPENS);
+        const steps = await eventually(async () => {
+          // The address as written, not `a.href`: a link inside a drawing is an SVG link, whose href is not a string.
+          const found = await page.locator('a[href*="step="]').evaluateAll((links) => [...new Set(links.map((a) => new URL(a.getAttribute("href") ?? "", location.origin).searchParams.get("step")))]);
+          // A new person is shown the few steps a plan needs; the rest are listed at a fuller level.
+          return found.includes("plan") && found.includes("export") ? found : null;
+        }, "the steps are listed", OPENS);
+        note(`${steps.length} steps listed: ${steps.join(", ")}`);
+      });
+      await step("the Plan step draws the plan", async () => {
+        await open(page, "/app/survey/sample?step=plan");
+        const marks = await eventually(async () => {
+          const most = await page.locator("svg").evaluateAll((all) => Math.max(0, ...all.map((s) => s.querySelectorAll("path, line, polyline, polygon, text").length)));
+          return most > 40 ? most : null;
+        }, "the plan is drawn", OPENS);
+        note(`the drawing has ${marks} marks`);
+      });
+      await step("the Export step opens", async () => {
+        await page.locator('a[href*="step=export"]').first().click();
+        await eventually(async () => new URL(page.url()).searchParams.get("step") === "export", "Export opens", OPENS);
+        await eventually(async () => (await page.locator("body").innerText()).length > 300, "Export draws", OPENS);
+      });
+    },
+  },
+  {
+    id: "phone",
+    phone: true,
+    title: "On a phone: five tabs, the palette from the header, and nothing scrolls sideways",
+    async run({ page, step }) {
+      await step("Home has five tabs at the bottom", async () => {
+        await open(page, "/app");
+        const tabs = await eventually(async () => {
+          const found = await page.evaluate(() => {
+            const navs = [...document.querySelectorAll("nav")].filter((n) => {
+              const r = n.getBoundingClientRect();
+              return r.width > 0 && r.bottom >= window.innerHeight - 4 && getComputedStyle(n).position === "fixed";
+            });
+            return navs.flatMap((n) => [...n.querySelectorAll("a")].map((a) => a.textContent.trim()));
+          });
+          return found.length ? found : null;
+        }, "the tab bar is drawn");
+        must(tabs.length === 5, `the tab bar has ${tabs.length} tabs: ${tabs.join(", ")}`);
+      });
+      await step("the header's button opens the palette, with its own microphone or none", async () => {
+        const opener = page.locator("button[data-open-palette]").first();
+        await eventually(async () => {
+          await opener.click();
+          await sleep(300);
+          return (await page.locator("dialog[open]").count()) > 0;
+        }, "the palette opens from the header");
+        await eventually(async () => (await firstOption(page)).startsWith("What needs me?"), "the first row is What needs me?");
+      });
+      await step("nothing scrolls sideways, with the palette open or shut", async () => {
+        const wide = () => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+        must(!(await wide()), "the page scrolls sideways with the palette open");
+        await page.keyboard.press("Escape");
+        await sleep(200);
+        must(!(await wide()), "the page scrolls sideways");
+      });
+    },
+  },
+  {
+    id: "public",
+    title: "The public site answers: the homepage, the prices, signing in, and a page that isn't there",
+    async run({ page, step }) {
+      await step("the homepage has one heading and a way into the product", async () => {
+        const response = await page.goto(`${BASE}/`, { waitUntil: "load" });
+        must(response?.status() === 200, `the homepage answered ${response?.status()}`);
+        must((await page.getByRole("heading", { level: 1 }).count()) === 1, "the homepage doesn't have exactly one main heading");
+        must((await page.locator('a[href="/sign-in"], a[href^="/sign-in"], a[href="/app"], a[href^="/app"]').count()) > 0, "no way in from the homepage");
+      });
+      await step("the prices are shown, each with its figure", async () => {
+        const response = await page.goto(`${BASE}/pricing`, { waitUntil: "load" });
+        must(response?.status() === 200, `pricing answered ${response?.status()}`);
+        const prices = ((await page.locator("body").innerText()).match(/\$\d+/g) ?? []).length;
+        must(prices >= 3, `only ${prices} prices on the pricing page`);
+      });
+      await step("the sign-in page has a place for an email address", async () => {
+        const response = await page.goto(`${BASE}/sign-in`, { waitUntil: "load" });
+        must(response?.status() === 200, `sign-in answered ${response?.status()}`);
+        // A server with no accounts set up (the demo) says so instead of showing a form that can't work.
+        await eventually(
+          async () => (await page.locator('input[type="email"], input[name="email"]').count()) > 0 || (await page.locator("body").innerText()).includes("Sign-in isn't connected on this server"),
+          "sign-in has an email field, or says plainly that sign-in isn't connected here",
+        );
+      });
+      await step("a page that isn't there says so, with a way back", async () => {
+        const response = await page.goto(`${BASE}/this-page-does-not-exist`, { waitUntil: "load" });
+        must(response?.status() === 404, `a missing page answered ${response?.status()}`);
+        must((await page.locator('a[href="/"]').count()) > 0, "the missing page has no way home");
+      });
+    },
+  },
+];
+
+const chosen = ONLY ? JOURNEYS.filter((j) => ONLY.includes(j.id)) : JOURNEYS;
+if (ONLY) for (const id of ONLY) if (!JOURNEYS.some((j) => j.id === id)) throw new Error(`No journey is called "${id}". There are: ${JOURNEYS.map((j) => j.id).join(", ")}.`);
+if (!Number.isInteger(REPEAT) || REPEAT < 1 || REPEAT > 20) throw new Error("--repeat is a whole number from 1 to 20.");
+// The journeys type into boxes and press things. They are written for the demo's sample data, which can't be changed,
+// so they only ever run against this computer.
+if (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(BASE).hostname)) throw new Error(`The journeys run against a local demo only, not ${new URL(BASE).hostname}.`);
+
+const browser = await chromium.launch({ executablePath: chromePath(), headless: true });
+const report = { at: new Date().toISOString(), base: BASE, repeat: REPEAT, journeys: [] };
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+
+/** One walk through a journey, in a browser profile of its own. */
+async function walk(journey, round) {
+  const ctx = await browser.newContext(
+    journey.phone
+      ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" }
+      : { viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" },
+  );
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(8_000);
+  page.setDefaultNavigationTimeout(OPENS);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message.split("\n")[0]));
+  const result = { ok: true, ms: 0, steps: [], notes: [], pageErrors: errors };
+  const started = Date.now();
+  const step = async (name, run) => {
+    const at = Date.now();
+    try {
+      await run();
+      result.steps.push({ name, ok: true, ms: Date.now() - at });
+    } catch (e) {
+      result.steps.push({ name, ok: false, ms: Date.now() - at, error: e instanceof Error ? e.message.split("\n")[0] : String(e), at: page.url().replace(BASE, "") });
+      throw e;
+    }
+  };
+  try {
+    await journey.run({ page, step, note: (text) => void result.notes.push(text) });
+  } catch (e) {
+    result.ok = false;
+    // A failure outside a step (the journey's own code) is still said.
+    if (!result.steps.some((s) => !s.ok)) result.steps.push({ name: "the journey itself", ok: false, ms: 0, error: e instanceof Error ? e.message.split("\n")[0] : String(e), at: page.url().replace(BASE, "") });
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${journey.id}${REPEAT > 1 ? `-${round}` : ""}.png`) }).catch(() => undefined);
+  }
+  // An error thrown by the page's own script fails the journey, whatever its steps said.
+  if (errors.length > 0) result.ok = false;
+  result.ms = Date.now() - started;
+  await ctx.close();
+  return result;
+}
+
+for (const journey of chosen) {
+  const walks = [];
+  for (let round = 1; round <= REPEAT; round += 1) walks.push(await walk(journey, round));
+  const passed = walks.filter((w) => w.ok).length;
+  // Walked more than once, a journey that passes only some of the time is unsteady: that is a failure of its own kind,
+  // and worth knowing apart from one that fails every time.
+  const result = { id: journey.id, title: journey.title, ok: passed === walks.length, unsteady: passed > 0 && passed < walks.length, passed, walked: walks.length, ...walks.find((w) => !w.ok) ?? walks[0] };
+  result.ok = passed === walks.length;
+  report.journeys.push(result);
+  const failed = result.steps.find((s) => !s.ok);
+  const mark = result.ok ? " ok " : result.unsteady ? "UNSTEADY" : "FAIL";
+  console.log(`${mark} ${journey.id}: ${journey.title} (${(result.ms / 1000).toFixed(1)} s${REPEAT > 1 ? `, ${passed} of ${walks.length} walks` : ""})`);
+  if (failed) console.log(`       at "${failed.name}" on ${failed.at}: ${failed.error}`);
+  for (const e of result.pageErrors) console.log(`       the page threw: ${e}`);
+}
+await browser.close();
+
+writeFileSync(OUT, JSON.stringify(report, null, 2));
+const failures = report.journeys.filter((j) => !j.ok);
+const steps = report.journeys.reduce((n, j) => n + j.steps.length, 0);
+console.log(`\n${report.journeys.length} journeys, ${steps} steps${REPEAT > 1 ? `, each walked ${REPEAT} times` : ""}: ${failures.length === 0 ? "all passed" : `${failures.length} failed (${failures.map((j) => `${j.id}${j.unsteady ? ", unsteady" : ""}`).join("; ")})`}.`);
+console.log(`Report: ${OUT}`);
+process.exit(failures.length === 0 ? 0 : 1);
