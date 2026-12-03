@@ -18,7 +18,12 @@ WORKDIR /app
 ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1 NEXT_TELEMETRY_DISABLED=1 CI=1
 RUN corepack enable && corepack prepare pnpm@12.11.2 --activate
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile
+# The install checks every lockfile entry against the supply-chain rules in pnpm-workspace.yaml
+# (ADR 0358) and reads each package's record from the registry to do it. The second mount keeps
+# those records out of this layer, and between builds for as long as the build cache holds them.
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    --mount=type=cache,id=pnpm-cache,target=/root/.cache/pnpm \
+    pnpm install --frozen-lockfile
 COPY . .
 RUN --mount=type=secret,id=env,target=/app/.env.production,required=true \
     NODE_OPTIONS=--max-old-space-size=4096 pnpm build

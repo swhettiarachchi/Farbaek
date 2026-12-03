@@ -442,3 +442,11 @@ Known limits: public repositories only. Private ones need a GitHub connection, w
 | Sign-in | Guessing a 6-digit code at Auth directly | Outsiders can't reach those routes at all, and what's left is limited per address (ADR 0176) | `tests/ops/api-gateway.test.ts`, a live check after deploy |
 
 Left for later, with reasons, in ADR 0175: store sandbox purchases, the Public Suffix List, and phone sign-in over a custom scheme.
+
+## Packages (2026-12-03, ADR 0358)
+
+| Boundary | Threats | Enforcement (built) | Tested by |
+| --- | --- | --- | --- |
+| What may be installed | A package taken over and a harmful version published; a harmful release pulled in on the day it appears; an install script that runs on the build machine; a dependency fetched from a git address | The lockfile pins every version with its hash and installs are frozen. A release must have been public for a week, and a version may not carry weaker proof of origin than the versions before it: a frozen install checks every lockfile entry, so the server's build fails on one. Only Electron's download runs an install script. An exception names one exact version with its reason (`docs/security/supply-chain.md`) | `tests/security/supply-chain.test.ts`; a frozen install from the three install files, run by hand with the rules and with a ten-year age to see it refuse |
+
+Not covered: code that is harmful and published in the ordinary way; the Node image, the operating system's packages and other images; what the desktop app's build tools download.

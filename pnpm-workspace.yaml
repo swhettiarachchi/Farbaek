@@ -21,3 +21,33 @@ overrides:
   # e2b loads undici 8 through an alias on Node 22 and later.
   "e2b>undici8": npm:undici@8.12.2
   zod: 4.6.7
+
+# Supply chain (ADR 0358). A frozen install checks every entry of the lockfile against these
+# and ends in an error if one breaks them, so a build that installs it stops.
+# tests/security/supply-chain.test.ts holds this file: a new setting or exception is added there
+# too, in the same change.
+#
+# A release must have been public for a week (pnpm's own default is a day). In minutes.
+minimumReleaseAge: 10080
+# A version may not carry weaker proof of where it was built than the versions of the same
+# package published before it.
+trustPolicy: no-downgrade
+# Four versions the lockfile already held fail that rule. Each was looked at on 2026-12-03:
+# its hash in the lockfile is the registry's, and the registry's record explains it (an old
+# line published by hand, or a pipeline that stopped attaching the statement). An entry names
+# one version, so the next version is checked again. A new entry needs its reason here
+# (docs/security/supply-chain.md says how to look).
+trustPolicyExclude:
+  # Fixes sent back to the old 5 and 6 lines on 2023-07-10, published by hand by a person who had
+  # published the package before, three days after a 7 release that its pipeline published with
+  # provenance. Reached through Babel, ESLint plugins and the desktop app's build tools.
+  - semver@5.7.2
+  - semver@6.3.1
+  # The old 3 line's last release (2025-04-21), by the person who published nearly all of the
+  # package's versions, a day after a 4 release with provenance. Reached through
+  # eslint-config-next: it lints, it never serves.
+  - eslint-import-resolver-typescript@3.10.1
+  # Reached through @vercel/sandbox. From 1.2.4 it is published by npm's trusted publishing from
+  # GitHub Actions without the provenance statement that 1.2.3 and earlier carried; 1.2.6 and
+  # 1.2.7 are the same. One small file that reads the names of environment variables: read.
+  - '@vercel/detect-agent@1.2.5'

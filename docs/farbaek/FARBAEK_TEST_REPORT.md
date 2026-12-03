@@ -2,13 +2,13 @@
 
 What checks Farbaek has, what each one holds, the last result each gave and the day it gave it, and what nothing checks. A number is here only because a run produced it. Nothing here was measured on a real phone or with a real account unless its line says so.
 
-Last updated: 2026-12-03 (stage 355).
+Last updated: 2026-12-03 (stage 356).
 
 ## In short
 
 | Check | How it is run | Last result | Day |
 | --- | --- | --- | --- |
-| Unit, domain, database, security and design tests | `pnpm test` | 6,372 passed, 20 skipped, none failed, in 670 test files. That is the repository's own suite: this PC also holds untracked local harnesses for real survey jobs, which are not part of it. | 2026-12-03 |
+| Unit, domain, database, security and design tests | `pnpm test` | 6,386 passed, 20 skipped, none failed, in 671 test files. That is the repository's own suite: this PC also holds untracked local harnesses for real survey jobs, which are not part of it. | 2026-12-03 |
 | Type check | `pnpm typecheck` (with a 4 GB heap on this PC) | Clean | 2026-12-03 |
 | Lint | `pnpm lint` | Clean | 2026-12-03 |
 | Production build | `pnpm build` | Passed, built as the demo (the same code, with the sample workspace in place of the database) | 2026-12-03 |
@@ -17,6 +17,7 @@ Last updated: 2026-12-03 (stage 355).
 | Responsive audit, every route on phones, tablets and desktops | `pnpm qa:responsive --strict` | 1,348 page views: none scrolls sideways, cuts content off, has a small touch target, loses a tap or logs an error. 13 are out of proportion, all of them drawn only by the audit's demo. Listed below | 2026-12-03 |
 | Phone vitals (lab) | `pnpm qa:vitals` | Not run for this report | |
 | Security scenarios mapped to OWASP | `pnpm security:eval` | Not run for this report: a run is recorded and shown on `/security`, so it is run when a release is checked | |
+| Package audit | `pnpm audit` | 30 advisories in 6 packages (1 critical, 20 high, 7 moderate, 2 low), none in what the server runs to answer a request. Listed with where each runs in `docs/security/supply-chain.md`; the fixes are their own stage | 2026-12-03 |
 
 The audits and the journeys run against the demo workspace: sample data, read-only, no account.
 
