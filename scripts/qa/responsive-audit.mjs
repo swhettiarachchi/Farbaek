@@ -8,7 +8,8 @@
 //   - crowded side-scrolling frames: a pinned (sticky) column wider than half its frame;
 //   - out of proportion on phones (ADR 0211): a title above its phone size, reading text over 17px, an icon over 20px in a
 //     control, a control over 48px tall, card padding over 20px, section padding over 64px, text pushed far from the edge by
-//     nested frames, anything pinned covering a third of the screen, and words one per line. Limits follow the text size.
+//     nested frames, anything pinned covering a third of the screen (a dialog, or an overlay a person opened and marked
+//     `data-overlay`, aside: inside a pinned piece only its part is left out), and words one per line. Limits follow the text size.
 //   - console errors and uncaught exceptions.
 // Some overlays are opened by script and checked too (the public menu, the workspace list, the assistant's answer).
 // Run it against a production build, usually the demo workspace:
@@ -369,7 +370,16 @@ function proportions(opts) {
     if (s.position !== "fixed" && s.position !== "sticky") continue;
     if (el.matches("dialog, [role=dialog], [aria-modal=true], [data-overlay]") || el.closest("dialog, [role=dialog], [data-overlay]") || !shown(el) || exempt(el)) continue;
     const r = el.getBoundingClientRect();
-    const covered = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) * Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+    const wide = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+    let covered = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) * wide;
+    // An overlay opened inside a pinned piece (an answer above the bar it was asked from) is the person's doing, as a dialog is:
+    // its band is left out, and the piece that is always there is still held to the limit. The whole band, because the piece's
+    // own padding beside the overlay covers nothing by itself.
+    for (const o of el.querySelectorAll("[data-overlay]")) {
+      if (!shown(o) || o.parentElement?.closest("[data-overlay]")) continue;
+      const q = o.getBoundingClientRect();
+      covered -= Math.max(0, Math.min(q.bottom, r.bottom, vh) - Math.max(q.top, r.top, 0)) * wide;
+    }
     if (covered > (vw * vh) / 3) found.push({ kind: "pinned", el: describe(el), value: Math.round(covered / vw), limit: Math.round(vh / 3) });
   }
   }

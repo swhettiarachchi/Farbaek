@@ -2,19 +2,19 @@
 
 What checks Farbaek has, what each one holds, the last result each gave and the day it gave it, and what nothing checks. A number is here only because a run produced it. Nothing here was measured on a real phone or with a real account unless its line says so.
 
-Last updated: 2026-12-02 (stage 354).
+Last updated: 2026-12-03 (stage 355).
 
 ## In short
 
 | Check | How it is run | Last result | Day |
 | --- | --- | --- | --- |
-| Unit, domain, database, security and design tests | `pnpm test` | 6,372 passed, 20 skipped, none failed, in 670 test files. That is the repository's own suite: this PC also holds untracked local harnesses for real survey jobs, which are not part of it. | 2026-12-02 |
-| Type check | `pnpm typecheck` (with a 4 GB heap on this PC) | Clean | 2026-12-02 |
-| Lint | `pnpm lint` | Clean | 2026-12-02 |
-| Production build | `pnpm build` | Passed | 2026-12-02 |
-| End-to-end journeys | `pnpm qa:journeys --repeat=3` | 15 journeys, 43 steps, each walked 3 times against a production build of the demo: all passed. | 2026-12-02 |
-| Accessibility audit, every route at 1280 and 375 | `pnpm qa:a11y` | 162 page views, 8 findings, all one fault: four ids carried twice on Survey Studio's Plan step. Fixed, and that page checked again with none | 2026-12-02 |
-| Responsive audit, every route on phones, tablets and desktops | `pnpm qa:responsive --strict` | 1,348 page views: 7 scroll sideways, 6 cut content off, 26 have small touch targets, 1 loses taps, 34 are out of proportion, none log errors. Listed below | 2026-12-02 |
+| Unit, domain, database, security and design tests | `pnpm test` | 6,372 passed, 20 skipped, none failed, in 670 test files. That is the repository's own suite: this PC also holds untracked local harnesses for real survey jobs, which are not part of it. | 2026-12-03 |
+| Type check | `pnpm typecheck` (with a 4 GB heap on this PC) | Clean | 2026-12-03 |
+| Lint | `pnpm lint` | Clean | 2026-12-03 |
+| Production build | `pnpm build` | Passed, built as the demo (the same code, with the sample workspace in place of the database) | 2026-12-03 |
+| End-to-end journeys | `pnpm qa:journeys --repeat=3` | 15 journeys, 43 steps, each walked 3 times against a production build of the demo: all passed. | 2026-12-03 |
+| Accessibility audit, every route at 1280 and 375 | `pnpm qa:a11y` | 162 page views, no findings | 2026-12-03 |
+| Responsive audit, every route on phones, tablets and desktops | `pnpm qa:responsive --strict` | 1,348 page views: none scrolls sideways, cuts content off, has a small touch target, loses a tap or logs an error. 13 are out of proportion, all of them drawn only by the audit's demo. Listed below | 2026-12-03 |
 | Phone vitals (lab) | `pnpm qa:vitals` | Not run for this report | |
 | Security scenarios mapped to OWASP | `pnpm security:eval` | Not run for this report: a run is recorded and shown on `/security`, so it is run when a release is checked | |
 
@@ -53,30 +53,31 @@ Each is walked in a real browser with a fresh profile, against the demo.
 | `phone` | Five tabs, the palette from the header, nothing scrolling sideways |
 | `public` | The homepage, the prices, signing in, and a page that isn't there |
 
-## What the audits found on 2026-12-02
+## What the audits found
 
-Both audits were run on every route for this report, against a production build of the demo. Before it they had been run only on the pages each stage touched.
+Both audits were first run on every route on 2026-12-02 (stage 354), against a production build of the demo. Before that they had been run only on the pages each stage touched. They were run on every route again on 2026-12-03, after stage 355's fixes; the table above holds that run.
 
 **Fixed in stage 354:**
 
 - Survey Studio's Plan step carried four ids twice, at both widths. Its list was one drawing put in two places (folded on a phone, open on a large screen), and a filled icon's cut-out is found by its id. Each place now gets its own drawing.
 - A task's outcome line was 1 px over the size a phone's text may be.
 
-**Open, on Survey Studio, on phones** (flagged as their own piece of work):
+**Fixed in stage 355:**
 
-- The Points step scrolls sideways at every phone width, by 200 to 311 px, which also pushes the tab bar's last tabs off the screen. Its "Show point on the drawing" links are 34 px wide.
-- The Plan step's answer from the assistant, pinned over the page, is 449 px tall on a phone, where 267 px is the most a pinned piece may take.
-- The Export step has one link 40 px high where touch needs 44.
-- The Lots step has one line set in 77 px from the edge, where 56 px is the most.
-- The Plan step at 600 px has three fields 57 px high, where 52 px is the most.
+- Survey Studio's Points step scrolled the whole page sideways at every phone width, by 200 to 311 px, which also pushed the tab bar's last tabs off the screen. The words kept for screen readers in the table's last column were placed from the page, not from the frame the table scrolls in. Its "Show" links, 34 px wide, are 44 by 44 on touch.
+- The Export step's link, 40 px high, is 44 on touch.
+- The Lots step's total, set in 77 px or more from the edge, sits under its heading on a phone.
+- The Plan step's three fields that were 57 px high at 600 px keep their own height.
+- The Plan step's answer from the assistant was counted as a pinned piece 449 px tall. It is something the person asked for and puts away, as a dialog is, and is now marked so; the bar it rises from is still held to a third of the screen, with an answer open and without.
+- In Chat's message box at 320 px, Attach and Speak were squeezed to 35 px, so a press at their edge landed on the control beside them. No button there shrinks now.
 
-**Open, in Chat, at 320 px only:** two controls in the message box sit under two others (Attach files under Create an image, Speak under the answer style), so a press on them lands on the wrong one. From 360 px up they are apart.
+**Open, and only in what the audit's demo draws:** a line that stands in for something the demo can't do, or a page opened without what leads a person to it. 13 page views, six things:
 
-**Only in the demo,** where a line stands in for something the demo can't do. None of these is drawn for a signed-in person:
-
-- the "read-only" line in Settings (414 and 430 px), the "sign-in isn't connected" line (600 px) and the two app-connect pages (600 px) are set in further than a phone's page allows;
-- the demo's "sending is off" bar in Chat is 3 px taller than allowed at 320 px;
-- New workspace is a missing page in the demo, and the missing page's heading is the public site's size, 2 px over the app's.
+- `/app/chat` at 320 px: the demo's line "sending is off" and the message box under it are 270 px together, 3 px over a third of the screen. A signed-in person has the box without that line.
+- `/app/settings` at 414 and 430 px: the line "The demo workspace is read-only." is set in 151 px from the edge.
+- `/sign-in` at 600 px: the line that says sign-in isn't connected on this server is set in 106 px.
+- `/auth/connect` and `/auth/connect/done` at 600 px: opened by themselves, without what the app sends, each shows a line that says to open it from the app, set in 98 px.
+- `/app/workspaces/new` at seven widths from 320 to 600 px: the demo has no such page, so it draws the missing page. That is the public site's page with the public site's title, 32 px, measured against the app's limit of 30.
 
 **The audit's own gap:** on a touch tablet it cannot open the palette or the public menu ("couldn't open"), because it looks for the buttons a phone has. Those views are not counted in its totals.
 

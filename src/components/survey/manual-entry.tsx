@@ -112,7 +112,8 @@ export function ManualEntry({
     return (
       <div className="grid gap-3">
         <p className="text-sm text-ink-2">Type or paste the points: point, northing, easting, height and code, in metres in the project&apos;s grid. Enter in the last cell adds a row; rows pasted from a spreadsheet fill the table.</p>
-        <div className="overflow-x-auto rounded-md ring-1 ring-line">
+        {/* `relative`: the screen-reader word in the last column scrolls with the frame, not from the page (stage 355). */}
+        <div className="relative overflow-x-auto rounded-md ring-1 ring-line">
           <table className={TABLE}>
             <thead className={HEAD}>
               <tr>
@@ -191,7 +192,7 @@ export function ManualEntry({
           </>
         )}
       </div>
-      <div className="overflow-x-auto rounded-md ring-1 ring-line">
+      <div className="relative overflow-x-auto rounded-md ring-1 ring-line">
         <table className={TABLE}>
           <thead className={HEAD}>
             <tr>

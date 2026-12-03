@@ -159,7 +159,8 @@ export function LotsEditor({
   return (
     <div className={PAGE_STACK}>
       <section className="grid gap-3" aria-labelledby="lots-title">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+        {/* On a phone the total sits under the heading, at the page's edge: beside it, it started a third of the way across (stage 355). */}
+        <div className="flex flex-col gap-1 sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between sm:gap-2">
           <h3 id="lots-title" className="font-medium text-ink">
             Lots
           </h3>
