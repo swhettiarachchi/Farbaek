@@ -199,7 +199,7 @@ Writes go through typed use cases and checked database functions, and 4,300 test
 
 ### A26, B14 Enterprise security: Partly
 
-Done: row-level security, cross-workspace tests per table, sign-in limits and Turnstile, a token vault, an audit log, nightly backups with a weekly restore test, 43 OWASP-mapped scenarios passing, untrusted web pages and files kept away from instructions. Missing: a second factor or passkeys for customers, encrypted backups, the app's content policy enforced (it reports only), threat models per asset, `FARBAEK_SECURITY_REVIEW.md`.
+Done: row-level security, cross-workspace tests per table, sign-in limits and Turnstile, a token vault, an audit log, nightly backups with a weekly restore test, 43 OWASP-mapped scenarios passing, untrusted web pages and files kept away from instructions, and the package manager refusing a release under a week old or one with weaker proof of origin than the versions before it (stage 356). Missing: the fixes for the package audit's 30 advisories (their own stage, once the fixed versions are a week old), a second factor or passkeys for customers, encrypted backups, the app's content policy enforced (it reports only), threat models per asset, `FARBAEK_SECURITY_REVIEW.md`.
 
 ### A27, B15 Plans and the 57% margin: Partly
 

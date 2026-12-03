@@ -71,7 +71,7 @@ The dev PC has 3.8 GB of RAM. Run checks one at a time, and stop any dev or prev
 - Billing stays `not_connected` until `docs/billing/go-live.md` is complete. The trial is internal, never a provider trial.
 - Never read or print secret values. `.env*` (except `.env.example`) and key files are off limits.
 - Don't claim "first", "guaranteed", "complete protection", certifications or compliance.
-- Pin exact dependency versions, avoid releases that are only days old, and keep lifecycle scripts off by default.
+- Pin exact dependency versions, avoid releases that are only days old, and keep lifecycle scripts off by default. The package manager holds the last two (`pnpm-workspace.yaml`, ADR 0358): a release must be a week old, a version may not carry weaker proof of origin than the ones before it, and only `allowBuilds` runs an install script. An exception there names one version and its reason; never loosen a rule to get an install through.
 
 ## Design rules (White Signal, ADR 0008)
 
