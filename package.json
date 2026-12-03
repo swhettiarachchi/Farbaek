@@ -30,6 +30,7 @@
     "films:record": "node scripts/films/record.mjs",
     "films:loops": "node scripts/films/loops.mjs",
     "qa:a11y": "node scripts/qa/a11y-audit.mjs",
+    "qa:journeys": "node scripts/qa/journeys.mjs",
     "qa:responsive": "node scripts/qa/responsive-audit.mjs",
     "qa:vitals": "node scripts/qa/vitals.mjs",
     "bench:survey": "vitest run --config vitest.bench.config.mts --silent=false",

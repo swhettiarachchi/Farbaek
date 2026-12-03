@@ -17,6 +17,7 @@ pnpm security:eval   # run the OWASP-mapped security scenarios and record the ru
 pnpm qa:responsive   # every route on phones (portrait and landscape), tablets, touch iPads and desktops: sideways scroll, cut-off content, small or lost taps, out of proportion, console errors (--strict fails on all; --shots then scripts/qa/contact-sheet.mjs to look)
 pnpm qa:vitals       # phone-profile LCP, CLS, TBT, FCP and bytes per page, median of three (lab numbers, ADR 0052)
 pnpm qa:a11y         # every route at 1280 and 375: nameless controls, alt text, headings, landmarks, hidden focusables, visible focus (ADR 0053)
+pnpm qa:journeys     # what a person does across pages, in a real browser against the local demo: asking from Home and the palette, Build, Research, Chat, Scheduled, All work, Survey, Dark, levels, a phone, the public site (--repeat=3 shows an unsteady one; a stage that adds a join between pages adds its journey; ADR 0357)
 node scripts/brand-assets.mjs   # regenerate icon sizes from the logo
 ```
 

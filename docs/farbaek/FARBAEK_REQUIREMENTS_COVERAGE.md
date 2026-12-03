@@ -236,7 +236,7 @@ Done: live web research only when a question needs it, two rounds for a deep tas
 
 ### B19 Testing: Partly
 
-Done: unit, database, security and design tests on every change; responsive and accessibility audits of every route; browser checks of each change. Missing: end-to-end tests of whole journeys, performance tests beyond phone vitals, provider tests against live services, real devices, `FARBAEK_TEST_REPORT.md`.
+Done: unit, database, security and design tests on every change; responsive and accessibility audits of every route; browser checks of each change; end-to-end journeys through the demo in a real browser (`pnpm qa:journeys`, stage 354, ADR 0357); `FARBAEK_TEST_REPORT.md`, which also lists what nothing checks. Missing: journeys that need a real account (signing in, a model's answer, a build, a payment), performance tests beyond phone vitals, provider tests against live services, a second browser engine, real devices.
 
 ### B21 Checkpoints: Done
 
@@ -246,10 +246,10 @@ Each stage has its record in `docs/stages/`, and the program's state is kept bet
 
 | Document | State |
 | --- | --- |
-| `FARBAEK_MASTER_AUDIT.md`, `_SKILLS_INVENTORY`, `_REFERENCE_RESEARCH`, `_DESIGN_SYSTEM`, `_MODEL_REGISTRY` (the "frontier model registry"), `_SUBSCRIPTION_ECONOMICS`, `_IMPLEMENTATION_PROGRESS`, `_AUTOMATION_SPEC`, `_VOICE_ASSISTANT` | Written |
+| `FARBAEK_MASTER_AUDIT.md`, `_SKILLS_INVENTORY`, `_REFERENCE_RESEARCH`, `_DESIGN_SYSTEM`, `_MODEL_REGISTRY` (the "frontier model registry"), `_SUBSCRIPTION_ECONOMICS`, `_IMPLEMENTATION_PROGRESS`, `_AUTOMATION_SPEC`, `_VOICE_ASSISTANT`, `_TEST_REPORT` | Written |
 | `FARBAEK_CHATGPT_RESEARCH.md` | Written as `FARBAEK_CHATGPT_STUDY.md` |
 | `FARBAEK_REQUIREMENTS_COVERAGE.md` | This page |
-| `_FEATURE_INVENTORY`, `_ROUTE_INVENTORY`, `_EXISTING_ARCHITECTURE`, `_REFERENCE_REGISTRY`, `_CLAUDE_RESEARCH`, `_DOTS_RESEARCH`, `_MUSE_RESEARCH`, `_ANTIGRAVITY_RESEARCH`, `_ADDITIONAL_PLATFORMS`, `_MODEL_BENCHMARKS`, `_INTELLIGENCE_ARCHITECTURE`, `_PRODUCT_ARCHITECTURE`, `_PERSISTENT_AGENTS` (or `_AGENT_RUNTIME`), `_SECURE_EXECUTION`, `_ANDROID_SPEC`, `_IOS_SPEC`, `_XAI_INTEGRATION`, `_API_AUDIT`, `_SECURITY_REVIEW`, `_SUBSCRIPTION_STRATEGY`, `_UNIT_ECONOMICS`, `_FINANCIAL_MODEL`, `_INVESTOR_READINESS`, `_TEST_REPORT`, `_REMAINING_ISSUES` | Not written. Each is written with the stage that builds its subject, never ahead of it |
+| `_FEATURE_INVENTORY`, `_ROUTE_INVENTORY`, `_EXISTING_ARCHITECTURE`, `_REFERENCE_REGISTRY`, `_CLAUDE_RESEARCH`, `_DOTS_RESEARCH`, `_MUSE_RESEARCH`, `_ANTIGRAVITY_RESEARCH`, `_ADDITIONAL_PLATFORMS`, `_MODEL_BENCHMARKS`, `_INTELLIGENCE_ARCHITECTURE`, `_PRODUCT_ARCHITECTURE`, `_PERSISTENT_AGENTS` (or `_AGENT_RUNTIME`), `_SECURE_EXECUTION`, `_ANDROID_SPEC`, `_IOS_SPEC`, `_XAI_INTEGRATION`, `_API_AUDIT`, `_SECURITY_REVIEW`, `_SUBSCRIPTION_STRATEGY`, `_UNIT_ECONOMICS`, `_FINANCIAL_MODEL`, `_INVESTOR_READINESS`, `_REMAINING_ISSUES` | Not written. Each is written with the stage that builds its subject, never ahead of it |
 
 ## The full order of work
 
@@ -276,4 +276,4 @@ Everything not done, in the order that lets each part stand on the one before. I
 19. Security: second factor for customers, encrypted backups, the content policy enforced, threat models.
 20. **New skills** where none fits: automation, routing and evaluation, unit economics, phone assistants, threat modelling.
 21. The apps: new look, Dark, assistant integration.
-22. API audit, end-to-end journey tests, real-device checks, the test report and the remaining-issues list.
+22. End-to-end journey tests and the test report are built (stage 354). Still to do: the API audit, journeys with a real account, real-device checks, and the remaining-issues list.
