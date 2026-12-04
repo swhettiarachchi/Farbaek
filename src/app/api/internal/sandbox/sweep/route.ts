@@ -1,5 +1,6 @@
 import { after } from "next/server";
 import { startDueTasks } from "@/server/automation/wiring";
+import { resumeCheckpointedRuns } from "@/server/cloud-agent/resume";
 import { checkSchedulerToken } from "@/server/jobs/auth";
 import { log } from "@/server/observability/log";
 import { noteJobRun } from "@/server/ops/jobs";
@@ -38,6 +39,9 @@ export async function POST(request: Request) {
   // People's scheduled tasks that are due (ADR 0278) start here too, so they run within 15 minutes of their time on a server whose
   // every-minute timer isn't switched on yet. Claimed under a lease, so the two timers never run one due time twice. Claimed after
   // the sweep, whichever way it went: a run starts once this request has answered, and its lease shouldn't wait on the sweep.
+  // And the builds a stopped server left for the next one (stage 357, ADR 0359), for the same reason: where the every-minute
+  // timer isn't on, this is what finds one the server's start missed.
+  after(() => resumeCheckpointedRuns());
   const startScheduled = () =>
     startDueTasks((work) => after(work))
       .then((tick) => (tick.status === "not_configured" ? undefined : noteJobRun(admin, "scheduled_tasks", tick.status !== "failed", tick.status === "ran" ? `Started ${tick.claimed}; ${tick.running} running.` : tick.status)))

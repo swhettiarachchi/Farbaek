@@ -1,6 +1,7 @@
 import { after } from "next/server";
 import { noteMinuteTick } from "@/server/automation/minute-tick";
 import { startDueTasks } from "@/server/automation/wiring";
+import { resumeCheckpointedRuns } from "@/server/cloud-agent/resume";
 import { checkSchedulerToken } from "@/server/jobs/auth";
 import { noteJobRun } from "@/server/ops/jobs";
 import { readSandboxConfig } from "@/server/sandbox/config";
@@ -20,6 +21,9 @@ export async function POST(request: Request) {
   const auth = checkSchedulerToken(request, readSandboxConfig().cronSecret);
   if (auth === "missing") return problem(503, "NOT_CONFIGURED", "Not configured.");
   if (auth === "denied") return problem(401, "UNAUTHENTICATED", "Not allowed.");
+  // Builds a stopped server left for the next one are taken up here too (stage 357, ADR 0359), whatever the tasks' tick says:
+  // a paused platform ends them, and that needs doing as well. Claimed under a lease, and it never throws.
+  after(() => resumeCheckpointedRuns());
   const tick = await startDueTasks((work) => after(work));
   // The page may promise "within a minute" only while these ticks arrive and can claim what is due.
   if (tick.status !== "not_configured" && tick.status !== "failed") noteMinuteTick();
