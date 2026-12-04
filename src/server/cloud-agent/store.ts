@@ -6,6 +6,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { LIVE_STATUSES, RUN_STATUSES, type CloudRunMode, type RunEventKind, type RunStatus } from "@/core/agent/cloud-run";
+import { readCheckpoint, type RunCheckpoint } from "@/core/agent/run-checkpoint";
+import { log } from "@/server/observability/log";
 import type { ProposalState } from "@/core/agent/inbox";
 import { EFFORTS, type Effort } from "@/core/agent/routing";
 import type { ProposalInput } from "@/server/agent/service";
@@ -24,12 +26,70 @@ export interface RunPatch {
   events?: { kind: RunEventKind; payload: object }[];
 }
 
+/** A run a stopped server left for the next one, as the database handed it out (stage 357, ADR 0359). */
+export interface ClaimedCheckpoint {
+  runId: string;
+  orgId: string;
+  taskId: string;
+  projectId: string;
+  startedBy: string;
+  effort: Effort;
+  mode: CloudRunMode;
+  contractVersion: number;
+  contractSha256: string;
+  capUnits: number | null;
+  /** What the run had used before it was put down, from its own row. */
+  steps: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** How many times the run has been taken up, this time included. */
+  attempt: number;
+  /** Null when what was stored can't be read as a checkpoint. */
+  checkpoint: RunCheckpoint | null;
+  /** Why the run may not work right now: its workspace is suspended, or AI work is paused. */
+  held: "pause" | "suspended" | null;
+}
+
 export interface RunStore {
   start(input: { orgId: string; actor: string; taskId: string; effort: Effort; mode: CloudRunMode; contractVersion: number; contractSha256: string; capUnits: number | null }): Promise<RpcResult<string>>;
   update(runId: string, patch: RunPatch): Promise<RpcResult<null>>;
   createRunProposal(runId: string, input: ProposalInput): Promise<RpcResult<string>>;
   interruptStale(before: Date): Promise<number>;
+  /**
+   * Where a run stood, for the next server to carry on from (stage 357, ADR 0359). Optional, and allowed to fail: a store
+   * without them, or a database before migration v111, leaves a stopped build to end with its partial change as before.
+   */
+  saveCheckpoint?(runId: string, checkpoint: RunCheckpoint): Promise<RpcResult<null>>;
+  /** Hands out up to `limit` waiting checkpoints, each under a lease so two servers never take the same run. */
+  claimCheckpoints?(limit: number): Promise<RpcResult<ClaimedCheckpoint[]>>;
+  /** The run has been taken up, or has ended: its checkpoint goes. */
+  settleCheckpoint?(runId: string): Promise<RpcResult<null>>;
+  /**
+   * Why a run may not work right now, read from the database at this moment: its workspace suspended, or AI work paused.
+   * Asked once a run being taken up is in the server's list of live runs, so a pause pressed while it was being put
+   * together is not missed.
+   */
+  runHeld?(runId: string): Promise<RpcResult<"pause" | "suspended" | null>>;
 }
+
+const ClaimedRow = z.object({
+  run_id: z.string(),
+  org_id: z.string(),
+  task_id: z.string(),
+  project_id: z.string(),
+  started_by: z.string(),
+  effort: z.enum(EFFORTS),
+  mode: z.enum(["sandboxed", "review_only"]),
+  contract_version: z.number().int(),
+  contract_sha256: z.string(),
+  cap_units: z.number().int().nullable(),
+  steps: z.number().int(),
+  input_tokens: z.coerce.number(),
+  output_tokens: z.coerce.number(),
+  resumes: z.number().int(),
+  state: z.unknown(),
+  held: z.enum(["pause", "suspended"]).nullable(),
+});
 
 export function createSupabaseRunStore(admin: SupabaseClient): RunStore {
   async function rpc<T>(fn: string, args: Record<string, unknown>, schema: z.ZodType<T>): Promise<RpcResult<T>> {
@@ -102,6 +162,43 @@ export function createSupabaseRunStore(admin: SupabaseClient): RunStore {
       const r = await rpc("app_interrupt_stale_agent_runs", { p_stale_before: before.toISOString() }, z.coerce.number().int());
       return r.ok ? r.value : 0;
     },
+    saveCheckpoint: (runId, checkpoint) => rpc("app_agent_run_checkpoint_save", { p_run: runId, p_state: checkpoint }, none),
+    async claimCheckpoints(limit) {
+      const r = await rpc("app_agent_run_checkpoint_claim", { p_limit: limit }, z.array(z.unknown()));
+      if (!r.ok) return r;
+      // Read one by one: by now the database has leased every row, so one that can't be read must not cost the others
+      // their turn. It is handed out again when its lease is over, and the database ends one that never gets going.
+      const rows = r.value.flatMap((raw) => {
+        const row = ClaimedRow.safeParse(raw);
+        if (row.success) return [row.data];
+        const id = z.object({ run_id: z.string() }).safeParse(raw);
+        log("warn", "cloud_run.checkpoint_row_unread", { run: id.success ? id.data.run_id : null });
+        return [];
+      });
+      return {
+        ok: true,
+        value: rows.map((c) => ({
+          runId: c.run_id,
+          orgId: c.org_id,
+          taskId: c.task_id,
+          projectId: c.project_id,
+          startedBy: c.started_by,
+          effort: c.effort,
+          mode: c.mode,
+          contractVersion: c.contract_version,
+          contractSha256: c.contract_sha256,
+          capUnits: c.cap_units,
+          steps: c.steps,
+          inputTokens: c.input_tokens,
+          outputTokens: c.output_tokens,
+          attempt: c.resumes,
+          checkpoint: readCheckpoint(c.state),
+          held: c.held,
+        })),
+      };
+    },
+    settleCheckpoint: (runId) => rpc("app_agent_run_checkpoint_settle", { p_run: runId }, none),
+    runHeld: (runId) => rpc("app_agent_run_held", { p_run: runId }, z.enum(["pause", "suspended"]).nullable()),
   };
 }
 

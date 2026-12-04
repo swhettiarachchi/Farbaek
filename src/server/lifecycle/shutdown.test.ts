@@ -116,4 +116,39 @@ describe("a stopping server lets its live work save itself (stage 291, ADR 0299)
     await vi.advanceTimersByTimeAsync(1_000);
     expect(p.exits).toEqual([143]);
   });
+
+  it("tells whoever asked of every stop signal, live work or none, before anything else (stage 357, ADR 0359)", async () => {
+    // Nothing live: the exit is left alone, and the server is still told it is stopping, so it takes no new work up.
+    const idle = fakeProcess();
+    const idleStop = vi.fn();
+    installDrain({ drain: async () => 0, hasWork: () => false, onStop: idleStop, proc: idle.proc });
+    idle.send("SIGTERM");
+    expect(idleStop).toHaveBeenCalledTimes(1);
+    expect(idle.proc.exit).toBe(idle.realExit);
+
+    // With work: told first, then the drain.
+    const busy = fakeProcess();
+    const order: string[] = [];
+    installDrain({ drain: async () => (order.push("drain"), 1), hasWork: () => true, onStop: () => void order.push("stop"), proc: busy.proc });
+    busy.send("SIGINT");
+    expect(order).toEqual(["stop", "drain"]);
+  });
+
+  it("still stops when being told of it throws", async () => {
+    const p = fakeProcess();
+    const drain = vi.fn(async () => 1);
+    installDrain({
+      drain,
+      hasWork: () => true,
+      onStop: () => {
+        throw new Error("boom");
+      },
+      proc: p.proc,
+    });
+    expect(() => p.send("SIGTERM")).not.toThrow();
+    expect(drain).toHaveBeenCalledTimes(1);
+    p.proc.exit(143);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(p.exits).toEqual([143]);
+  });
 });

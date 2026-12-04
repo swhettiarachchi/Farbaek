@@ -2,16 +2,16 @@
 
 What checks Farbaek has, what each one holds, the last result each gave and the day it gave it, and what nothing checks. A number is here only because a run produced it. Nothing here was measured on a real phone or with a real account unless its line says so.
 
-Last updated: 2026-12-03 (stage 356).
+Last updated: 2026-12-04 (stage 357).
 
 ## In short
 
 | Check | How it is run | Last result | Day |
 | --- | --- | --- | --- |
-| Unit, domain, database, security and design tests | `pnpm test` | 6,386 passed, 20 skipped, none failed, in 671 test files. That is the repository's own suite: this PC also holds untracked local harnesses for real survey jobs, which are not part of it. | 2026-12-03 |
-| Type check | `pnpm typecheck` (with a 4 GB heap on this PC) | Clean | 2026-12-03 |
-| Lint | `pnpm lint` | Clean | 2026-12-03 |
-| Production build | `pnpm build` | Passed, built as the demo (the same code, with the sample workspace in place of the database) | 2026-12-03 |
+| Unit, domain, database, security and design tests | `pnpm test` | 6,449 passed, 20 skipped, none failed, in 674 test files. That is the repository's own suite: this PC also holds untracked local harnesses for real survey jobs, which are not part of it. | 2026-12-04 |
+| Type check | `pnpm typecheck` (with a 4 GB heap on this PC) | Clean | 2026-12-04 |
+| Lint | `pnpm lint` | Clean | 2026-12-04 |
+| Production build | `pnpm build` | Passed, built as the demo (the same code, with the sample workspace in place of the database) | 2026-12-04 |
 | End-to-end journeys | `pnpm qa:journeys --repeat=3` | 15 journeys, 43 steps, each walked 3 times against a production build of the demo: all passed. | 2026-12-03 |
 | Accessibility audit, every route at 1280 and 375 | `pnpm qa:a11y` | 162 page views, no findings | 2026-12-03 |
 | Responsive audit, every route on phones, tablets and desktops | `pnpm qa:responsive --strict` | 1,348 page views: none scrolls sideways, cuts content off, has a small touch target, loses a tap or logs an error. 13 are out of proportion, all of them drawn only by the audit's demo. Listed below | 2026-12-03 |
@@ -91,7 +91,7 @@ Said plainly, so nobody takes a green run for more than it is.
 - **Speaking and hearing.** Nothing has been spoken into the microphone by a test or, for the palette, by a person (stages 289 and 290).
 - **A second browser engine.** Every audit and journey runs in Chrome. Safari and Firefox are not checked.
 - **Real devices.** Phone and tablet sizes are emulated in Chrome. A real phone's keyboard, text size and touch are the owner's check.
-- **A real stop signal on the server** (stage 291): its parts are tested; the whole path is not, because Windows can't deliver the signal.
+- **A real stop signal on the server** (stages 291 and 357): its parts are tested; the whole path is not, because Windows can't deliver the signal. A build carried on by the server that starts next is tested by loading the code afresh in one process, never with two servers or a real deploy.
 - **Load.** No test measures how many people can use Farbaek at once, or what the one server does under strain.
 - **Production's database.** A migration is read back on production by the owner with its `-Check` line. Nothing in the suite can see production.
 - **The phone and desktop apps** beyond their own unit tests and the launch checks their builds run.
