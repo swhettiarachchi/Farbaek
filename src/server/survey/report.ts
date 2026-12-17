@@ -16,6 +16,11 @@ export function exportName(x: Pick<SurveyExport, "kind" | "options">): string {
   if (content === "lots") return "Lot schedule (CSV)";
   if (content === "blockout") return "Block-out plan (PDF)";
   if (content === "report") return "Checks and sources report (PDF)";
+  // One page of the plan as an SVG (stage 359): recorded with the plan's PDFs, since the record's kinds are the database's four.
+  if (content === "svg") {
+    const page = x.options["name"];
+    return typeof page === "string" && page !== "Plan" && /^(?:Sheet|Schedule)(?: \d+)?$/.test(page) ? `Plan, ${page.toLowerCase()} (SVG)` : "Plan (SVG)";
+  }
   if (x.kind === "pdf") return "Plan (PDF)";
   if (x.kind === "dxf") return "Drawing (DXF)";
   if (x.kind === "csv") return "Points (CSV)";

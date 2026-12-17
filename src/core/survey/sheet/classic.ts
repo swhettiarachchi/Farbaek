@@ -33,7 +33,7 @@ import { movedPart, offsetKeyForEntity, partKey } from "./entities";
 import type { Quad } from "./labels";
 import { atPage, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawNeedleNorth, drawRoads, drawSketchNumbers, quadsOverlap, textQuad, type DrawCtx } from "./draw";
 import { advanceWidth, textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
-import { drawingLines, SRI_LANKA_CLASSIC_V1 as T } from "./template";
+import { drawingLines, drawingText, SRI_LANKA_CLASSIC_V1 as T } from "./template";
 import { MAX_GRID_PLACES, MAX_SHEETS, clipItems, gridEdges, keyToSheets, matchLines, matchSpot, numberSheets, showsDrawing, tileGrid, type Sheet } from "./tiles";
 
 const PREFERRED_SCALES = [500, 1000, 1250, 2000, 2500, 4000, 5000, 10000] as const;
@@ -489,7 +489,8 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   const checkLine = f.fw * 0.5 >= 104 ? { x: f.x0 + f.fw * 0.97 - 100, y: lay.titleTop - z.small * 1.2 } : null;
   // One sheet's drawing at the viewport given, its words kept within `within`.
   const drawPlan = (drawing: SceneItem[], v: Viewport, within: [number, number, number, number], reserve: (ctx: DrawCtx) => void = () => {}): DrawCtx => {
-    const ctx = drawCtx(drawing, v, input, { label: z.label, small: z.small, lotLabel: z.lotLabel, body: z.body, heading: z.heading }, drawingLines(doc.settings, T.lines), slant, within);
+    const ctx = drawCtx(drawing, v, input, drawingText(doc.settings, { label: z.label, small: z.small, lotLabel: z.lotLabel, body: z.body, heading: z.heading }), drawingLines(doc.settings, T.lines), slant, within);
+    ctx.markSize = z.small;
     reserve(ctx);
     // The north arrow and the check line are drawn later, outside this context: reserve their room first.
     ctx.placer.add([[needle.x - needle.h * 0.2, needle.top], [needle.x + needle.h * 0.2, needle.top], [needle.x + needle.h * 0.2, needle.top + needle.h], [needle.x - needle.h * 0.2, needle.top + needle.h]]);

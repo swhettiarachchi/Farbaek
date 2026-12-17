@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowCounterClockwiseIcon, CameraIcon, FileTextIcon, ImageIcon, InfoIcon, PencilSimpleIcon, UploadSimpleIcon, WarningCircleIcon, XIcon } from "@/components/icons";
+import { ArrowCounterClockwiseIcon, CameraIcon, ChatCircleTextIcon, FileTextIcon, ImageIcon, InfoIcon, PencilSimpleIcon, UploadSimpleIcon, WarningCircleIcon, XIcon } from "@/components/icons";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
@@ -15,13 +15,15 @@ import { LIBRARY_LIMITS, libraryFor, librarySummary, looksLikeCodeLibrary, parse
 import { START_LIMITS, gridProblem, gridsThatFit, importOrder, kindOfUpload, notReadYet, pointClashes, readSurveyFile, readTogether, drawsWithDsrList, type FileRead } from "@/core/survey/autosurvey/start";
 import { jobFactsTogether, startName } from "@/core/survey/autosurvey/job-facts";
 import type { AdjustMethod } from "@/core/survey/adjust";
+import { SURVEY_HANDOFF_KEY, handOffWords, readSurveyHandOff, type SurveyHandOff } from "@/core/survey/from-chat";
 import { IMPORT_LIMITS } from "@/core/survey/import/delimited";
+import { isWorkbookName } from "@/core/survey/import/workbook";
 import { buttonClasses } from "@/components/ui/button";
 import { LABEL_CLASSES, inputClasses } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { photoSize, shrink } from "./photo";
 import { sketchesKey, stage, staged, startKey, unstage } from "./staging";
-import { DEED_LIMITS, decodeSurveyText, fromKept, toKept, type Upload } from "./start-uploads";
+import { DEED_LIMITS, decodeSurveyText, fromKept, toKept, workbookUploads, type Upload } from "./start-uploads";
 import { StartPreview } from "./start-preview";
 import { TraverseChoice } from "./traverse-choice";
 
@@ -39,6 +41,12 @@ const COMMON_CODES = commonCodes();
 /** How each kind of photo's read ended, for its own card: read, nothing on it read, failed, or not read at all. */
 type ReadOutcome = "read" | "empty" | "failed" | null;
 type Drawn = { next: string; failed: boolean; message: string; sketch: ReadOutcome; deed: ReadOutcome };
+
+/** How a file that came from Chat is known on this screen (stage 359): by its key, which a chosen file's never starts with. */
+const FROM_CHAT = "chat:";
+
+/** The files the screen holds at most. Whoever cuts a list with this says how many it left out. */
+const fit = (list: Upload[]): Upload[] => list.slice(0, START_LIMITS.files);
 
 const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
@@ -93,10 +101,13 @@ export function AutoSurveyStart({
   lastProfile = null,
   lastCrsId = null,
   userId = null,
+  viewerId = null,
   orgId = null,
 }: {
   /** Whose files these are, so what's kept in this browser until the plan is generated is theirs alone (ADR 0258); null keeps nothing. */
   userId?: string | null;
+  /** The signed-in person, whether or not they can save here: what Chat left for someone else is never shown to them (stage 359). */
+  viewerId?: string | null;
   /** The workspace the files are chosen in: kept files never come back in another workspace. */
   orgId?: string | null;
   /** The workspace's office profiles (ADR 0256): one is picked by the files' formats, the one used last, or the only one. */
@@ -164,7 +175,8 @@ export function AutoSurveyStart({
 
   const reread = (list: Upload[], chosen = crs): Upload[] =>
     list.map((u) => {
-      if (u.kind !== "survey-data") return u;
+      // A file that was never read (too large, a workbook that couldn't be opened) keeps its own reason: there is no text to read again.
+      if (u.kind !== "survey-data" || (u.content === "" && u.problem !== null)) return u;
       const r = readSurveyFile(u.name, u.content, chosen, u.adjust);
       return r.ok ? { ...u, read: r.read, problem: null } : { ...u, read: null, problem: r.problem };
     });
@@ -172,6 +184,11 @@ export function AutoSurveyStart({
   // What was chosen before a refresh or a dropped connection comes back, kept in this browser until the plan is generated (ADR 0258).
   // Nothing is kept until what was there has been looked at, so an empty screen never wipes it.
   const [restored, setRestored] = useState<{ count: number; sent: boolean } | null>(null);
+  // Files that didn't fit under the screen's limit, said in a line: never left out without a word.
+  const [over, setOver] = useState(0);
+  /** How many files were kept from before and how many Chat left, for saying how many didn't fit when both arrive. */
+  const keptCount = useRef(0);
+  const chatCount = useRef(0);
   const [ready, setReady] = useState(false);
   // Files added before what was kept had been looked at win: nothing kept is brought back over them.
   const touched = useRef(false);
@@ -189,13 +206,15 @@ export function AutoSurveyStart({
       const back = s.status === "found" && !touched.current ? fromKept(s.value, () => `${(counter.current += 1)}-kept`) : null;
       if (!back || back.uploads.length === 0) return;
       const chosen = crsById(back.crsId) ?? crsById(startingCrsId);
-      setUploads(
-        back.uploads.map((u) => {
-          if (u.kind !== "survey-data") return u;
-          const r = readSurveyFile(u.name, u.content, chosen, u.adjust);
-          return r.ok ? { ...u, read: r.read, problem: null } : { ...u, read: null, problem: r.problem };
-        }),
-      );
+      const kept = back.uploads.map((u) => {
+        if (u.kind !== "survey-data") return u;
+        const r = readSurveyFile(u.name, u.content, chosen, u.adjust);
+        return r.ok ? { ...u, read: r.read, problem: null } : { ...u, read: null, problem: r.problem };
+      });
+      // What is on the screen by now can only have come from Chat (stage 359): it stays, ahead of the kept files, and both are said.
+      keptCount.current = kept.length;
+      setOver(Math.max(0, keptCount.current + chatCount.current - START_LIMITS.files));
+      setUploads((now) => fit([...now, ...kept]));
       setRestored({ count: back.uploads.length, sent: back.sent });
       if (chosen) {
         setCrsId(chosen.id);
@@ -217,8 +236,52 @@ export function AutoSurveyStart({
     }, 400);
     return () => clearTimeout(timer);
   }, [key, ready, pending, drawn, uploads, title, crsId]);
+  // Survey data handed over from Chat (stage 359, ADR 0364): the rows the person typed there and the files they attached, taken from
+  // this tab's storage once and checked before use, and only when it was left for this person. They arrive as files chosen by hand
+  // do, read by the same readers, and nothing is made until Generate is pressed. Files kept here from before come back beside them
+  // (above), each said by its own line, so nothing the person chose is lost and nothing joins a plan unseen.
+  // Not looked at yet (undefined), nothing there or already taken (null), or what Chat left.
+  const handOff = useRef<SurveyHandOff | null | undefined>(undefined);
+  const [chatNote, setChatNote] = useState<Pick<SurveyHandOff, "leftOut" | "skipped"> | null>(null);
+  useEffect(() => {
+    if (handOff.current === undefined) {
+      let raw: string | null = null;
+      try {
+        raw = window.sessionStorage.getItem(SURVEY_HANDOFF_KEY);
+        if (raw !== null) window.sessionStorage.removeItem(SURVEY_HANDOFF_KEY);
+      } catch {
+        // Storage can't be read: nothing was carried.
+      }
+      handOff.current = readSurveyHandOff(raw, Date.now(), viewerId);
+    }
+    const left = handOff.current;
+    if (!left) return;
+    chatCount.current = left.files.length;
+    // After this render, as a chosen file arrives. Kept in the ref until then, so a screen that is set up twice still gets them once.
+    const timer = setTimeout(() => {
+      handOff.current = null;
+      const chosen = crsById(startingCrsId);
+      // The moment is in the key, so a file handed over now never shares one with a file kept from an earlier hand-over.
+      const when = Date.now().toString(36);
+      const carriedIn = left.files.map((f): Upload => {
+        const r = readSurveyFile(f.name, f.content, chosen, null);
+        const base = { key: `${FROM_CHAT}${when}-${(counter.current += 1)}:${f.name}`, name: f.name, size: f.content.length, kind: "survey-data" as const, content: f.content, encoding: null, adjust: null };
+        return r.ok ? { ...base, read: r.read, problem: null } : { ...base, read: null, problem: r.problem };
+      });
+      // Ahead of anything already here, so what was just handed over is never the part that doesn't fit.
+      setUploads((now) => fit([...carriedIn, ...now]));
+      setOver(Math.max(0, keptCount.current + chatCount.current - START_LIMITS.files));
+      setChatNote({ leftOut: left.leftOut, skipped: left.skipped });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [startingCrsId, viewerId]);
+  // How many of the files on the screen came from Chat, counted from the files themselves: remove them and the line goes too.
+  const fromChat = uploads.filter((u) => u.key.startsWith(FROM_CHAT)).length;
+
   const forget = () => {
     setRestored(null);
+    setChatNote(null);
+    setOver(0);
     setUploads([]);
     setTitle("");
     setOwnName(false);
@@ -258,6 +321,11 @@ export function AutoSurveyStart({
         added.push({ key, name: file.name, size: file.size, kind, photo: problem ? null : photo, problem });
         continue;
       }
+      if (isWorkbookName(file.name)) {
+        // An Excel workbook (stage 359, ADR 0361): each sheet that could hold points is read as its own file, by the same readers as a CSV.
+        added.push(...(await workbookUploads(file, () => `${(counter.current += 1)}-${file.name}`)));
+        continue;
+      }
       if (file.size > IMPORT_LIMITS.maxBytes) {
         added.push({ key, name: file.name, size: file.size, kind, content: "", read: null, problem: `This file is larger than ${IMPORT_LIMITS.maxBytes / 1024 / 1024} MB. Export only this survey's points.`, encoding: null, adjust: null });
         continue;
@@ -269,11 +337,13 @@ export function AutoSurveyStart({
       }
       added.push({ key, name: file.name, size: file.size, kind, content, read: null, problem: null, encoding, adjust: null });
     }
-    setUploads((now) => reread([...now, ...added].slice(0, START_LIMITS.files)));
+    setOver(Math.max(0, uploads.length + added.length - START_LIMITS.files));
+    setUploads((now) => reread(fit([...now, ...added])));
   };
 
   const remove = (key: string) => {
     setResult({ status: "idle" });
+    setOver(0);
     setUploads((now) => now.filter((u) => u.key !== key));
   };
 
@@ -542,7 +612,7 @@ export function AutoSurveyStart({
         </span>
         <div className="grid gap-1">
           <p className="text-title-4 font-medium tracking-[-0.01em]">Drop your survey files and field sketches here</p>
-          <p className="mx-auto max-w-[52ch] text-sm text-ink-2">Points files and instrument exports (CSV, TXT, DAT, Sokkia SDR, Leica GSI, LandXML, Trimble JobXML), with photos of your sketches. Farbaek sorts them itself.</p>
+          <p className="mx-auto max-w-[52ch] text-sm text-ink-2">Points files and instrument exports (CSV, Excel, TXT, DAT, Sokkia SDR, Leica GSI, LandXML, Trimble JobXML), with photos of your sketches. Farbaek sorts them itself.</p>
         </div>
         <div className="flex flex-wrap justify-center gap-2">
           <button type="button" onClick={() => picker.current?.click()} className={buttonClasses("secondary", "md")}>
@@ -556,6 +626,23 @@ export function AutoSurveyStart({
         <input ref={camera} type="file" accept="image/*" capture="environment" multiple className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => void add(e.target.files).then(() => (e.target.value = ""))} />
       </div>
 
+      {chatNote && (fromChat > 0 || uploads.length === 0 || chatNote.leftOut > 0 || chatNote.skipped.length > 0) ? (
+        <p role="status" className="flex items-start gap-2 rounded-md bg-canvas-2 px-4 py-3 text-sm text-ink-2">
+          <ChatCircleTextIcon size={16} weight="bold" className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
+          <span>
+            {handOffWords(chatNote, fromChat)}
+            {fromChat > 0 && restored && uploads.length > fromChat ? " The files you chose here before are listed too: remove them if they belong to another survey." : ""}
+          </span>
+        </p>
+      ) : null}
+      {over > 0 ? (
+        <p role="status" className="flex items-start gap-2 rounded-md bg-canvas-2 px-4 py-3 text-sm text-ink-2">
+          <InfoIcon size={16} weight="bold" className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
+          <span>
+            A plan takes {START_LIMITS.files} files at most here, so the last {over === 1 ? "one" : over} of what you added {over === 1 ? "isn't" : "aren't"} listed. Remove a file to make room, or add {over === 1 ? "it" : "them"} to the plan once it is drawn.
+          </span>
+        </p>
+      ) : null}
       {restored && uploads.length > 0 ? (
         <div role="status" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md bg-canvas-2 px-4 py-3 text-sm text-ink-2">
           <p className="flex min-w-0 items-start gap-2">

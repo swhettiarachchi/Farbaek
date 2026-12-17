@@ -22,7 +22,7 @@ import { roadWidth } from "@/core/survey/roads";
 import { UDA_2020, readDecimal, reviewNote } from "@/core/survey/rules";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { fmt } from "@/core/survey/sheet/compose";
-import { BOUNDARY_MM_CHOICES, LINE_MM_CHOICES } from "@/core/survey/sheet/template";
+import { BOUNDARY_MM_CHOICES, LINE_MM_CHOICES, TEXT_SCALE_CHOICES, textScaleName } from "@/core/survey/sheet/template";
 import { fromSquareMetres, formatArp, toArp } from "@/core/survey/units";
 import { buildPlan } from "@/core/survey/view";
 import { LAYER_NAMES } from "@/core/survey/assistant/describe";
@@ -372,6 +372,31 @@ export function SheetFields({ doc, update, readOnly, surveyors, suggested, paper
             </select>
           </label>
         )}
+        {/* Stage 359, ADR 0363: the drawing's lettering, smaller or larger than the template's; the title and the schedule keep theirs. */}
+        <label className="grid gap-1.5">
+          <span className={LABEL_CLASSES}>Lettering on the drawing</span>
+          <select
+            value={String(st.textScale ?? 1)}
+            disabled={readOnly}
+            onChange={(e) =>
+              update((d) => {
+                const v = Number(e.target.value);
+                // The template's own size is no setting at all, as on every plan made before.
+                if (Number.isFinite(v) && v !== 1) d.settings.textScale = v;
+                else delete d.settings.textScale;
+              })
+            }
+            className={inputClasses()}
+          >
+            {[...new Set([...TEXT_SCALE_CHOICES, st.textScale ?? 1])]
+              .sort((a, b) => a - b)
+              .map((k) => (
+                <option key={k} value={String(k)}>
+                  {textScaleName(k)}
+                </option>
+              ))}
+          </select>
+        </label>
         {check("Development permit box (UDA areas, panel layout)", st.permitBox, (d, v) => void (d.settings.permitBox = v))}
         <label className="grid gap-1.5">
           <span className={LABEL_CLASSES}>Extract of one lot</span>

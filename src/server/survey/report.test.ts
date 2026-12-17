@@ -154,5 +154,11 @@ describe("the checks and sources report", () => {
     expect(exportName({ kind: "pdf", options: {} })).toBe("Plan (PDF)");
     expect(exportName({ kind: "csv", options: { content: "lots" } })).toBe("Lot schedule (CSV)");
     expect(exportName({ kind: "dxf", options: {} })).toBe("Drawing (DXF)");
+    // A page of the plan as an SVG (stage 359) is recorded with the plan's PDFs and named for what it is.
+    expect(exportName({ kind: "pdf", options: { content: "svg", page: 1, pages: 1, name: "Plan" } })).toBe("Plan (SVG)");
+    expect(exportName({ kind: "pdf", options: { content: "svg", page: 2, pages: 2, name: "Schedule" } })).toBe("Plan, schedule (SVG)");
+    expect(exportName({ kind: "pdf", options: { content: "svg", page: 3, pages: 4, name: "Sheet 3" } })).toBe("Plan, sheet 3 (SVG)");
+    // A name that isn't one of the sheet's is never shown.
+    expect(exportName({ kind: "pdf", options: { content: "svg", name: "<b>x</b>" } })).toBe("Plan (SVG)");
   });
 });

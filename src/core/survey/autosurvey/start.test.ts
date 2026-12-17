@@ -22,14 +22,17 @@ describe("sorting what a surveyor uploads", () => {
     expect(kindOfUpload("scan", "image/png")).toBe("sketch");
     expect(kindOfUpload("old plan.pdf", "application/pdf")).toBe("document");
     expect(kindOfUpload("drawing.dwg", "")).toBe("document");
-    expect(kindOfUpload("points.xlsx", "")).toBe("document");
+    // Excel's older and binary formats and OpenDocument sheets aren't read; a workbook (.xlsx, .xlsm) is survey data (stage 359).
+    for (const name of ["points.xls", "points.XLSB", "points.ods"]) expect(kindOfUpload(name, "")).toBe("document");
+    for (const name of ["points.xlsx", "Points.XLSM"]) expect(kindOfUpload(name, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")).toBe("survey-data");
     // A DXF drawing is read for its points since stage 242 (ADR 0250).
     for (const name of ["drawing.dxf", "points.csv", "job.sdr", "job.gsi", "job.xml", "job.jxl", "points.txt", "pts.dat", "no extension"]) expect(kindOfUpload(name, "")).toBe("survey-data");
   });
 
   it("says plainly why a picture or document isn't read, so nothing looks read that wasn't", () => {
     expect(notReadYet("a.dwg")).toMatch(/can't be read/);
-    expect(notReadYet("a.xlsx")).toMatch(/Save the sheet as CSV/);
+    expect(notReadYet("a.xls")).toMatch(/Excel 97-2003 workbook \(\.xls\), which isn't read/);
+    expect(notReadYet("a.ods")).toMatch(/OpenDocument spreadsheets aren't read/);
     expect(notReadYet("a.pdf")).toMatch(/Documents aren't read yet/);
   });
 });
@@ -80,7 +83,8 @@ describe("reading a survey file without asking what the file settles", () => {
   it("names the first problem in a file and how many more there are, and imports nothing from it", () => {
     const r = readSurveyFile("points.csv", ["Point,Easting,Northing", "1,450012.345,700004.210", "2,not a number,700007.884", "3,450040.100,"].join("\n"), SLD99);
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.problem).toMatch(/^Line \d+: .+ \(1 more problem like this\.\)$/);
+    // The line is said once (stage 359): the reader's own message begins with it.
+    if (!r.ok) expect(r.problem).toBe('Line 3, point 2: the easting "not a number" isn\'t a plain number. (1 more problem like this.)');
   });
 });
 

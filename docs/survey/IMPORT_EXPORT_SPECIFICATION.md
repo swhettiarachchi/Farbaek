@@ -17,6 +17,7 @@ Files are untrusted input (skill rule 11). Nothing is guessed: not the column or
 | LandXML CgPoints (stage 194) | `landxml` | `.xml`, `.landxml` | [`landxml.ts`](../../src/core/survey/import/landxml.ts) |
 | Trimble JobXML (stage 194) | `jobxml` | `.jxl`, `.jobxml` | [`jobxml.ts`](../../src/core/survey/import/jobxml.ts) |
 | Field book: bearings and distances, typed (stage 194) | `fieldbook` | typed in the panel | [`fieldbook.ts`](../../src/core/survey/import/fieldbook.ts) |
+| Excel workbook (stage 359, ADR 0361) | each sheet as `delimited` or `fieldbook` | `.xlsx`, `.xlsm` | [`workbook.ts`](../../src/core/survey/import/workbook.ts), [`zip.ts`](../../src/core/survey/import/zip.ts) |
 
 **Choosing the reader.** `detectFormat(fileName, text)` in [`detect.ts`](../../src/core/survey/import/detect.ts) reads the content first, then the name. The panel shows the format it recognised in a "Read the file as" menu, and the surveyor can choose another; once chosen, typing never changes it back.
 - **Field book:** the `# Farbaek field book` header, or a first line starting `start,` or `leg,`.
@@ -101,6 +102,30 @@ The import panel's **What to upload from your instrument** lists one line for ea
 - **Code list:** when the file uses the Survey Department's codes, the panel offers to draw with that list. It then waits for the surveyor's check like the common list (`LEGEND_UNREVIEWED`), and swapping lists clears the check.
 - **Result:** a new drawing version noted "Drawn from <file>", only when a lot, a line or a road was drawn. A survey date or surveyor block alone isn't saved as a version, and nothing is drawn over a latest version whose settings can't be read. If drawing fails, the import still stands and the panel says the plan wasn't drawn.
 - **Preview:** the dashed lot outline and the lines are shown only when the plan will be drawn. Numbered codes ("MW1", "MW2") are looked up by their letters, as field-to-finish reads them.
+
+### Excel workbooks
+
+Stage 359 (ADR 0361). A workbook is read in the browser by Farbaek's own reader (no library): `readWorkbook(bytes)` gives each sheet as comma-separated text, which then goes to the readers above. The server never unpacks a workbook; it reads the sheet's text again, as it reads every survey file.
+
+- **Which sheets are offered** (`pointSheets`): every sheet with a row of three or more cells, or with a problem to tell. The start screen lists each as its own file, named `<workbook> (<sheet>).csv`; the detailed import shows a "Sheet" choice. A sheet left out is named with the reason.
+- **Which reader:** a sheet whose first row starts `start` or `leg` is a field book and is written as the field book has it. Any other sheet is a table of points, every row as wide as the sheet's widest row.
+- **Line numbers:** line n of the text is row n of the sheet, so a problem on "Line 14" is row 14 in Excel.
+- **What a cell gives:**
+
+| Cell | Read as |
+| --- | --- |
+| Number | The value Excel stores, as the shortest decimal that reads back to exactly that value: what the cell holds, not what its format shows |
+| Formula | The value Excel last worked out. The sheet's note says how many cells are formulas. Farbaek never recalculates |
+| Formula with no value worked out | Refuses the whole sheet, naming the cell: the workbook was written by a program and never calculated. Open it in Excel, save it and upload it again |
+| Date or time (by the cell's format) | A date (`2026-11-03`) or a time, never Excel's day number, so it can't be taken for a coordinate. The 1904 date system is honoured |
+| Text | As typed, with Excel's `_xHHHH_` escapes read back. A line break, a tab or another control character inside a cell becomes a space, and is counted in the note |
+| A comma inside a cell | In a table of points the cell is quoted, as Excel's CSV does (a first cell starting with `#` too). In a sheet of bearings and distances it refuses the sheet and names the cell, because that reader has no quoting and the comma would move a column |
+| Excel error (`#REF!`, `#N/A`) | Refuses the whole sheet, naming the cell |
+| Hidden sheet, row or column | Read, and said to be hidden |
+| Macro, link, picture, chart | Never read |
+
+- **Refused, with what to do:** `.xls`, `.xlsb`, `.ods` ("save it as an Excel workbook (.xlsx) or CSV"), a workbook protected with a password, a damaged workbook (each part's CRC-32 is checked after unpacking), ZIP64, an encrypted entry, compression other than stored or deflate.
+- **Limits** (`WORKBOOK_LIMITS`): 8 MiB as uploaded; 64 MiB unpacked in all, and unpacking stops at the limit; 24 sheets; 4,000 ZIP entries; a value beyond row 60,000 or column 256 refuses the sheet. Each sheet's text must then fit `IMPORT_LIMITS`.
 
 ### Limits
 
@@ -211,11 +236,11 @@ What holds an export back (409):
 
 | Kind | Refused while |
 | --- | --- |
-| PDF, DXF | any finding blocks export (`blocksExport`) |
+| PDF, SVG, DXF | any finding blocks export (`blocksExport`) |
 | GeoJSON | a finding that blocks export concerns the coordinates or the parcel (`blocksData`: its target isn't the sheet or a sheet field, and it isn't `BOUNDARY_NOT_SET`). The GeoJSON has no sheet, so sheet problems don't hold it back |
 | CSV | never: it is the points exactly as imported |
 
-The Export step hides the GeoJSON link while `blocksData` isn't empty, and names the PDF, DXF and GeoJSON (or only the PDF and DXF) in its list of what can't be made yet.
+The Export step hides the GeoJSON link while `blocksData` isn't empty, and names the PDF, SVG, DXF and GeoJSON (or only the PDF, SVG and DXF) in its list of what can't be made yet.
 
 The DXF and GeoJSON carry a status line, so it survives a renamed file: "Approved in Farbaek by <name> on <date>, version <n>. Approval records a review; the signed print certifies the plan." or "DRAFT, version <n>. Not certified: the plan is certified only by the licensed surveyor's signature on the printed sheet."
 
@@ -233,7 +258,7 @@ File names: `<plan number or project name>-v<version>.<ext>`, with `-draft` befo
 | PDF version | 1.7 |
 | Page size | The scene page in mm × `MM_TO_PT`, where `MM_TO_PT = 72 / 25.4` (about 2.834646 pt per mm). A3 landscape is 1190.55 × 841.89 pt. No margins |
 | Pages | The front page, then the overleaf pages |
-| Drawing | Real vector paths and text, never a picture of the sheet. Paths use round joins and butt caps; dashes use the first two values of the scene's pattern |
+| Drawing | Real vector paths and text, never a picture of the sheet. Paths use round joins and butt caps; a dash pattern prints as its first dash and gap, so a match line's long and short dashes print as plain dashes (the SVG and the preview draw the whole pattern; changing the PDF needs a new engine version, ADR 0362) |
 | Fonts | Geist and Geist Mono (SIL Open Font License 1.1), read from `android/app/src/main/assets/fonts/geist.ttf` and `geist-mono.ttf` and embedded as subsets (`/FontFile2`). Both are variable TrueType fonts with a weight axis and Latin glyphs, including °, ′, ″ and ²; they have no Sinhala or Tamil glyphs. Bold text is drawn by stroking the outline at 4.5% of the font size |
 | Print scaling | The catalog's viewer preferences get `/PrintScaling /None` (and `/DisplayDocTitle true`). This asks viewers to preselect no scaling; viewers may ignore it, so the sheet itself says to print at 100% and carries a 100 mm check line |
 | Metadata | Title "<plan number or project name> (version N)"; Subject "Approved in Farbaek by <name> on <date>" or "Draft survey plan, not certified"; Creator "Farbaek Survey Studio (survey-engine/1.0.0)"; Producer "Farbaek Survey Studio"; creation and modification dates fixed to the drawing version's creation time |
@@ -241,9 +266,28 @@ File names: `<plan number or project name>-v<version>.<ext>`, with `-draft` befo
 
 The route serves the PDF as a download, or inline with `?inline=1` for "Open the PDF to print".
 
+### SVG
+
+Stage 359 (ADR 0362). [`svg.ts`](../../src/core/survey/export/svg.ts), `sheetSvg(page, meta, options)`: one page of the same sheet scene the PDF prints, as one file.
+
+| Property | Value |
+| --- | --- |
+| Size | `width` and `height` are the page's in mm, and the `viewBox` is the same numbers: one unit is one millimetre |
+| Pages | One file a page: `?page=N` (1-based). A page that doesn't exist is a 404 that says how many there are |
+| Drawing | Lines, paths and circles with their widths and whole dash patterns in mm; round joins, butt caps. Real text, with `textLength` from the widths the sheet was laid out with |
+| Layers | Consecutive items on one layer are a group with `data-layer`, in paint order |
+| Colours | `PRINT_COLORS` in `scene.ts`, shared with the PDF: black ink on white paper in either look of the app |
+| Fonts | Geist and Geist Mono embedded as `@font-face` data (only the ones the page uses). A program that ignores them falls back to a system sans-serif |
+| Metadata | `<title>` is the plan's name and version; `<desc>` is the status line, as in the DXF |
+| Safety | No script, link, outside address or `foreignObject`. Typed words are escaped. A number that isn't finite throws instead of writing a broken file |
+| Served | Always as a download (`image/svg+xml`), with `content-security-policy: default-src 'none'; style-src 'unsafe-inline'; font-src data:; sandbox` |
+| Recorded | As a `pdf`-kind export with `{ content: "svg", page, pages, name }` in its options, as the block-out plan and the lot schedule are. History shows "Plan (SVG)", "Plan, schedule (SVG)" or "Plan, sheet 3 (SVG)" |
+
+File names gain `-plan`, `-schedule` or `-sheet-2` when the sheet has several pages. The same output is deterministic: one plan version gives the same bytes every time.
+
 ### DXF
 
-[`dxf.ts`](../../src/core/survey/export/dxf.ts), `writeDxf(input)`.
+[`dxf.ts`](../../src/core/survey/export/dxf.ts), `writeDxf(input)`. Text heights are multiplied by the plan's lettering size when one is set (stage 359, ADR 0363), and words are placed from those heights; the geometry, the clitch's S, the field points' labels and the notes under the drawing are unchanged.
 
 **Version and form.** AutoCAD R12 (`$ACADVER` `AC1009`), ASCII, group code and value on alternate lines, CRLF line endings, ending in `0 / EOF`. No handles and no object dictionaries, which R12 doesn't need.
 

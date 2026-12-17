@@ -24,7 +24,7 @@ export interface EarlierPlan {
   document: SurveyDocument;
 }
 
-export const CARRIED_SETTINGS = ["template", "paper", "orientation", "perchDecimals", "secondDecimals", "distanceDecimals", "overleaf", "permitBox", "slant", "faceDimensions", "lineMm", "boundaryMm"] as const;
+export const CARRIED_SETTINGS = ["template", "paper", "orientation", "perchDecimals", "secondDecimals", "distanceDecimals", "overleaf", "permitBox", "slant", "faceDimensions", "lineMm", "boundaryMm", "textScale"] as const;
 export type CarriedSettings = Pick<SurveyDocument["settings"], (typeof CARRIED_SETTINGS)[number]>;
 
 export interface StartingDefaults {

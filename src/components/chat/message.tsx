@@ -12,6 +12,7 @@ import {
   CaretLeftIcon,
   CaretRightIcon,
   CheckIcon,
+  CompassToolIcon,
   CopyIcon,
   DesktopIcon,
   DotsThreeIcon,
@@ -33,7 +34,7 @@ import {
   WarningCircleIcon,
 } from "@/components/icons";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { fileSizeLabel } from "@/core/chat/files";
 import type { ChatFile, ChatMessage, HandOff } from "@/core/chat/protocol";
 import { BrandLogo } from "@/components/brand/brand-logo";
@@ -216,6 +217,8 @@ const HANDOFFS: { to: HandOff; label: string; short: string; hint: string; icon:
   { to: "images", label: "Make a picture", short: "Picture", hint: "Opens Images with your request in its box", icon: ImageSquareIcon, tone: "text-spark-rose" },
   { to: "video", label: "Make a video", short: "Video", hint: "Opens Video with your request in its box", icon: VideoCameraIcon, tone: "text-spark-aqua" },
   { to: "build", label: "Build a website", short: "Website", hint: "Opens Build with your request in its box", icon: BlocksIcon, tone: "text-spark-leaf" },
+  // Survey Studio (stage 359, ADR 0364) takes the person's survey data, not their words, and draws nothing until they press Generate there.
+  { to: "survey", label: "Make the survey plan", short: "Survey plan", hint: "Opens Survey Studio's start, with the rows and text files from your message to check there", icon: CompassToolIcon, tone: "text-ink-3" },
   { to: "desktop", label: "See the desktop app", short: "Desktop app", hint: "Opens the page for Farbaek's desktop app, which works on your own computer", icon: DesktopIcon, tone: "text-ink-3" },
 ];
 
@@ -251,6 +254,14 @@ export function AnswerMessage({
   const router = useRouter();
   const [copied, copy] = useCopy();
   const [showThinking, setShowThinking] = useState(false);
+  // A chip that was pressed: the page it opens may take a moment (Survey Studio's reads the message's files back first), so the
+  // chips stop taking presses and say they are busy. Let go after a while, in case the page never came.
+  const [leaving, setLeaving] = useState<HandOff | null>(null);
+  useEffect(() => {
+    if (leaving === null) return;
+    const timer = setTimeout(() => setLeaving(null), 15_000);
+    return () => clearTimeout(timer);
+  }, [leaving]);
   const streaming = message.status === "streaming";
   const waiting = streaming && !message.content && message.kind === "text";
   // Only the end of the branch continues: an answer with questions after it doesn't change under them.
@@ -336,9 +347,14 @@ export function AnswerMessage({
               type="button"
               title={h.hint}
               aria-label={h.label}
-              onClick={() => actions.onHandOff?.(h.to)}
+              aria-busy={leaving === h.to || undefined}
+              disabled={leaving !== null}
+              onClick={() => {
+                setLeaving(h.to);
+                actions.onHandOff?.(h.to);
+              }}
               style={{ animationDelay: `${80 + i * 50}ms` }}
-              className="tap inline-flex min-h-10 items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-sm text-ink-2 shadow-e1 transition-[border-color,color,transform] duration-150 hover:-translate-y-px hover:border-line-strong/60 hover:text-ink active:scale-[0.98] pointer-coarse:min-h-11 motion-safe:animate-[chat-rise_240ms_cubic-bezier(0.16,1,0.3,1)_both]"
+              className="tap inline-flex min-h-10 items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-sm text-ink-2 shadow-e1 transition-[border-color,color,transform] duration-150 hover:-translate-y-px hover:border-line-strong/60 hover:text-ink active:scale-[0.98] disabled:pointer-events-none disabled:opacity-60 pointer-coarse:min-h-11 motion-safe:animate-[chat-rise_240ms_cubic-bezier(0.16,1,0.3,1)_both]"
             >
               <h.icon size={14} weight="fill" className={h.tone} aria-hidden />
               {/* One row on a phone: the short word there, the whole phrase from a tablet up. */}

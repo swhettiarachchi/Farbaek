@@ -6,11 +6,12 @@ import { writeDxf } from "@/core/survey/export/dxf";
 import { pointsCsv, surveyGeoJson } from "@/core/survey/export/points";
 import { reportPages } from "@/core/survey/export/report";
 import { lotScheduleCsv } from "@/core/survey/export/schedule";
+import { pageName, sheetSvg } from "@/core/survey/export/svg";
 import { buildPlan } from "@/core/survey/view";
 import { SRI_LANKA_CADASTRAL_V1 } from "@/core/survey/sheet/template";
 import { createSupabaseAdminClient } from "@/server/supabase/admin";
 import { createSupabaseServerClient } from "@/server/supabase/server";
-import { renderPdf } from "@/server/survey/pdf";
+import { renderPdf, sheetFontsBase64 } from "@/server/survey/pdf";
 import { planInputFor } from "@/server/survey/present";
 import { loadSurveyProject, type SurveyProjectData } from "@/server/survey/read";
 import { reportInputFor } from "@/server/survey/report";
@@ -19,7 +20,10 @@ import { surveyStore } from "@/server/survey/store";
 import { loadAppContext } from "@/server/workspace/context";
 
 /**
- * GET /app/survey/<project>/export/<pdf|dxf|csv|geojson|lots|blockout|report>[?version=N][&inline=1][&division=<json>]
+ * GET /app/survey/<project>/export/<pdf|svg|dxf|csv|geojson|lots|blockout|report>[?version=N][&inline=1][&page=N][&division=<json>]
+ *
+ * The SVG (stage 359, ADR 0362) is one page of the plan's sheet, the first unless `page` names another: the same scene the PDF prints,
+ * held back by the same checks, and always a download, never shown in the app's own pages.
  *
  * The checks and sources report (report.ts, ADR 0245) is made for any version, held back by nothing: it says what holds the plan back.
  *
@@ -36,6 +40,8 @@ import { loadAppContext } from "@/server/workspace/context";
 
 const KINDS = {
   pdf: { type: "application/pdf", ext: "pdf" },
+  // One page of the plan's sheet as a vector drawing: recorded with the plan's PDFs, with what it holds in its options.
+  svg: { type: "image/svg+xml; charset=utf-8", ext: "svg" },
   dxf: { type: "application/dxf", ext: "dxf" },
   csv: { type: "text/csv; charset=utf-8", ext: "csv" },
   geojson: { type: "application/geo+json", ext: "geojson" },
@@ -64,6 +70,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ proj
   const versionParam = url.searchParams.get("version");
   const version = versionParam === null ? undefined : Number(versionParam);
   if (version !== undefined && (!Number.isInteger(version) || version < 1)) return plain(400, "That version number isn't valid.");
+  const pageParam = url.searchParams.get("page");
+  const pageNo = pageParam === null ? 1 : Number(pageParam);
+  if (!Number.isInteger(pageNo) || pageNo < 1) return plain(400, "That page number isn't valid.");
 
   const ctx = await loadAppContext();
   if (!ctx?.current) return plain(404, "There's no such survey project.");
@@ -91,7 +100,15 @@ export async function GET(request: Request, { params }: { params: Promise<{ proj
   const crsStatus = input.crsConfirmation ? `Coordinate system: ${input.crsConfirmation}.` : "Coordinate system: not confirmed by a person.";
   let body: Buffer;
   let blockOutOptions: Record<string, unknown> | null = null;
-  if (kind === "blockout") {
+  let svgPage: { n: number; of: number; name: string } | null = null;
+  if (kind === "svg") {
+    const pages = view.sheet.pages;
+    const page = pages[pageNo - 1];
+    if (!page) return plain(404, pages.length === 1 ? "This plan's sheet has one page." : `This plan's sheet has ${pages.length} pages.`);
+    svgPage = { n: pageNo, of: pages.length, name: pageName(pages, pageNo - 1) };
+    const plan = data.drawing.document.sheet.planNumber.trim() || data.project.name;
+    body = Buffer.from(sheetSvg(page, { title: `${plan} (version ${data.drawing.version})${pages.length > 1 ? `, ${svgPage.name.toLowerCase()}` : ""}`, description: `${status} ${crsStatus}` }, { fonts: sheetFontsBase64() }), "utf8");
+  } else if (kind === "blockout") {
     const division = readDivision(url.searchParams.get("division"));
     if (!division) return plain(400, "That division can't be read. Open the Lots step and choose the division again.");
     const made = blockOutSheet({ template: SRI_LANKA_CADASTRAL_V1, crs: crsById(input.crsId), crsConfirmation: input.crsConfirmation, surveyor: input.surveyor, version: data.drawing.version }, data.drawing.document, withConstructed(data.points, data.drawing.document), division);
@@ -138,15 +155,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ proj
     const recorded = await surveyStore.recordExport(admin, { orgId: ctx.current.id, userId: ctx.user.id }, {
       projectId,
       version: data.drawing.version,
-      kind: kind === "lots" ? "csv" : kind === "blockout" || kind === "report" ? "pdf" : kind,
+      kind: kind === "lots" ? "csv" : kind === "blockout" || kind === "report" || kind === "svg" ? "pdf" : kind,
       sha256,
       size: body.length,
-      options: blockOutOptions ?? (kind === "report" ? { content: "report", paper: "A4", orientation: "portrait" } : { paper: data.drawing.document.settings.paper, orientation: data.drawing.document.settings.orientation, scale: view.sheet.scale, ...(kind === "lots" ? { content: "lots" } : {}) }),
+      options: blockOutOptions ?? (kind === "report" ? { content: "report", paper: "A4", orientation: "portrait" } : { paper: data.drawing.document.settings.paper, orientation: data.drawing.document.settings.orientation, scale: view.sheet.scale, ...(kind === "lots" ? { content: "lots" } : {}), ...(svgPage ? { content: "svg", page: svgPage.n, pages: svgPage.of, name: svgPage.name } : {}) }),
     });
     if (!recorded.ok) return plain(recorded.code === "FORBIDDEN" ? 403 : 500, recorded.message);
   }
 
-  const name = `${fileStem(data, input.approval !== null)}${kind === "lots" ? "-lots" : kind === "blockout" ? "-block-out" : kind === "report" ? "-checks" : ""}.${KINDS[kind].ext}`;
+  const part = svgPage && svgPage.of > 1 ? `-${svgPage.name.toLowerCase().replace(" ", "-")}` : "";
+  const name = `${fileStem(data, input.approval !== null)}${kind === "lots" ? "-lots" : kind === "blockout" ? "-block-out" : kind === "report" ? "-checks" : part}.${KINDS[kind].ext}`;
   const inline = (kind === "pdf" || kind === "blockout" || kind === "report") && url.searchParams.get("inline") === "1";
   return new Response(new Uint8Array(body), {
     headers: {
@@ -156,6 +174,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ proj
       "cache-control": "private, no-store",
       "x-content-type-options": "nosniff",
       "x-farbaek-sha256": sha256,
+      // An SVG is a document a browser would run if it were shown as a page of the app. It is only ever a download, and it is told to
+      // load and run nothing, whatever opens it from here.
+      ...(kind === "svg" ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; font-src data:; sandbox" } : {}),
     },
   });
 }

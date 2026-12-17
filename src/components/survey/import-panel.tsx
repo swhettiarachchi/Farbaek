@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircleIcon, FileArrowUpIcon, WarningCircleIcon } from "@/components/icons";
+import { CheckCircleIcon, FileArrowUpIcon, InfoIcon, WarningCircleIcon } from "@/components/icons";
 import { useMemo, useState, useTransition } from "react";
 import { isBoundaryMark, isRoadEdgeCode, outlineFrom, roadEdges } from "@/core/survey/autodraft";
 import { codeBase, codeOf, dsrCodes, dsrCodesIn, entryFor, type CodeEntry } from "@/core/survey/codes";
@@ -10,6 +10,7 @@ import { suggestColumns, type ColumnGuess } from "@/core/survey/import/columns";
 import { COLUMN_ORDERS, IMPORT_LIMITS, parseDelimited, previewDelimited, type ColumnOrder, type ColumnRole, type Delimiter, type ImportedPoint, type ImportIssue } from "@/core/survey/import/delimited";
 import { IMPORT_FORMATS, detectFormat, printoutSource, unreadableFile, type ImportFormat } from "@/core/survey/import/detect";
 import { readPoints } from "@/core/survey/import/read";
+import { WORKBOOK_LIMITS, isWorkbookName, pointSheets, readWorkbook, sheetNote, sheetSourceName, spreadsheetNotRead, type WorkbookSheet } from "@/core/survey/import/workbook";
 import { ADJUST_NAMES, type AdjustMethod } from "@/core/survey/adjust";
 import { GRAMMAR, type GrammarId } from "@/core/survey/grammar";
 import type { SurveyPoint } from "@/core/survey/parcel";
@@ -82,6 +83,9 @@ export function ImportPanel({
   const [drawPlan, setDrawPlan] = useState(true);
   const [useDsr, setUseDsr] = useState<boolean | null>(null);
   const [encoding, setEncoding] = useState<string | null>(null);
+  // An Excel workbook's sheets that could hold points (stage 359, ADR 0361), and the one being read: its cells are the text below.
+  const [book, setBook] = useState<{ file: string; sheets: WorkbookSheet[]; at: number } | null>(null);
+  const [sheetInfo, setSheetInfo] = useState<string | null>(null);
   // The rule chosen for a traverse that closes (ADR 0241): none until the surveyor picks one, and cleared with a new file.
   const [adjust, setAdjust] = useState<AdjustMethod | null>(null);
   // The rule counts only while the file is read as a Sokkia SDR job: another format, a typed table or the assistant's rows never carry it.
@@ -113,6 +117,12 @@ export function ImportPanel({
     setFileName(name);
     setText(content);
     setResult({ status: "idle" });
+    // Rows typed or changed by hand are no longer a workbook's sheet (stage 359): its picker and what was said of it go, so nothing
+    // on the screen says "read from the sheet" about text the sheet doesn't hold.
+    if (fresh || name === "") {
+      setBook(null);
+      setSheetInfo(null);
+    }
     if (fresh) {
       setConfirmUnits(false);
       setUseDsr(null);
@@ -137,8 +147,38 @@ export function ImportPanel({
     else setGuess(null);
   };
 
+  /** One sheet of a workbook as the file being imported: its cells as text, under the workbook's and the sheet's name. */
+  const openSheet = (b: { file: string; sheets: WorkbookSheet[]; at: number }) => {
+    const sheet = b.sheets[b.at]!;
+    const problem = sheet.problem ?? (sheet.csv.length > IMPORT_LIMITS.maxBytes ? `The sheet "${sheet.name}" is larger than ${IMPORT_LIMITS.maxBytes / 1024 / 1024} MB as text. Keep only this survey's points on it.` : null);
+    load(problem ? "" : sheetSourceName(b.file, sheet.name), problem ? "" : sheet.csv, true);
+    setBook(b);
+    if (problem) setResult({ status: "error", message: problem });
+    else setSheetInfo(sheetNote(sheet));
+  };
+
   const onFile = async (file: File | undefined) => {
     if (!file) return;
+    if (isWorkbookName(file.name)) {
+      if (file.size > WORKBOOK_LIMITS.fileBytes) {
+        setResult({ status: "error", message: `That workbook is over ${WORKBOOK_LIMITS.fileBytes / 1024 / 1024} MB. Keep only the sheet with this plan's points, or save that sheet as CSV.` });
+        return;
+      }
+      const read = await readWorkbook(new Uint8Array(await file.arrayBuffer()));
+      const sheets = read.ok ? pointSheets(read.sheets) : [];
+      if (!read.ok || sheets.length === 0) {
+        setResult({ status: "error", message: read.ok ? "No sheet of this workbook has a table of points: each row needs at least a point number, an easting and a northing." : read.problem });
+        return;
+      }
+      // The first sheet that can be read; the surveyor picks another below when there are several.
+      openSheet({ file: file.name, sheets, at: Math.max(0, sheets.findIndex((s) => s.problem === null)) });
+      return;
+    }
+    const otherSheet = spreadsheetNotRead(file.name);
+    if (otherSheet) {
+      setResult({ status: "error", message: otherSheet });
+      return;
+    }
     if (file.size > IMPORT_LIMITS.maxBytes) {
       setResult({ status: "error", message: `That file is over ${IMPORT_LIMITS.maxBytes / 1024 / 1024} MB. Import only the points this plan needs.` });
       return;
@@ -281,15 +321,34 @@ export function ImportPanel({
           <span>
             <span className="font-medium text-ink">Choose the file from your instrument</span>
             <br />
-            CSV, TXT, DAT, Leica GSI, Sokkia SDR, LandXML, Trimble JobXML or GeoJSON, up to {IMPORT_LIMITS.maxBytes / 1024 / 1024} MB
+            CSV, Excel, TXT, DAT, Leica GSI, Sokkia SDR, LandXML, Trimble JobXML or GeoJSON, up to {IMPORT_LIMITS.maxBytes / 1024 / 1024} MB
           </span>
-          <input type="file" accept=".csv,.txt,.dat,.gsi,.sdr,.xml,.landxml,.jxl,.jobxml,.dc,.dxf,.pnezd,.penzd,.xyz,.asc,.geojson,.json,text/csv,text/plain,application/geo+json,application/json" className="sr-only" disabled={Boolean(readOnly)} onChange={(e) => void onFile(e.target.files?.[0])} />
+          <input type="file" accept=".csv,.xlsx,.xlsm,.txt,.dat,.gsi,.sdr,.xml,.landxml,.jxl,.jobxml,.dc,.dxf,.pnezd,.penzd,.xyz,.asc,.geojson,.json,text/csv,text/plain,application/geo+json,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" disabled={Boolean(readOnly)} onChange={(e) => void onFile(e.target.files?.[0])} />
         </label>
         <label className="grid gap-1.5">
           <span className={LABEL_CLASSES}>Or paste rows from a spreadsheet or file</span>
           <textarea value={text} rows={5} disabled={Boolean(readOnly)} spellCheck={false} placeholder={"1,700004.210,450012.345,21.43,CP\n2,700007.884,450043.912,21.88,CP"} onChange={(e) => load("", e.target.value, firstLine(e.target.value) !== firstLine(text))} className={textareaClasses("font-mono")} />
         </label>
       </div>
+      {shownEntry === "file" && book && book.sheets.length > 1 ? (
+        <label className="grid gap-1.5 sm:max-w-sm">
+          <span className={LABEL_CLASSES}>Sheet of {book.file}</span>
+          <select value={book.at} disabled={Boolean(readOnly)} onChange={(e) => openSheet({ ...book, at: Number(e.target.value) })} className={inputClasses()}>
+            {book.sheets.map((s, i) => (
+              <option key={i} value={i}>
+                {s.name}
+                {s.hidden ? " (hidden in Excel)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {shownEntry === "file" && sheetInfo ? (
+        <p role="status" className="flex items-start gap-2 text-sm text-ink-2">
+          <InfoIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-info" aria-hidden />
+          {sheetInfo}
+        </p>
+      ) : null}
       {shownEntry === "file" ? <WhatToUpload /> : null}
 
       {encoding ? (
@@ -620,6 +679,9 @@ function WhatToUpload() {
         </li>
         <li>
           <span className="font-medium text-ink">Any other software:</span> LandXML with the points, or a CSV, TXT or DAT file with one point a line: point, northing, easting, height and code (PNEZC), as the Survey Department asks.
+        </li>
+        <li>
+          <span className="font-medium text-ink">Excel:</span> a workbook (<code className="font-mono text-label">.xlsx</code>) with one point a row, under column names such as Point, Northing, Easting, Height and Code. Farbaek reads the number each cell holds, at full precision, and asks which sheet when there are several.
         </li>
         <li>
           <span className="font-medium text-ink">Won&apos;t work:</span> a printout or PDF, the instrument&apos;s own job database, or a job of angles and distances only. Compute the coordinates first, on the instrument or in its software.

@@ -39,6 +39,8 @@ export interface ChatShellProps {
   level: Level;
   demo: boolean;
   user: { email: string };
+  /** The signed-in person, for what Chat leaves in the browser for them alone (stage 359); null in the demo. */
+  viewerId: string | null;
   workspaceName: string;
   planLabel: string;
   signOut: (() => Promise<void>) | null;
@@ -50,6 +52,8 @@ interface ChatContextValue {
   conversations: ConversationSummary[];
   projects: { id: string; name: string }[];
   demo: boolean;
+  /** The signed-in person's id, or null in the demo (stage 359): what Chat leaves in the browser for another page is marked with it. */
+  viewerId: string | null;
   /** The person's level now (stage 285): Chat lists its models from Advanced up. */
   level: Level;
   upsert(c: Partial<ConversationSummary> & { id: string }): void;
@@ -81,7 +85,7 @@ export function ChatShell(props: ChatShellProps) {
   );
 }
 
-function Shell({ conversations: initial, projects, availability, theme, level: savedLevel, demo, user, workspaceName, planLabel, signOut, children }: ChatShellProps) {
+function Shell({ conversations: initial, projects, availability, theme, level: savedLevel, demo, user, viewerId, workspaceName, planLabel, signOut, children }: ChatShellProps) {
   const level = useLevel(savedLevel);
   const router = useRouter();
   const toast = useToast();
@@ -188,6 +192,7 @@ function Shell({ conversations: initial, projects, availability, theme, level: s
       conversations,
       projects,
       demo,
+      viewerId,
       level,
       upsert,
       remove,
@@ -202,7 +207,7 @@ function Shell({ conversations: initial, projects, availability, theme, level: s
         active.current = id;
       },
     }),
-    [availability, conversations, projects, demo, level, upsert, remove, archive, pin],
+    [availability, conversations, projects, demo, viewerId, level, upsert, remove, archive, pin],
   );
 
   const sidebar = (inDrawer: boolean) => (

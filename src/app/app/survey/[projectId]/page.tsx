@@ -57,6 +57,7 @@ import { autoDoubt, doubtContext, drawnWithoutDoubt, exceptionsFor, planStatus, 
 import { readModelKey } from "@/server/ai/workspace-ai";
 import { fmt } from "@/core/survey/sheet/compose";
 import { printGuide } from "@/core/survey/sheet/print";
+import { pageName } from "@/core/survey/export/svg";
 import { compareDocuments, type ChangeArea } from "@/core/survey/compare";
 import { withConstructed } from "@/core/survey/construct";
 import { buildPlan } from "@/core/survey/view";
@@ -474,7 +475,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
             <CardTitle icon={DownloadSimpleIcon}>Files</CardTitle>
             {view.blocksExport.length > 0 ? (
               <div className="mt-4 grid gap-2">
-                <p className="text-sm text-ink-2">{view.blocksData.length > 0 ? "The PDF, DXF and GeoJSON" : "The PDF and DXF"} can&apos;t be made until these are fixed:</p>
+                <p className="text-sm text-ink-2">{view.blocksData.length > 0 ? "The PDF, SVG, DXF and GeoJSON" : "The PDF, SVG and DXF"} can&apos;t be made until these are fixed:</p>
                 <ul className="grid list-disc gap-1 pl-5 text-sm text-ink">
                   {view.blocksExport.map((f, i) => (
                     <li key={i}>{f.message}</li>
@@ -495,6 +496,24 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                   <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
                   DXF for CAD (R12, metres)
                 </a>
+                {view.sheet.pages.length === 1 ? (
+                  <a href={`${base}/export/svg?version=${data.drawing.version}`} className={buttonClasses("secondary", "md", "justify-start")}>
+                    <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
+                    SVG<span className="font-normal text-ink-3 max-sm:hidden">(the sheet as a vector drawing, to scale)</span>
+                  </a>
+                ) : (
+                  <div className="mt-1 grid gap-1.5">
+                    <p className="text-sm text-ink-2">SVG, the sheet as a vector drawing to scale, one file a page:</p>
+                    <div className="flex flex-wrap gap-2">
+                      {view.sheet.pages.map((_, i) => (
+                        <a key={i} href={`${base}/export/svg?version=${data.drawing.version}&page=${i + 1}`} aria-label={`SVG of the ${pageName(view.sheet.pages, i).toLowerCase()}`} className={buttonClasses("secondary", "sm")}>
+                          <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
+                          {pageName(view.sheet.pages, i)}
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
             <div className="mt-2 grid gap-2">
