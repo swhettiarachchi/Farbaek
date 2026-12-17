@@ -11,7 +11,7 @@ import { mergeFigures, type FiguresOutput } from "@/core/survey/oldplan/figures"
 const { calls, stored, state } = vi.hoisted(() => ({
   calls: [] as { kind: string; input: Record<string, unknown> }[],
   stored: [] as { pointId: string; e: number; n: number; z: number | null; code: string | null }[],
-  state: { crs: "LOCAL", document: null as unknown, version: 4, forgotten: 2 },
+  state: { crs: "LOCAL", document: null as unknown, version: 4, forgotten: 2, sources: [] as { settings: Record<string, unknown> }[], failSave: false, keptScans: [] as string[] },
 }));
 
 vi.mock("server-only", () => ({}));
@@ -40,14 +40,20 @@ vi.mock("@/server/survey/store", async () => {
         calls.push({ kind: "import", input });
         const points = input.points as { point_id: string; e: number; n: number; z: number | null; code: string }[];
         stored.push(...points.map((p) => ({ pointId: p.point_id, e: p.e, n: p.n, z: p.z, code: p.code || null })));
+        state.sources.push({ settings: input.settings as Record<string, unknown> });
         return { ok: true, value: { source_id: "source-1", added: points.length, skipped: 0 } };
       },
       saveDrawing: async (_a: unknown, _b: unknown, input: Record<string, unknown>) => {
         calls.push({ kind: "draw", input });
+        if (state.failSave) {
+          state.failSave = false;
+          return { ok: false, code: "DATABASE", message: "The database didn't answer." };
+        }
         return { ok: true, value: state.version + 1 };
       },
-      forgetSources: async (_a: unknown, _b: unknown, projectId: string) => {
-        calls.push({ kind: "forget", input: { projectId } });
+      forgetSources: async (_a: unknown, _b: unknown, projectId: string, only?: readonly string[]) => {
+        calls.push({ kind: "forget", input: only ? { projectId, only: [...only] } : { projectId } });
+        if (only) return { ok: true, value: only.length };
         return { ok: true, value: state.forgotten };
       },
     },
@@ -59,7 +65,7 @@ vi.mock("@/server/survey/read", () => ({
   loadSurveyProject: async () => ({
     project: { id: "11111111-1111-4111-8111-111111111111", crsId: state.crs, crsConfirmedAt: "2026-12-17T08:00:00.000Z" },
     points: stored.map((p, i) => ({ id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, ...p })),
-    sources: [],
+    sources: state.sources,
     corrections: [],
     drawing: { readable: true, document: state.document, version: state.version },
     versions: [],
@@ -69,7 +75,9 @@ vi.mock("@/server/survey/read", () => ({
   }),
 }));
 
-const { drawFromOldPlanFiguresAction, forgetKeptScansAction } = await import("./actions");
+vi.mock("@/server/survey/read-sources", () => ({ loadKeptScans: async () => ({ ready: true, scans: state.keptScans.map((sha256) => ({ sha256, fileName: "scan.jpg", mime: "image/jpeg", sizeBytes: 10 })) }) }));
+
+const { drawFromOldPlanFiguresAction, forgetKeptScansAction, forgetUnusedScansAction, saveSurveyDrawingAction } = await import("./actions");
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 type Leg = FiguresOutput["lots"][number]["legs"][number];
@@ -87,6 +95,9 @@ beforeEach(() => {
   stored.length = 0;
   state.crs = "LOCAL";
   state.version = 4;
+  state.sources = [];
+  state.failSave = false;
+  state.keptScans = [];
   state.document = planWith();
 });
 
@@ -167,5 +178,95 @@ describe("removing the scans kept with a plan", () => {
     state.forgotten = 2;
     expect(await forgetKeptScansAction({ projectId: "nope" })).toMatchObject({ status: "error" });
     expect(calls.map((c) => c.kind)).toEqual(["forget", "forget"]);
+  });
+});
+
+describe("where the points came from is the server's own record", () => {
+  it("says so in the import's record, and draws only on the version the surveyor saw", async () => {
+    await drawFromOldPlanFiguresAction({ projectId: PROJECT, baseVersion: 4, lots: [0] });
+    expect(calls[0]!.input.settings).toMatchObject({ oldPlanFigures: true });
+    expect(state.sources).toEqual([{ settings: expect.objectContaining({ oldPlanFigures: true }) }]);
+  });
+
+  it("draws from the corners already in when an earlier press put them in and the plan couldn't be saved", async () => {
+    state.failSave = true;
+    const first = await drawFromOldPlanFiguresAction({ projectId: PROJECT, baseVersion: 4, lots: [0] });
+    expect(first).toMatchObject({ status: "error", message: expect.stringMatching(/^The plan wasn't drawn: .*The corners worked out from the figures are in this project, and its checks say they came from an old plan, not from a survey\. Reload, then draw again from the Draft step\.$/) });
+    expect(stored).toHaveLength(4);
+    // The same press again: nothing is imported twice, and the lot is drawn through the corners that are there.
+    const again = await drawFromOldPlanFiguresAction({ projectId: PROJECT, baseVersion: 4, lots: [0] });
+    expect(again).toMatchObject({ status: "done", version: 5 });
+    expect(calls.map((c) => c.kind)).toEqual(["import", "draw", "draw"]);
+    const drawn = calls[2]!.input.document as SurveyDocument;
+    expect(drawn.lots.map((l) => l.label)).toEqual(["X"]);
+    expect(drawn.detailsRead!.figures!.drawn).toMatchObject({ lots: ["X"] });
+    expect(calls[2]!.input.baseVersion).toBe(4);
+  });
+
+  it("never draws corrected figures through corners worked out before the correction", async () => {
+    state.failSave = true;
+    await drawFromOldPlanFiguresAction({ projectId: PROJECT, baseVersion: 4, lots: [0] });
+    state.document = planWith([RECT[0]!, leg("2", "3", "180° 00' 00\"", "20.01"), RECT[2]!, RECT[3]!]);
+    const r = await drawFromOldPlanFiguresAction({ projectId: PROJECT, baseVersion: 4, lots: [0] });
+    expect(r).toMatchObject({ status: "error", message: expect.stringMatching(/^The corners worked out from these figures earlier are in this project, and the figures or the lots chosen have changed since/) });
+    expect(calls.map((c) => c.kind)).toEqual(["import", "draw"]);
+  });
+
+  it("still refuses among points that came from a survey, whatever else was imported", async () => {
+    stored.push({ pointId: "9", e: 5, n: 5, z: null, code: null });
+    state.sources = [{ settings: { oldPlanFigures: true } }, { settings: { delimiter: "," } }];
+    expect(await drawFromOldPlanFiguresAction({ projectId: PROJECT, baseVersion: 4, lots: [0] })).toMatchObject({ status: "error", message: expect.stringMatching(/already has points/) });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("what a save from the browser may do to the old plan's figures", () => {
+  const drawnPlan = (): SurveyDocument => {
+    const doc = planWith();
+    return { ...doc, detailsRead: { ...doc.detailsRead!, figures: { ...doc.detailsRead!.figures!, drawn: { at: "2026-12-17T09:00:00.000Z", lots: ["X"] } } } };
+  };
+  const figuresOf = (d: unknown) => (d as SurveyDocument).detailsRead?.figures;
+
+  it("keeps a drawn plan's figures as they were when it was drawn, taking only the ticks", async () => {
+    state.document = drawnPlan();
+    const sent = structuredClone(drawnPlan());
+    const lot = sent.detailsRead!.figures!.lots[0]!;
+    lot.legs[1] = { ...lot.legs[1]!, distance: "26.00", checked: true };
+    lot.extent = "9 A. 0 R. 0 P.";
+    delete sent.detailsRead!.figures!.drawn;
+    expect(await saveSurveyDrawingAction({ projectId: PROJECT, baseVersion: 4, document: sent })).toMatchObject({ status: "done" });
+    const kept = figuresOf(calls[0]!.input.document)!;
+    expect(kept.drawn).toEqual({ at: "2026-12-17T09:00:00.000Z", lots: ["X"] });
+    expect(kept.lots[0]!.legs[1]).toMatchObject({ distance: "20.00", checked: true });
+    expect(kept.lots[0]!.extent).toBe("0 A. 0 R. 23.72 P.");
+    // A page that sends no record of the read at all loses nothing either.
+    const bare = structuredClone(drawnPlan());
+    delete bare.detailsRead;
+    await saveSurveyDrawingAction({ projectId: PROJECT, baseVersion: 4, document: bare });
+    expect(figuresOf(calls[1]!.input.document)!.drawn).toEqual({ at: "2026-12-17T09:00:00.000Z", lots: ["X"] });
+  });
+
+  it("never lets a save say a plan was drawn from the figures", async () => {
+    const sent = drawnPlan();
+    await saveSurveyDrawingAction({ projectId: PROJECT, baseVersion: 4, document: sent });
+    const kept = figuresOf(calls[0]!.input.document)!;
+    expect(kept.drawn).toBeUndefined();
+    // Until a plan is drawn, the figures are the surveyor's to correct.
+    const corrected = structuredClone(planWith());
+    corrected.detailsRead!.figures!.lots[0]!.legs[1] = { ...corrected.detailsRead!.figures!.lots[0]!.legs[1]!, distance: "20.05", checked: true };
+    await saveSurveyDrawingAction({ projectId: PROJECT, baseVersion: 4, document: corrected });
+    expect(figuresOf(calls[1]!.input.document)!.lots[0]!.legs[1]).toMatchObject({ distance: "20.05", checked: true });
+  });
+});
+
+describe("removing the scans of a read that was discarded", () => {
+  it("removes only the kept scans the saved plan doesn't name", async () => {
+    state.keptScans = ["a".repeat(64), "b".repeat(64)];
+    expect(await forgetUnusedScansAction({ projectId: PROJECT })).toEqual({ status: "done", message: "1 scan of the read you discarded was removed." });
+    // The plan names the first: only the other goes.
+    expect(calls[0]).toEqual({ kind: "forget", input: { projectId: PROJECT, only: ["b".repeat(64)] } });
+    state.keptScans = ["a".repeat(64)];
+    expect(await forgetUnusedScansAction({ projectId: PROJECT })).toEqual({ status: "done", message: "No scan was left over." });
+    expect(calls).toHaveLength(1);
   });
 });

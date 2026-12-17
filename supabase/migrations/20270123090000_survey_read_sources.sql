@@ -7,7 +7,7 @@
 -- its bytes, which is what the plan's record of the read names.
 -- Members read them through row-level security; only the server writes, through app_survey_keep_sources, which checks each scan's
 -- SHA-256 against its bytes. A contributor can remove a project's kept scans (app_survey_forget_sources): a deed is somebody's
--- personal paper. They go with the project or the workspace when either is deleted.
+-- personal paper. They go when the project is archived, and with the project or the workspace when either is deleted.
 
 create table public.survey_read_sources (
   id          uuid primary key default gen_random_uuid(),
@@ -85,8 +85,9 @@ $$;
 revoke all on function public.app_survey_keep_sources(uuid, uuid, uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.app_survey_keep_sources(uuid, uuid, uuid, jsonb) to service_role;
 
--- Every kept scan of one project, removed. Returns how many there were. What the plan read from them stays, with the words it read.
-create function public.app_survey_forget_sources(p_org uuid, p_actor uuid, p_project uuid)
+-- A project's kept scans, removed: all of them, or only the ones named by their hashes (the scans of a read that was never saved on
+-- the plan). Returns how many went. What the plan read from them stays, with the words it read.
+create function public.app_survey_forget_sources(p_org uuid, p_actor uuid, p_project uuid, p_only text[] default null)
 returns integer
 language plpgsql
 security definer
@@ -97,8 +98,11 @@ declare
 begin
   perform private.require_contributor(p_org, p_actor);
   perform private.survey_project_open(p_org, p_project);
+  if p_only is not null and (cardinality(p_only) not between 1 and 24 or exists (select 1 from unnest(p_only) h where h is null or h !~ '^[0-9a-f]{64}$')) then
+    raise exception 'INVALID_REQUEST' using errcode = 'P0001';
+  end if;
   perform pg_advisory_xact_lock(hashtextextended('survey_read_sources:' || p_project::text, 0));
-  with gone as (delete from public.survey_read_sources s where s.project_id = p_project returning 1)
+  with gone as (delete from public.survey_read_sources s where s.project_id = p_project and (p_only is null or s.sha256 = any(p_only)) returning 1)
   select count(*) into v_gone from gone;
   if v_gone > 0 then
     insert into public.audit_events (org_id, actor_id, action, target, metadata)
@@ -108,5 +112,53 @@ begin
 end;
 $$;
 
-revoke all on function public.app_survey_forget_sources(uuid, uuid, uuid) from public, anon, authenticated;
-grant execute on function public.app_survey_forget_sources(uuid, uuid, uuid) to service_role;
+revoke all on function public.app_survey_forget_sources(uuid, uuid, uuid, text[]) from public, anon, authenticated;
+grant execute on function public.app_survey_forget_sources(uuid, uuid, uuid, text[]) to service_role;
+
+-- An archived project is out of reach of every screen, and nothing brings one back, so its kept scans go when it is archived:
+-- nobody could remove them afterwards. In the archive's own transaction, so a project is never archived with a deed left behind.
+create function private.survey_read_sources_forget_on_archive()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.survey_read_sources s where s.project_id = new.id;
+  return null;
+end;
+$$;
+
+revoke all on function private.survey_read_sources_forget_on_archive() from public, anon, authenticated;
+
+create trigger survey_read_sources_forget_on_archive
+after update of archived_at on public.survey_projects
+for each row
+when (old.archived_at is null and new.archived_at is not null)
+execute function private.survey_read_sources_forget_on_archive();
+
+-- A read that started no project (a plan started from an old plan whose scans gave nothing, or whose project couldn't be made):
+-- the scans still went to the model, so the read is still on the workspace's record, with no project to name.
+create function public.app_survey_record_read_unfiled(p_org uuid, p_actor uuid, p_model text, p_accepted integer, p_dropped integer, p_questions integer)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform private.require_contributor(p_org, p_actor);
+  if p_model is null or p_model !~ '^[a-z0-9][a-z0-9.:_-]{0,79}$' then
+    raise exception 'INVALID_MODEL' using errcode = '22023';
+  end if;
+  if p_accepted is null or p_dropped is null or p_questions is null
+     or p_accepted not between 0 and 1000 or p_dropped not between 0 and 1000 or p_questions not between 0 and 100 then
+    raise exception 'INVALID_COUNTS' using errcode = '22023';
+  end if;
+  insert into public.audit_events (org_id, actor_id, action, target, metadata)
+  values (p_org, p_actor, 'survey.ai_drafted', 'no project',
+          jsonb_build_object('operation', 'survey_read', 'model', p_model, 'accepted', p_accepted, 'dropped', p_dropped, 'questions', p_questions, 'started', false));
+end;
+$$;
+
+revoke all on function public.app_survey_record_read_unfiled(uuid, uuid, text, integer, integer, integer) from public, anon, authenticated;
+grant execute on function public.app_survey_record_read_unfiled(uuid, uuid, text, integer, integer, integer) to service_role;

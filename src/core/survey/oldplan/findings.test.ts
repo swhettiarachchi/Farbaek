@@ -4,8 +4,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { emptyDocument, type SurveyDocument } from "../document";
-import { checkFigures, mergeFigures, type FiguresOutput } from "./figures";
-import { areaSentence, closureSentence, oldFigureFindings } from "./findings";
+import { CROSSES_WHY, checkFigures, lotName, mergeFigures, type FiguresOutput } from "./figures";
+import { areaSentence, closureSentence, copiesSaid, fromOldPlanFigures, oldFigureFindings } from "./findings";
 import { figuresSentence, oldPlanProjectName, startedSentence } from "./start";
 
 type Leg = FiguresOutput["lots"][number]["legs"][number];
@@ -95,11 +95,11 @@ describe("what the figures card says of one lot", () => {
   };
 
   it("says how the figures close, with what their rounding explains", () => {
-    expect(closureSentence(checkOf(RECT))).toBe("Its figures close exactly round 100.00 m.");
+    expect(closureSentence(checkOf(RECT))).toBe("Its figures close exactly over a perimeter of 100.00 m.");
     const off = [RECT[0]!, leg("2", "3", "180° 00' 00\"", "20.01"), RECT[2]!, RECT[3]!];
-    expect(closureSentence(checkOf(off))).toMatch(/^Its figures miss closing by 0\.010 m round 100\.01 m, which the rounding of the printed figures explains \(up to \d+\.\d{3} m\)\.$/);
+    expect(closureSentence(checkOf(off))).toMatch(/^Its figures miss closing by 0\.010 m over a perimeter of 100\.01 m, which the rounding of the printed figures explains \(up to \d+\.\d{3} m\)\.$/);
     const wrong = [RECT[0]!, leg("2", "3", "180° 00' 00\"", "26.00"), RECT[2]!, RECT[3]!];
-    expect(closureSentence(checkOf(wrong))).toMatch(/^Its figures miss closing by 6\.000 m round 106\.00 m\. The rounding of the printed figures explains up to \d+\.\d{3} m\. No single figure explains it/);
+    expect(closureSentence(checkOf(wrong))).toMatch(/^Its figures miss closing by 6\.000 m over a perimeter of 106\.00 m\. The rounding of the printed figures explains up to \d+\.\d{3} m\. No single figure explains it/);
   });
 
   it("says why a closure can't be worked out yet, and never a figure in its place", () => {
@@ -113,5 +113,40 @@ describe("what the figures card says of one lot", () => {
     expect(areaSentence(checkOf(RECT))).toBe("The area its figures enclose is 600.0 m\u00b2 (0A 0R 23.72P). The plan prints 0 A. 0 R. 23.72 P.: they agree within 1%.");
     expect(areaSentence(checkOf(RECT, "0 A. 0 R. 32.72 P."))).toMatch(/^The area its figures enclose is 600\.0 m\u00b2 \(0A 0R 23\.72P\)\. The plan prints 0 A\. 0 R\. 32\.72 P\.: they differ by 227\.6 m\u00b2 \(27\.5%\)\.$/);
     expect(areaSentence(checkOf(RECT, ""))).toBe("The area its figures enclose is 600.0 m\u00b2 (0A 0R 23.72P). The plan prints no extent for it that Farbaek can read, so there is nothing to set it against.");
+  });
+});
+
+describe("a plan whose points came from an old plan's figures says so, whatever its document holds", () => {
+  it("says so from the server's record of the import alone", () => {
+    expect(oldFigureFindings(emptyDocument(), 4, true).map((f) => f.code)).toEqual(["PLAN_FROM_OLD_FIGURES"]);
+    // The record without its mark: an earlier version brought back, or a draw that put the points in and then failed.
+    expect(oldFigureFindings(plan(copy(RECT)), 4, true).map((f) => f.code)).toEqual(["PLAN_FROM_OLD_FIGURES"]);
+    expect(oldFigureFindings(plan(copy(RECT)), 4, false)).toEqual([]);
+    expect(fromOldPlanFigures([{ settings: { delimiter: "," } }, { settings: { oldPlanFigures: true } }])).toBe(true);
+    expect(fromOldPlanFigures([{ settings: { oldPlanFigures: "yes" } }])).toBe(false);
+  });
+
+  it("reports an untitled lot under the name it was drawn by", () => {
+    const bare = (legs: Leg[]) => legs.map((g) => ({ ...g, from: "", to: "" }));
+    const wrong = bare([RECT[0]!, { ...RECT[1]!, distance: "26.00" }, RECT[2]!, RECT[3]!]);
+    const two: FiguresOutput = { ...copy(RECT), lots: [copy(RECT).lots[0]!, { ...copy(wrong, "").lots[0]!, label: "" }] };
+    const record = mergeFigures(two, two, AT).record;
+    expect(lotName(record, 1)).toBe("2");
+    const doc: SurveyDocument = { ...emptyDocument(), detailsRead: { at: AT, toPlace: [], legend: [], figures: { ...record, drawn: { at: AT, lots: ["2"] } } } };
+    const miss = oldFigureFindings(doc, 4).find((f) => f.code === "OLD_FIGURES_DONT_CLOSE");
+    expect(miss?.message).toMatch(/^Lot 2's figures from the old plan miss closing by 6\.000 m/);
+  });
+
+  it("says what the two copies made of the plan's own words", () => {
+    expect(copiesSaid("unit", "metres", "links")).toBe('The two copies give the unit of its distances differently: "metres" and "links".');
+    expect(copiesSaid("north", "Grid North", "")).toBe('Only one of the two copies found its north ("Grid North").');
+    expect(copiesSaid("scale", "1:500", undefined)).toBe("");
+  });
+
+  it("says a lot's sides cross in place of a closure", () => {
+    const bow = [leg("1", "2", "90° 00' 00\"", "30.00"), leg("2", "4", "236° 18' 36\"", "36.06"), leg("4", "3", "90° 00' 00\"", "30.00"), leg("3", "1", "303° 41' 24\"", "36.06")];
+    const check = checkFigures(mergeFigures(copy(bow), copy(bow), AT).record)[0]!;
+    expect(closureSentence(check)).toBe(CROSSES_WHY);
+    expect(areaSentence(check)).toBe("");
   });
 });

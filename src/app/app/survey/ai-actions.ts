@@ -190,6 +190,8 @@ async function scansOf(form: FormData, what: string): Promise<{ images: ReadRequ
  * the project only when the surveyor chose that (`keep`), so a detail can show the page it came from.
  */
 export async function readOldPlanAction(form: FormData): Promise<SurveyDraftState> {
+  // The scans go to Anthropic, and may be kept with the project: only with the surveyor's say-so on this request, as every other read.
+  if (form.get("consent") !== "yes") return { status: "error", message: "The old plan or deed is read only when you agree to send its photos or scans to Anthropic for reading." };
   const projectId = String(form.get("projectId") ?? "");
   const baseVersion = Number(form.get("baseVersion"));
   const scans = await scansOf(form, "the old plan or deed");
@@ -226,19 +228,35 @@ export async function readTitleIntoPlanAction(form: FormData): Promise<TitleRead
   // Only differences from what the surveyor typed, or only things to place (stage 350 review), still count: the list is kept, and the
   // differences are said, to be taken on the Draft step's review.
   const differs = r.value.suggestions?.length ?? 0;
-  const listed = r.value.document.detailsRead !== p.data.drawing.document.detailsRead;
+  // Something to place, or a Reference: the list of scans alone, which every read now adds to, is not something read.
+  const listOf = (d: SurveyDocument) => JSON.stringify([d.detailsRead?.toPlace ?? [], d.detailsRead?.legend ?? []]);
+  const listed = listOf(r.value.document) !== listOf(p.data.drawing.document);
   // An old plan that was itself a resurvey (stage 350 production check): what it cites is said, to be taken on the Draft step's review.
   const citedSaid = r.value.redraw ? ` ${r.value.redraw.said} If your plan redraws that same survey, read the old plan on the Draft step to use it.` : "";
   const differSaid = (differs > 0 ? ` ${differs} ${differs === 1 ? "detail differs" : "details differ"} from what you typed: read the old plan on the Draft step to compare and choose.` : "") + citedSaid;
   if (r.value.accepted.length === 0 && !listed) return { status: "done", message: `Nothing on the deed or old plan could be read into the plan, so it wasn't changed.${differSaid}`, version: baseVersion, filled: 0 };
   // Everything read kept, nothing yet confirmed: the same plan the Draft step saves when the surveyor keeps it all.
   const reviewed = applyReview(p.data.drawing.document, r.value, { removed: new Set(), confirmed: new Set() });
-  // Kept with the project when the surveyor chose that (stage 360), so each detail can show the page it was read from.
-  if (form.get("keep") === "yes") await keepScans(p.admin, p.common, projectId, images, reviewed);
   const n = r.value.accepted.length;
   const saved = await saveSurveyDrawingAction({ projectId, baseVersion, document: reviewed, note: `Details read from a photo of the deed or an old plan: ${n}` });
   if (saved.status !== "done" || saved.version === undefined) return { status: "error", message: saved.status === "error" ? saved.message : "The title couldn't be saved." };
+  // Kept with the project when the surveyor chose that (stage 360), so each detail can show the page it was read from: only once
+  // the plan's record names them, never for a read that wasn't saved.
+  if (form.get("keep") === "yes") await keepScans(p.admin, p.common, projectId, images, reviewed);
   return { status: "done", message: `${n} ${n === 1 ? "detail" : "details"} read from the deed or old plan and put on the plan, each waiting for you to confirm it.${differSaid}`, version: saved.version, filled: n };
+}
+
+/** The most open plans a workspace holds: the database's own limit (v93), asked here only to refuse before a read is paid for. */
+const PLAN_LIMIT = 200;
+
+/** How many plans the workspace has open, read as the person. Null when it can't be asked: the database still decides. */
+async function openPlans(user: SupabaseClient, orgId: string): Promise<number | null> {
+  try {
+    const { count, error } = await user.from("survey_projects").select("id", { count: "exact", head: true }).eq("org_id", orgId).is("archived_at", null);
+    return error || typeof count !== "number" ? null : count;
+  } catch {
+    return null;
+  }
 }
 
 export type OldPlanStartState = { status: "error"; message: string; projectId?: string } | { status: "done"; projectId: string; message: string };
@@ -257,27 +275,52 @@ export async function startFromOldPlanAction(form: FormData): Promise<OldPlanSta
   const { images } = scans;
   const g = await gate();
   if ("error" in g) return { status: "error", message: g.error };
+  // Asked before anything is sent for reading: a workspace at its limit of plans isn't charged for a read it couldn't keep. The
+  // database is still the one that decides when the plan is made.
+  const open = await openPlans(g.user, g.orgId);
+  if (open !== null && open >= PLAN_LIMIT) return { status: "error", message: `This workspace has ${PLAN_LIMIT} survey plans, the most it holds. Archive one you no longer need, then start again. Nothing was sent for reading.` };
   const ready = await aiGate(g, "Reading old plans", "read");
   if ("error" in ready) return { status: "error", message: ready.error };
   const actor = { orgId: g.orgId, userId: g.userId };
   // The surveyor's own carried defaults (sheet, statement, code list), and their name on the plan when they have surveyor details here.
   let document = withDefaults(newPlanDocument(), await loadStartingDefaults(g.user, g.orgId, g.userId));
   if (uuid.safeParse(g.userId).success && (await hasSurveyorDetails(g.user, g.orgId, g.userId))) document = { ...document, surveyorUserId: g.userId };
-  // The read's audit line names its project, which exists only once something was read: held until then.
-  let audit: Parameters<SurveyDraftDeps["recordAiDraft"]>[0] | null = null;
-  const deps = { ...ready.ai.deps, recordAiDraft: async (i: Parameters<SurveyDraftDeps["recordAiDraft"]>[0]) => ((audit = i), { ok: true as const, value: null }) };
+  // The read's audit line names its project, which exists only once something was read: held until then. A read that starts no
+  // project is still on the workspace's record, with no project to name (v113).
+  type Audit = Parameters<SurveyDraftDeps["recordAiDraft"]>[0];
+  const held: { audit: Audit | null } = { audit: null };
+  const deps = { ...ready.ai.deps, recordAiDraft: async (i: Audit) => ((held.audit = i), { ok: true as const, value: null }) };
+  const unfiled = async () => {
+    const a = held.audit;
+    if (!a) return;
+    try {
+      await g.admin.rpc("app_survey_record_read_unfiled", { p_org: a.orgId, p_actor: a.actor, p_model: a.model.slice(0, 80), p_accepted: a.accepted, p_dropped: a.dropped, p_questions: a.questions });
+    } catch {
+      // The read's cost is on the usage record either way; this line is the audit's.
+    }
+  };
   const r = await readSurveyPhotos(deps, ready.source, { ...actor, projectId: "", document, points: [], images, figures: true });
   if (!r.ok) return { status: "error", message: `${r.message} No plan was started.` };
   const figures = r.value.document.detailsRead?.figures;
-  if (r.value.accepted.length === 0 && !figures) return { status: "error", message: "Nothing on these scans could be read into a plan, so no plan was started. Check that they show the old plan's title and its figures, and that the photos are sharp." };
+  if (r.value.accepted.length === 0 && !figures) {
+    await unfiled();
+    return { status: "error", message: "Nothing on these scans could be read into a plan, so no plan was started. Check that they show the old plan's title and its figures, and that the photos are sharp." };
+  }
   // Everything read kept, nothing confirmed: each detail waits for the surveyor, as after any read.
   const reviewed = surveyDocumentSchema.safeParse(applyReview(document, r.value, { removed: new Set(), confirmed: new Set() }));
-  if (!reviewed.success) return { status: "error", message: "What was read didn't pass the plan's own checks, so no plan was started. Try again." };
-  const created = await surveyStore.createProject(g.admin, actor, { name: oldPlanProjectName(String(form.get("title") ?? ""), reviewed.data, new Date()), planType: "cadastral", crsId: LOCAL_CRS.id, confirm: true, document });
-  if (!created.ok) return { status: "error", message: created.message };
+  if (!reviewed.success) {
+    await unfiled();
+    return { status: "error", message: "What was read didn't pass the plan's own checks, so no plan was started. Try again." };
+  }
+  // On local coordinates because the figures give no place on a grid. Farbaek chose that, not the surveyor, so it isn't recorded as
+  // confirmed by them: the plan's checks ask them to confirm it before it can be approved.
+  const created = await surveyStore.createProject(g.admin, actor, { name: oldPlanProjectName(String(form.get("title") ?? ""), reviewed.data, new Date()), planType: "cadastral", crsId: LOCAL_CRS.id, confirm: false, document });
+  if (!created.ok) {
+    await unfiled();
+    return { status: "error", message: `${created.message} No plan was started.` };
+  }
   const projectId = created.value;
-  if (audit) await ready.ai.deps.recordAiDraft({ ...(audit as Parameters<SurveyDraftDeps["recordAiDraft"]>[0]), projectId }).catch(() => null);
-  if (form.get("keep") === "yes") await keepScans(g.admin, actor, projectId, images, reviewed.data);
+  if (held.audit) await ready.ai.deps.recordAiDraft({ ...held.audit, projectId }).catch(() => null);
   const first = await loadSurveyProject(g.user, g.orgId, projectId);
   const n = r.value.accepted.length;
   const lots = figures?.lots.length ?? 0;
@@ -286,8 +329,10 @@ export async function startFromOldPlanAction(form: FormData): Promise<OldPlanSta
     : null;
   revalidatePath("/app/survey");
   if (!saved || saved.status !== "done") {
-    return { status: "error", projectId, message: `The plan was started, but what was read couldn't be saved on it${saved?.status === "error" ? `: ${saved.message}` : "."} Open it and read the old plan again from its Draft step.` };
+    return { status: "error", projectId, message: `The plan was started, but what was read couldn't be saved on it${saved?.status === "error" ? `: ${saved.message}` : "."} Open it and read the old plan again from its Draft step. No scan was kept.` };
   }
+  // Kept only once the plan's record names them: a scan is never kept for a read that wasn't saved.
+  if (form.get("keep") === "yes") await keepScans(g.admin, actor, projectId, images, reviewed.data);
   return { status: "done", projectId, message: startedSentence(n, r.value.figures) };
 }
 

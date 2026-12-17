@@ -28,7 +28,7 @@ import { codeOf, entryFor, lookupCode, type CodeEntry } from "./codes";
 import type { DrawingFeature, Lot, Road, SurveyDocument } from "./document";
 import { suggestFeatures, type CodeProblem } from "./fieldToFinish";
 import { GRAMMAR } from "./grammar";
-import { area, distance, orient, pointSegmentDistance, segmentsIntersect, signedArea, type Point } from "./geometry";
+import { distance, orient, pointSegmentDistance, ringUsable, signedArea, type Point } from "./geometry";
 import type { SurveyPoint } from "./parcel";
 import { roadWidth } from "./roads";
 
@@ -97,28 +97,6 @@ function hull(pts: readonly Point[]): Point[] {
   return [...lower.slice(0, -1), ...upper.slice(0, -1)];
 }
 
-/** Whether any two legs of a ring cross or touch, stopping at the first (the full list grows with the square of the corners). */
-function crosses(ring: readonly Point[]): boolean {
-  const n = ring.length;
-  for (let i = 0; i < n; i++) {
-    const a = ring[i]!;
-    const b = ring[(i + 1) % n]!;
-    for (let j = i + 2; j < n; j++) {
-      if (i === 0 && j === n - 1) continue;
-      if (segmentsIntersect(a, b, ring[j]!, ring[(j + 1) % n]!)) return true;
-    }
-    // A leg running straight back over the one before it.
-    const c = ring[(i + 2) % n]!;
-    if (distance(a, b) > 0.0005 && distance(b, c) > 0.0005 && (pointSegmentDistance(c, a, b) <= 0.0005 || pointSegmentDistance(a, b, c) <= 0.0005)) return true;
-  }
-  return false;
-}
-
-/** A ring usable as a lot: three or more corners, an area, no leg crossing another. */
-function usable(local: readonly Point[]): boolean {
-  return local.length >= 3 && area(local) > 0.01 && !crosses(local);
-}
-
 /** A corner set back from the line between its neighbours by less than this is a mark on a straight leg, not a corner that turns. */
 export const INWARD_TOLERANCE_M = 0.05;
 
@@ -161,14 +139,14 @@ export function outlineFrom(marks: readonly SurveyPoint[]): { ring: SurveyPoint[
   const o = unique[0]!;
   const local = (r: readonly SurveyPoint[]) => r.map((p) => ({ e: p.e - o.e, n: p.n - o.n }));
   const observed = local(unique);
-  if (usable(observed)) return { ring: unique, how: "observed", inward: inwardCorners(unique) };
+  if (ringUsable(observed)) return { ring: unique, how: "observed", inward: inwardCorners(unique) };
   // Around the centre only for a convex land: every mark on the hull (within a millimetre), so the order can't be wrong.
   const h = hull(observed);
   const onHull = observed.every((p) => h.some((a, i) => pointSegmentDistance(p, a, h[(i + 1) % h.length]!) <= 0.001));
   if (!onHull) return null;
   const c = { e: observed.reduce((s, p) => s + p.e, 0) / observed.length, n: observed.reduce((s, p) => s + p.n, 0) / observed.length };
   const around = [...unique].sort((a, b) => Math.atan2(a.n - o.n - c.n, a.e - o.e - c.e) - Math.atan2(b.n - o.n - c.n, b.e - o.e - c.e));
-  return usable(local(around)) ? { ring: around, how: "around", inward: [] } : null;
+  return ringUsable(local(around)) ? { ring: around, how: "around", inward: [] } : null;
 }
 
 /** Whether a field code marks a road edge (RD1, RD2, RDL, RDR, ROAD…). */
@@ -220,7 +198,7 @@ export function autoDraft(input: AutoDraftInput): AutoDraftResult {
       }
       const pts = corners as SurveyPoint[];
       const o = pts[0]!;
-      if (!usable(pts.map((p) => ({ e: p.e - o.e, n: p.n - o.n })))) {
+      if (!ringUsable(pts.map((p) => ({ e: p.e - o.e, n: p.n - o.n })))) {
         notDrawn.push(`No lot ${name}: its corners in the order given (${listed(pts.map((p) => p.pointId))}) don't make an outline with an area and no side crossing another. Check the figures it was worked out from.`);
         continue;
       }

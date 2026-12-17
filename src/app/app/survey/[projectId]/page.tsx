@@ -15,6 +15,7 @@ import {
   PrinterIcon,
   RulerIcon,
   ScissorsIcon,
+  ScrollIcon,
   SealCheckIcon,
 } from "@/components/icons";
 import type { Icon } from "@/components/icons";
@@ -31,7 +32,7 @@ import { LotsEditor } from "@/components/survey/boundary-editor";
 import { FindingsList } from "@/components/survey/findings";
 import { DraftPanel } from "@/components/survey/draft-panel";
 import { OldPlanFigures } from "@/components/survey/old-plan-figures";
-import { OldPlanDetails } from "@/components/survey/old-plan-read";
+import { KeptScans, OldPlanDetails } from "@/components/survey/old-plan-read";
 import { DraftNext } from "@/components/survey/draft-next";
 import { Disclosure } from "@/components/ui/disclosure";
 import { ResumeSketches } from "@/components/survey/resume-sketches";
@@ -188,8 +189,11 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
   // The scans an old plan was read from, where the surveyor chose to keep them (stage 360, ADR 0367): asked of the database, never
   // read off the plan. And why a plan can't be drawn from the old plan's figures here, when it can't.
   const keptScans = step === "draft" && jobClient ? await loadKeptScans(jobClient, projectId) : { ready: false, scans: [] };
+  // Corners an earlier press worked out from the figures, when the plan couldn't be saved after them, are the one case a plan is
+  // drawn among points: the import's own record says what they are.
+  const onlyFigurePoints = data.sources.length > 0 && data.sources.every((s) => s.settings.oldPlanFigures === true);
   const figuresDrawOff =
-    data.points.length > 0
+    data.points.length > 0 && !onlyFigurePoints
       ? "This project has surveyed points of its own, so nothing is drawn from the old plan's figures. They are kept here as a record to set your survey against."
       : data.project.crsId !== LOCAL_CRS.id
         ? "A plan is drawn from an old plan's figures only in a project on local coordinates: the figures don't say where on a grid the land is."
@@ -348,7 +352,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
         </div>
       ) : null}
 
-      {step === "boundary" && data.points.length > 0 && doc.lots.length === 0 ? drawFromPointsCard : null}
+      {step === "boundary" && data.points.length > 0 && doc.lots.length === 0 && !input.pointsFromOldPlan ? drawFromPointsCard : null}
 
       {/* The Draft step leads with one next step and the field sketch (stage 300): the ways to draw by hand are folded away below. */}
       {step === "draft" && data.points.length > 0 ? (
@@ -387,6 +391,15 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
       {step === "draft" && !sample && doc.detailsRead?.figures ? (
         <OldPlanFigures key={`figures-${data.drawing.version}`} projectId={projectId} baseVersion={data.drawing.version} document={doc} kept={keptScans.scans} off={readOnly} drawOff={figuresDrawOff} />
       ) : null}
+      {/* Scans kept for a read that was never put on the plan: still said, and still removable, with nothing else of the read here. */}
+      {step === "draft" && !sample && !doc.detailsRead && keptScans.scans.length > 0 ? (
+        <Card>
+          <CardTitle icon={ScrollIcon}>Scans kept with this plan</CardTitle>
+          <div className="mt-2">
+            <KeptScans projectId={projectId} kept={keptScans.scans} sources={[]} off={readOnly} />
+          </div>
+        </Card>
+      ) : null}
       {step === "draft" && !sample && doc.detailsRead ? (
         <OldPlanDetails key={`details-${data.drawing.version}`} projectId={projectId} baseVersion={data.drawing.version} document={doc} kept={keptScans.scans} off={readOnly} />
       ) : null}
@@ -394,7 +407,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
       {step === "draft" ? (
         <Disclosure summary="Other ways to draw the plan" hint="From the points' field codes, from a description of the job, or from an old plan.">
           <div className="grid gap-6">
-            {data.points.length > 0 && doc.lots.length === 0 ? drawFromPointsCard : null}
+            {data.points.length > 0 && doc.lots.length === 0 && !input.pointsFromOldPlan ? drawFromPointsCard : null}
             <DraftPanel
               key={data.drawing.version}
               projectId={projectId}
@@ -403,6 +416,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
               points={data.points}
               crsId={data.project.crsId}
               crsConfirmation={input.crsConfirmation}
+              pointsFromOldPlan={input.pointsFromOldPlan === true}
               draftOff={draftOff}
               readOff={aiOff(readAi)}
               provider={readAi?.provider ?? null}
@@ -473,6 +487,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
           points={data.points}
           crsId={data.project.crsId}
           crsConfirmation={input.crsConfirmation}
+          pointsFromOldPlan={input.pointsFromOldPlan === true}
           surveyors={surveyors}
           approval={input.approval}
           approvedSurveyor={input.approval ? input.surveyor : null}

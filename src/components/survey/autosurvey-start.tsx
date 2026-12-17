@@ -144,6 +144,8 @@ export function AutoSurveyStart({
   // A plan started from an old plan alone (stage 360): whether its scans are kept with the plan, and why a start failed.
   const [keepOld, setKeepOld] = useState(false);
   const [oldError, setOldError] = useState<string | null>(null);
+  // A plan that was made before the start failed: said with the way to it, never left for the surveyor to find.
+  const [oldStarted, setOldStarted] = useState<string | null>(null);
   const [drawn, setDrawn] = useState<Drawn | null>(null);
   // Where the drawn plan opens while its sketches are read: the read goes on on the server if the surveyor opens it (ADR 0239).
   const [opening, setOpening] = useState<string | null>(null);
@@ -477,6 +479,7 @@ export function AutoSurveyStart({
     if (!oldOnly || oldBlocked) return;
     setResult({ status: "idle" });
     setOldError(null);
+    setOldStarted(null);
     startTransition(async () => {
       setPhase("old");
       const form = new FormData();
@@ -488,7 +491,10 @@ export function AutoSurveyStart({
         status: "error" as const,
         message: "The scans couldn't be sent, or the answer didn't come back. They may be too large together, or Farbaek may be updating: try again in a minute. If a plan was started, it is in your list of surveys.",
       }));
-      if (r.status === "error") return setOldError(r.message);
+      if (r.status === "error") {
+        setOldStarted("projectId" in r && typeof r.projectId === "string" ? r.projectId : null);
+        return setOldError(r.message);
+      }
       generated.current = true;
       if (key) void unstage(key);
       if (!left.current) router.push(`/app/survey/${r.projectId}?step=draft`);
@@ -966,7 +972,14 @@ export function AutoSurveyStart({
         {oldError ? (
           <p role="alert" className="flex items-start gap-2 text-sm text-failed">
             <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0" aria-hidden />
-            {oldError}
+            <span>
+              {oldError}{" "}
+              {oldStarted ? (
+                <a href={`/app/survey/${oldStarted}?step=draft`} className="font-medium text-ink underline underline-offset-2">
+                  Open the plan that was started
+                </a>
+              ) : null}
+            </span>
           </p>
         ) : null}
         <div className={oldOnly ? "hidden" : "flex flex-wrap items-center gap-x-4 gap-y-2"}>

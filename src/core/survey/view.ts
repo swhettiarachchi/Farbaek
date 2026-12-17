@@ -32,6 +32,8 @@ export interface PlanInput {
   version?: number;
   /** The corrections to the points (stage 345), which `points` already carry: here only so the checks can say which were corrected. */
   corrections?: readonly PointCorrection[];
+  /** The server's record that the points were imported from an old plan's printed figures (stage 360): the checks then say so. */
+  pointsFromOldPlan?: boolean;
 }
 
 export interface PlanView {
@@ -71,7 +73,7 @@ export function buildPlan(input: PlanInput): PlanView {
   const field = shown.fieldPoints ? withFieldPoints(composed, shown, input.points, onPlanIds(doc, input.points)) : null;
   const sheet = field ? field.sheet : composed;
   const said = field ? fieldPointsFinding(shown, field.drawn, field.tooMany) : null;
-  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null }), ...composed.findings, ...(said ? [said] : []), ...correctionFindings(input.points, input.corrections ?? []), ...placedFindings(doc, input.points, drawnSymbols(composed))].sort(
+  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null, pointsFromOldPlan: input.pointsFromOldPlan === true }), ...composed.findings, ...(said ? [said] : []), ...correctionFindings(input.points, input.corrections ?? []), ...placedFindings(doc, input.points, drawnSymbols(composed))].sort(
     (x, y) => SEVERITY_ORDER.indexOf(x.severity) - SEVERITY_ORDER.indexOf(y.severity),
   );
   const blocksExport = blocked(findings, "export");

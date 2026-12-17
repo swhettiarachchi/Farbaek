@@ -2,10 +2,26 @@
 import { describe, expect, it } from "vitest";
 import { emptyDocument, type ReadSource, type SurveyDocument } from "../document";
 import { PAGE_PARTS } from "./figures";
-import { PART_WORDS, partBox, sourcesSentence, whereDetail, whereOf } from "./where";
+import { PART_WORDS, partBox, sourcesSentence, unusedScans, whereDetail, whereOf } from "./where";
 
 const PHOTO: ReadSource = { name: "old plan.jpg", sha256: "a".repeat(64), kind: "image/jpeg", pages: 1 };
 const PDF: ReadSource = { name: "deed.pdf", sha256: "b".repeat(64), kind: "application/pdf", pages: 3 };
+
+describe("the kept scans no source on the plan names", () => {
+  it("are the ones of a read that was never put on the plan, each once", () => {
+    const [a, b, c] = ["a".repeat(64), "b".repeat(64), "c".repeat(64)];
+    expect(unusedScans([a, b, c], [PHOTO, PDF])).toEqual([c]);
+    expect(unusedScans([a, b], [PHOTO, PDF])).toEqual([]);
+    // A plan with no record of a read names none, so every kept scan is left over.
+    expect(unusedScans([a, c, a], [])).toEqual([a, c]);
+    expect(unusedScans([], [PHOTO])).toEqual([]);
+  });
+
+  it("never asks for more than a plan's record holds at once", () => {
+    const many = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(64, "0"));
+    expect(unusedScans(many, [])).toHaveLength(24);
+  });
+});
 
 describe("where on a scan a detail was read", () => {
   it("has words for every part, and a box for every part but the whole page", () => {

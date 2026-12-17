@@ -837,10 +837,16 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
       placedSeen.push({ evidence: d.evidence.trim().slice(0, 300), at: d });
     }
     const placed = placeDetails(doc, input.points, details, freshId);
-    // A placed item is told by the words read for it: the first detail whose words it carries says where it was seen.
+    // A placed item is told by the words read for it: a detail whose words it carries whole says where it was seen. Never by a word two
+    // details share. An item made of several details (two neighbours along one side) takes the first one's place and the least clear
+    // of them all, since the reader's word can only lower a level.
     for (const a of placed.accepted) {
-      const from = placedSeen.find((p) => p.evidence !== "" && (a.evidence ?? "").includes(p.evidence));
-      if (from) seen(a.key, from.at);
+      const words = (a.evidence ?? "").trim();
+      const parts = new Set([words, ...words.split("; ").map((s) => s.trim())].filter(Boolean));
+      const from = placedSeen.filter((p) => p.evidence !== "" && parts.has(p.evidence));
+      if (from.length === 0) continue;
+      const clear = from.reduce<Clarity>((worst, p) => (CLARITY.indexOf(p.at.clear ?? "partly") > CLARITY.indexOf(worst) ? (p.at.clear ?? "partly") : worst), "clear");
+      seen(a.key, { ...from[0]!.at, clear });
     }
     doc.adjoining = placed.document.adjoining;
     doc.roads = placed.document.roads;
@@ -861,14 +867,21 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
     for (const a of accepted) {
       const s = seenAt.get(a.key);
       const at = s ? (place[s.file - 1] ?? -1) : -1;
-      if (!s || at < 0) continue;
+      if (!s || at < 0) {
+        // Filled again by this read with nothing said of where: what an earlier read said of the old value no longer holds for it.
+        delete trace[a.key];
+        continue;
+      }
       a.source = { ...s, file: at + 1 };
       if (Object.keys(trace).length < READ_TRACE_MAX || trace[a.key]) trace[a.key] = { ...a.source, words: (a.evidence ?? "").slice(0, 300) };
     }
     const traced = Object.keys(trace).length > 0;
-    if (more.length > 0 || legend.length > 0 || traced || sources.length > (before?.sources?.length ?? 0))
+    // The trace as it now stands replaces the one before, also where this read emptied it.
+    const kept = { ...(before ?? {}) };
+    delete kept.trace;
+    if (more.length > 0 || legend.length > 0 || traced || before?.trace !== undefined || sources.length > (before?.sources?.length ?? 0))
       doc.detailsRead = {
-        ...(before ?? {}),
+        ...kept,
         at: (input.now ?? new Date()).toISOString(),
         toPlace: [...(before?.toPlace ?? []), ...more].slice(0, 20),
         legend: legend.length > 0 ? legend : (before?.legend ?? []),

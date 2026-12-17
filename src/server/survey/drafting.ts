@@ -92,12 +92,17 @@ const sumUsage = (list: readonly (ProviderUsage | null)[]): ProviderUsage | null
  * it wherever it differs; with one copy nothing can be called agreed. A deed, or a page that prints no figures, changes nothing, and
  * figures an earlier read left stay. Nothing here checks a figure: the tested core does that wherever the record is shown.
  */
+const FIGURES_DRAWN_SAID = "This plan was drawn from the old plan's figures it already keeps, so they were left as they are and not read again. To read the figures afresh, start another plan from the old plan.";
+const SCANS_FULL_SAID = `This plan has been read from ${READ_SOURCES_MAX} scans already, the most it keeps track of, so the figures weren't read. Start another plan from this old plan.`;
+
 export function withFigures(result: DraftResult, copies: readonly (FiguresOutput | null)[], sent: readonly ReadSource[], at: string, before: SurveyDocument): { document: SurveyDocument; figures: FiguresSaid } {
   const got = copies.filter((c): c is FiguresOutput => c !== null);
   const none = (missed: string): { document: SurveyDocument; figures: FiguresSaid } => ({ document: result.document, figures: { reads: got.length === 2 ? 2 : got.length === 1 ? 1 : 0, lots: 0, sides: 0, coordinates: 0, replaces: false, dropped: [], questions: [], missed } });
+  // A plan drawn from its figures keeps them as they were then: its points came from them.
+  if (before.detailsRead?.figures?.drawn) return none(FIGURES_DRAWN_SAID);
   if (got.length === 0) return none("The old plan's bearings and distances couldn't be copied this time, so none are kept. Read it again for them; the details that were read are not affected.");
   const listed = placeSources(result.document.detailsRead?.sources ?? [], sent);
-  if (listed.place.some((p) => p < 0)) return none(`This plan has been read from ${READ_SOURCES_MAX} scans already, the most it keeps track of, so the figures weren't kept. Start another plan from this old plan.`);
+  if (listed.place.some((p) => p < 0)) return none(SCANS_FULL_SAID);
   const merged = mergeFigures(got[0]!, got[1] ?? null, at, listed.place.map((p) => p + 1));
   // A page the file doesn't have is its first page, as for a detail.
   const record = { ...merged.record, lots: merged.record.lots.map((l) => ({ ...l, page: l.page <= (listed.sources[l.file - 1]?.pages ?? 1) ? l.page : 1 })) };
@@ -219,14 +224,19 @@ export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDra
   const sent = input.images.map((img, i) => ({ name: scanName(img.name, i), sha256: createHash("sha256").update(img.data).digest("hex"), kind: img.mediaType, pages: Math.min(pages[i]!, 60) }));
   const scanTokens = SURVEY_READ_TOKENS_PER_IMAGE * pages.reduce((a, b) => a + b, 0);
   const detailTokens = approxTokens(SURVEY_READ_PROMPT) + approxTokens(surveyReadMessage()) + scanTokens;
-  const figureTokens = input.figures ? 2 * (approxTokens(SURVEY_FIGURES_PROMPT) + approxTokens(surveyFiguresMessage(2)) + scanTokens) : 0;
+  // The figures aren't asked for, or paid for, where they couldn't be kept: a plan already drawn from its figures, or one whose
+  // list of scans is full.
+  const kept = input.document.detailsRead;
+  const notCopied = !input.figures ? null : kept?.figures?.drawn ? FIGURES_DRAWN_SAID : placeSources(kept?.sources ?? [], sent).place.some((p) => p < 0) ? SCANS_FULL_SAID : null;
+  const copy = input.figures === true && notCopied === null;
+  const figureTokens = copy ? 2 * (approxTokens(SURVEY_FIGURES_PROMPT) + approxTokens(surveyFiguresMessage(2)) + scanTokens) : 0;
   let copies: (FiguresOutput | null)[] = [];
   return run(
     deps,
     source,
-    { ...input, operation: "survey_read", promptTokens: detailTokens + figureTokens, manual: MANUAL_SURVEY_READ, answers: input.figures ? 3 : 1 },
+    { ...input, operation: "survey_read", promptTokens: detailTokens + figureTokens, manual: MANUAL_SURVEY_READ, answers: copy ? 3 : 1 },
     async (d) => {
-      if (!input.figures) return d.read({ images: input.images });
+      if (!copy) return d.read({ images: input.images });
       // The details and the two copies of the figures at once: a copy that fails is left out, never the read with it.
       const lost = { ok: false as const, failure: "PROVIDER_ERROR" as const, usage: null };
       const figures = (pass: 1 | 2): Promise<SurveyFiguresOutcome> => Promise.resolve().then(() => d.figures({ images: input.images, pass })).catch(() => lost);
@@ -238,7 +248,9 @@ export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDra
     (o) => {
       const at = new Date();
       const result = acceptDraft(o.output, { document: input.document, points: input.points, source: "ai_photo", brief: "", now: at, sources: sent });
-      return input.figures ? { ...result, ...withFigures(result, copies, sent, at.toISOString(), input.document) } : result;
+      if (!input.figures) return result;
+      if (notCopied !== null) return { ...result, figures: { reads: 0, lots: 0, sides: 0, coordinates: 0, replaces: false, dropped: [], questions: [], missed: notCopied } };
+      return { ...result, ...withFigures(result, copies, sent, at.toISOString(), input.document) };
     },
   );
 }

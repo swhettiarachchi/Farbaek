@@ -303,3 +303,45 @@ describe("copying an old plan's figures beside its details (stage 360)", () => {
     expect(scanName(undefined, 0)).toBe("Scan 1");
   });
 });
+
+// SYNTHETIC: the same made-up lot. What a read doesn't ask for, because it couldn't be kept.
+describe("figures that are not read again (stage 360)", () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 1]);
+  type Leg = FiguresOutput["lots"][number]["legs"][number];
+  const leg = (from: string, to: string, bearing: string, distance: string): Leg => ({ from, to, bearing, distance, clear: "clear" });
+  const RECT = [leg("1", "2", "90° 00' 00\"", "30.00"), leg("2", "3", "180° 00' 00\"", "20.00"), leg("3", "4", "270° 00' 00\"", "30.00"), leg("4", "1", "0° 00' 00\"", "20.00")];
+  const figures = (legs: Leg[] = RECT): FiguresOutput => ({ lots: [{ label: "X", sup: "", extent: "", from: "table", file: "1", page: "1", part: "bottom", legs }], coordinates: [], distanceUnit: "metres", north: "", scale: "", questions: [] });
+  const copy = (output: FiguresOutput): SurveyFiguresOutcome => ({ ok: true, output, usage });
+  const DETAILS: DraftOutput = { lots: [], roads: [], adjoining: [], notes: [], questions: [], fields: [{ field: "village", value: "Samplegama", evidence: "situated at Samplegama", file: "1", page: "1", part: "top", clear: "clear" }] };
+  const images = [{ mediaType: "image/jpeg" as const, data: jpeg, name: "old plan.jpg" }];
+  const reserved = (calls: { name: string; input: { units?: number } | null }[]) => calls.find((c) => c.name === "reserve")?.input?.units ?? 0;
+
+  it("leaves a drawn plan's figures as they were, and neither asks nor pays for copies", async () => {
+    const first = await readSurveyPhotos(fakeDeps().deps, { family: "anthropic", create: () => fakeDrafter({ ok: true, output: DETAILS, usage }, [copy(figures()), copy(figures())]) }, { ...common, images, figures: true });
+    if (!first.ok) throw new Error("the read failed");
+    const read = first.value.document.detailsRead!;
+    const drawn = { ...first.value.document, detailsRead: { ...read, figures: { ...read.figures!, drawn: { at: "2026-12-17T09:00:00.000Z", lots: ["X"] } } } };
+    const other = figures([RECT[0]!, leg("2", "3", "180° 00' 00\"", "26.00"), RECT[2]!, RECT[3]!]);
+    const drafter = fakeDrafter({ ok: true, output: { ...DETAILS, fields: [] }, usage }, [copy(other), copy(other)]);
+    const f = fakeDeps();
+    const plain = fakeDeps();
+    const again = await readSurveyPhotos(f.deps, { family: "anthropic", create: () => drafter }, { ...common, document: drawn, images, figures: true });
+    await readSurveyPhotos(plain.deps, { family: "anthropic", create: () => fakeDrafter({ ok: true, output: { ...DETAILS, fields: [] }, usage }) }, { ...common, document: drawn, images });
+    if (!again.ok) throw new Error("the read failed");
+    expect(drafter.passes).toEqual([]);
+    expect(reserved(f.calls)).toBe(reserved(plain.calls));
+    expect(again.value.figures).toMatchObject({ reads: 0, lots: 0, missed: expect.stringMatching(/^This plan was drawn from the old plan's figures it already keeps/) });
+    expect(again.value.document.detailsRead!.figures!.drawn).toEqual({ at: "2026-12-17T09:00:00.000Z", lots: ["X"] });
+    expect(again.value.document.detailsRead!.figures!.lots[0]!.legs[1]!.distance).toBe("20.00");
+  });
+
+  it("doesn't ask for copies it couldn't keep once the plan's list of scans is full", async () => {
+    const full = { ...common.document, detailsRead: { at: "2026-12-17T09:00:00.000Z", toPlace: [], legend: [], sources: Array.from({ length: 24 }, (_, i) => ({ name: `scan ${i + 1}.jpg`, sha256: i.toString(16).padStart(2, "0").repeat(32), kind: "image/jpeg" as const, pages: 1 })) } };
+    const drafter = fakeDrafter({ ok: true, output: DETAILS, usage }, [copy(figures()), copy(figures())]);
+    const r = await readSurveyPhotos(fakeDeps().deps, { family: "anthropic", create: () => drafter }, { ...common, document: full, images, figures: true });
+    if (!r.ok) throw new Error("the read failed");
+    expect(drafter.passes).toEqual([]);
+    expect(r.value.figures).toMatchObject({ reads: 0, missed: expect.stringMatching(/^This plan has been read from 24 scans already/) });
+    expect(r.value.document.detailsRead?.figures).toBeUndefined();
+  });
+});

@@ -22,6 +22,7 @@
 import { z } from "zod";
 import { bearingFromDeltas, deltasFromBearing, formatDms, formatQuadrant, parseBearing, toDms, type ParsedBearing } from "../angles";
 import { readStatedExtent } from "../extent";
+import { ringUsable } from "../geometry";
 import { FIELDBOOK_HEADER } from "../import/fieldbook";
 
 /** Where on a page something was read: a ninth of the page, or all of it. A pointer for the eye, never a measurement. */
@@ -43,7 +44,7 @@ export const UNIT_WORDS: Record<FigureUnit, string> = { metre: "metres", foot: "
 
 /** The most scans one plan keeps track of having been read from: a lot's `file` counts into that list. */
 export const SOURCES_MAX = 24;
-export const FIGURE_LIMITS = { lots: 12, legs: 60, allLegs: 240, coordinates: 120, name: 20, figure: 40, extent: 80, said: 80 } as const;
+export const FIGURE_LIMITS = { lots: 12, legs: 60, allLegs: 240, coordinates: 120, name: 20, figure: 40, extent: 80, said: 80, notes: 16 } as const;
 
 /** The same 1% the plan's own check uses between a stated extent and the land computed from the points (qc.ts, STATED_EXTENT_AGREES). */
 export const EXTENT_AGREES_PCT = 1;
@@ -92,24 +93,28 @@ export const FiguresOutputSchema = z.object({
 export type FiguresOutput = z.infer<typeof FiguresOutputSchema>;
 
 const strip = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
-const t = (max: number) => z.string().max(max).transform(strip);
+/** One line: a figure, an extent or the plan's own words never carries a line break or a tab into a field book or a file. */
+const oneLine = (s: string) => strip(s).replace(/[\r\n\t]+/g, " ");
+const t = (max: number) => z.string().max(max).transform(oneLine);
+/** A corner's or a lot's name: one line and no comma, since a field book parts its cells with them. */
+const nm = (max: number) => z.string().max(max).transform((s) => oneLine(s).replace(/,+/g, " ").replace(/\s+/g, " ").trim());
 
 export const figureLegSchema = z.strictObject({
-  from: t(FIGURE_LIMITS.name),
-  to: t(FIGURE_LIMITS.name),
+  from: nm(FIGURE_LIMITS.name),
+  to: nm(FIGURE_LIMITS.name),
   bearing: t(FIGURE_LIMITS.figure),
   distance: t(FIGURE_LIMITS.figure),
   clear: z.enum(CLARITY),
-  /** The second read's figure, kept only where it isn't the first's. */
-  other: z.strictObject({ bearing: t(FIGURE_LIMITS.figure).optional(), distance: t(FIGURE_LIMITS.figure).optional() }).optional(),
+  /** The second read's figure or corner name, kept only where it isn't the first's. */
+  other: z.strictObject({ bearing: t(FIGURE_LIMITS.figure).optional(), distance: t(FIGURE_LIMITS.figure).optional(), from: nm(FIGURE_LIMITS.name).optional(), to: nm(FIGURE_LIMITS.name).optional() }).optional(),
   /** The surveyor compared this side with the paper: their tick, or their own typing. */
   checked: z.boolean().optional(),
 });
 export type FigureLeg = z.infer<typeof figureLegSchema>;
 
 export const figureLotSchema = z.strictObject({
-  label: t(40),
-  sup: t(6),
+  label: nm(40),
+  sup: nm(6),
   extent: t(FIGURE_LIMITS.extent),
   /** The second read's extent, only where it isn't the first's. */
   otherExtent: t(FIGURE_LIMITS.extent).optional(),
@@ -138,8 +143,27 @@ export const figuresRecordSchema = z
     unitPrinted: t(FIGURE_LIMITS.said),
     north: t(FIGURE_LIMITS.said),
     scale: t(FIGURE_LIMITS.said),
+    /** The second read's words for each, only where they aren't the first's: "" when one of the two found none. */
+    unitOther: t(FIGURE_LIMITS.said).optional(),
+    northOther: t(FIGURE_LIMITS.said).optional(),
+    scaleOther: t(FIGURE_LIMITS.said).optional(),
     lots: z.array(figureLotSchema).max(FIGURE_LIMITS.lots),
-    coordinates: z.array(z.strictObject({ point: t(FIGURE_LIMITS.name), northing: t(24), easting: t(24), clear: z.enum(CLARITY) })).max(FIGURE_LIMITS.coordinates),
+    coordinates: z
+      .array(
+        z.strictObject({
+          point: nm(FIGURE_LIMITS.name),
+          northing: t(24),
+          easting: t(24),
+          clear: z.enum(CLARITY),
+          /** The second read's figure where it isn't the first's, and whether only one of the two reads listed the point. */
+          other: z.strictObject({ northing: t(24).optional(), easting: t(24).optional() }).optional(),
+          once: z.boolean().optional(),
+        }),
+      )
+      .max(FIGURE_LIMITS.coordinates),
+    /** What a read left out and why (Farbaek's own sentences), and what the reader asked (its words, shown as its questions). */
+    notes: z.array(t(300)).max(FIGURE_LIMITS.notes).optional(),
+    questions: z.array(t(200)).max(8).optional(),
     /** Set once a plan was drawn from them: when, and which lots. */
     drawn: z.strictObject({ at: t(40), lots: z.array(t(48)).max(FIGURE_LIMITS.lots) }).optional(),
   })
@@ -149,16 +173,22 @@ export type FiguresRecord = z.infer<typeof figuresRecordSchema>;
 /** A lot's name as a plan writes it: B1, 4A, X. */
 export const lotTitle = (lot: Pick<FigureLot, "label" | "sup">): string => `${lot.label}${lot.sup}`.trim();
 
-/** A cell as a field book can carry it: one line, no commas. */
-const cell = (s: string, max: number) => strip(s).replace(/[\r\n,]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
-/** Two names or figures compared as written: case, spaces and full stops aside. */
+/** A name as a field book can carry it: one line, no commas. */
+const cell = (s: string, max: number) => strip(s).replace(/[\r\n\t,]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+/** A figure, an extent or the plan's own words, as printed: one line, its commas kept, since "1,234.50" is not "1 234.50". */
+const printed = (s: string, max: number) => oneLine(s).replace(/\s+/g, " ").trim().slice(0, max);
+/** Two names compared as written: case, spaces and full stops aside. */
 const squash = (s: string) => s.toLowerCase().replace(/[\s.]+/g, "");
+/** Two figures compared as written: case and spaces aside. A decimal point is part of a figure, so it is kept. */
+const tight = (s: string) => s.toLowerCase().replace(/\s+/g, "");
 
 /**
  * A printed bearing, read by the same tested parser the field book uses, after the marks a scan or a keyboard writes for degrees,
  * minutes and seconds are made the plain ones. Null for anything it can't read for certain.
  */
 export function readBearing(text: string): ParsedBearing | null {
+  // A comma could be a decimal point or the break between degrees and minutes: asked about, never guessed.
+  if (text.includes(",")) return null;
   const plain = text
     .replace(/[\u00ba\u02da\u1d52]/g, "\u00b0")
     .replace(/[\u2018\u2019\u02b9\u2032]/g, "'")
@@ -182,7 +212,6 @@ const UNIT_OF: Record<string, FigureUnit> = {
   ft: "foot",
   foot: "foot",
   feet: "foot",
-  l: "link",
   lk: "link",
   lks: "link",
   link: "link",
@@ -193,14 +222,19 @@ const UNIT_OF: Record<string, FigureUnit> = {
   chains: "chain",
 };
 
-/** The unit a plan's own words name ("Distances in metres", "links"), or null when they name none or more than one. */
+/**
+ * The unit a plan's own words name, only where the words are a plain statement of it: "metres", "Distances in links", "All
+ * measurements are in feet." A sentence that merely holds a unit word ("not in metres", "1 chain to an inch", "probably links",
+ * "Bearings from M.N.") names nothing here: the surveyor chooses.
+ */
 export function unitFromPrinted(text: string): FigureUnit | null {
-  const found = new Set<FigureUnit>();
-  for (const word of text.toLowerCase().match(/[a-z]+/g) ?? []) {
-    const u = UNIT_OF[word];
-    if (u) found.add(u);
-  }
-  return found.size === 1 ? [...found][0]! : null;
+  const words = text
+    .toLowerCase()
+    .replace(/[.:;()]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const m = /^(?:(?:all )?(?:the )?(?:distances|measurements|dimensions|lengths)(?: are)?(?: given| shown)? in |in )?([a-z]+)$/.exec(words);
+  return m ? (UNIT_OF[m[1]!] ?? null) : null;
 }
 
 export interface ReadDistance {
@@ -243,13 +277,13 @@ function sameBearing(a: string, b: string): boolean {
     const d = Math.abs(pa.degrees - pb.degrees);
     return d < 1e-9 || Math.abs(d - 360) < 1e-9;
   }
-  return squash(a) === squash(b);
+  return tight(a) === tight(b);
 }
 
 function sameDistance(a: string, b: string): boolean {
   const [pa, pb] = [readDistance(a), readDistance(b)];
   if (pa && pb) return pa.value === pb.value && pa.unit === pb.unit;
-  return squash(a) === squash(b);
+  return tight(a) === tight(b);
 }
 
 const worse = (a: Clarity, b: Clarity): Clarity => (CLARITY.indexOf(a) >= CLARITY.indexOf(b) ? a : b);
@@ -265,64 +299,81 @@ export interface MergedFigures {
   questions: string[];
 }
 
+/** Two printed extents that say the same land: by their value where both can be read, else as written. A decimal point never drops out. */
+function sameExtent(a: string, b: string): boolean {
+  const [pa, pb] = [a ? readStatedExtent(a) : null, b ? readStatedExtent(b) : null];
+  if (pa && pb) return Math.abs(pa.m2 - pb.m2) < 1e-6;
+  return tight(a) === tight(b);
+}
+
 /**
- * The record from one read, or from two set side by side. The first read is kept as the figures; the second is kept beside any figure
- * it gives differently, and a lot or a side only one of them found is marked so. `fileOffset` is how many kept sources came before
+ * The record from one read, or from two set side by side. The first read is kept as the figures; the second is kept beside anything
+ * it gives differently (a bearing, a distance, a corner's name, an extent, a coordinate, the plan's own words for its unit, north or
+ * scale), and a lot, a side or a coordinate only one of them found is marked so. Nothing the two copies disagree on is settled here:
+ * the unit above all is taken as read only where every copy names the same one. `fileOffset` is how many kept sources came before
  * this read's files, or each file's own place in the plan's list (1 first), so a lot points at the right one.
  */
 export function mergeFigures(first: FiguresOutput, second: FiguresOutput | null, at: string, fileOffset: number | readonly number[] = 0): MergedFigures {
   // Where the read's files sit in the plan's list: so many after the ones before, or, where a scan was already listed, each by its own place.
   const fileAt = (sent: number): number => (typeof fileOffset === "number" ? sent + fileOffset : (fileOffset[sent - 1] ?? fileOffset[0] ?? 1));
   const dropped: string[] = [];
+  type ReadLot = FiguresOutput["lots"][number];
   const key = (l: { label: string; sup: string }) => squash(`${l.label}${l.sup}`);
-  const others = new Map<string, FiguresOutput["lots"][number]>();
+  const others = new Map<string, ReadLot>();
   for (const l of second?.lots ?? []) if (!others.has(key(l))) others.set(key(l), l);
   const lots: FigureLot[] = [];
   let all = 0;
-  const take = (l: FiguresOutput["lots"][number], other: FiguresOutput["lots"][number] | undefined, once: boolean) => {
+  // Every side a read lists is kept, one with no figures as a side still to read: left out, a lot would seem to close across the gap.
+  const rowsOf = (l: ReadLot | undefined) => (l && l.legs.some((g) => g.bearing.trim() || g.distance.trim()) ? l.legs : []);
+  const take = (l: ReadLot, other: ReadLot | undefined, once: boolean) => {
     const name = `${l.label}${l.sup}`.trim() || "the land";
     if (lots.length >= FIGURE_LIMITS.lots) {
       dropped.push(`Lot ${name}: more lots than one read keeps (${FIGURE_LIMITS.lots}). Read the page with the lots you need on its own.`);
       return;
     }
-    const rows = l.legs.filter((g) => g.bearing.trim() || g.distance.trim());
-    const extent = cell(l.extent, FIGURE_LIMITS.extent);
+    const mine = rowsOf(l);
+    const theirs = rowsOf(other);
+    const aligned = other !== undefined && theirs.length === mine.length;
+    // Where the copies count the sides differently the longer list is kept, so no side either of them found is lost. None is compared.
+    const rows = theirs.length > mine.length ? theirs : mine;
+    const extent = printed(l.extent, FIGURE_LIMITS.extent);
     if (rows.length === 0 && !extent) return;
     if (rows.length > FIGURE_LIMITS.legs || all + rows.length > FIGURE_LIMITS.allLegs) {
       dropped.push(`Lot ${name}: ${rows.length} sides, more than one read keeps. Read its page on its own.`);
       return;
     }
     all += rows.length;
-    const otherRows = other?.legs.filter((g) => g.bearing.trim() || g.distance.trim()) ?? [];
-    const aligned = other !== undefined && otherRows.length === rows.length;
     const legs: FigureLeg[] = rows.map((g, i) => {
-      const o = aligned ? otherRows[i]! : null;
-      const bearing = cell(g.bearing, FIGURE_LIMITS.figure);
-      const distance = cell(g.distance, FIGURE_LIMITS.figure);
+      const o = aligned ? theirs[i]! : null;
+      const from = cell(g.from, FIGURE_LIMITS.name);
+      const to = cell(g.to, FIGURE_LIMITS.name);
+      const bearing = printed(g.bearing, FIGURE_LIMITS.figure);
+      const distance = printed(g.distance, FIGURE_LIMITS.figure);
       const differs: NonNullable<FigureLeg["other"]> = {};
-      if (o && !sameBearing(bearing, cell(o.bearing, FIGURE_LIMITS.figure))) differs.bearing = cell(o.bearing, FIGURE_LIMITS.figure);
-      if (o && !sameDistance(distance, cell(o.distance, FIGURE_LIMITS.figure))) differs.distance = cell(o.distance, FIGURE_LIMITS.figure);
-      return {
-        from: cell(g.from, FIGURE_LIMITS.name),
-        to: cell(g.to, FIGURE_LIMITS.name),
-        bearing,
-        distance,
-        clear: o ? worse(g.clear, o.clear) : g.clear,
-        ...(differs.bearing !== undefined || differs.distance !== undefined ? { other: differs } : {}),
-      };
+      if (o) {
+        const theirBearing = printed(o.bearing, FIGURE_LIMITS.figure);
+        const theirDistance = printed(o.distance, FIGURE_LIMITS.figure);
+        const theirFrom = cell(o.from, FIGURE_LIMITS.name);
+        const theirTo = cell(o.to, FIGURE_LIMITS.name);
+        if (!sameBearing(bearing, theirBearing)) differs.bearing = theirBearing;
+        if (!sameDistance(distance, theirDistance)) differs.distance = theirDistance;
+        if (squash(from) !== squash(theirFrom)) differs.from = theirFrom;
+        if (squash(to) !== squash(theirTo)) differs.to = theirTo;
+      }
+      return { from, to, bearing, distance, clear: o ? worse(g.clear, o.clear) : g.clear, ...(Object.keys(differs).length > 0 ? { other: differs } : {}) };
     });
-    const otherExtent = other ? cell(other.extent, FIGURE_LIMITS.extent) : extent;
+    const otherExtent = other ? printed(other.extent, FIGURE_LIMITS.extent) : extent;
     lots.push({
       label: cell(l.label, 40),
       sup: cell(l.sup, 6),
       extent,
-      ...(other && squash(otherExtent) !== squash(extent) ? { otherExtent } : {}),
+      ...(other && !sameExtent(extent, otherExtent) ? { otherExtent } : {}),
       from: l.from,
       file: Math.max(1, Math.min(SOURCES_MAX, fileAt(positive(l.file, SOURCES_MAX)))),
       page: positive(l.page, 60),
       part: l.part,
       legs,
-      ...(other && !aligned ? { otherLegs: Math.min(otherRows.length, 999) } : {}),
+      ...(other && !aligned ? { otherLegs: Math.min(rows === mine ? theirs.length : mine.length, 999) } : {}),
       ...(once ? { once: true } : {}),
     });
   };
@@ -340,16 +391,50 @@ export function mergeFigures(first: FiguresOutput, second: FiguresOutput | null,
     seen.add(key(l));
     take(l, undefined, true);
   }
-  const unitPrinted = cell(first.distanceUnit || second?.distanceUnit || "", FIGURE_LIMITS.said);
-  const north = cell(first.north || second?.north || "", FIGURE_LIMITS.said);
-  const scale = cell(first.scale || second?.scale || "", FIGURE_LIMITS.said);
-  const coordinates = first.coordinates
-    .map((c) => ({ point: cell(c.point, FIGURE_LIMITS.name), northing: cell(c.northing, 24), easting: cell(c.easting, 24), clear: c.clear }))
-    .filter((c) => c.point && c.northing && c.easting)
-    .slice(0, FIGURE_LIMITS.coordinates);
-  const questions = [...new Set([...first.questions, ...(second?.questions ?? [])].map((q) => strip(q).replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean))].slice(0, 8);
+  // The plan's own words, from each copy. Where the second copy's aren't the first's they are kept beside them ("" when it found none).
+  const words = (a: string, b: string | undefined) => {
+    const [mine, theirs] = [printed(a, FIGURE_LIMITS.said), b === undefined ? null : printed(b, FIGURE_LIMITS.said)];
+    return { said: mine || theirs || "", other: theirs !== null && tight(mine) !== tight(theirs) ? (mine ? theirs : "") : undefined, mine, theirs };
+  };
+  const u = words(first.distanceUnit, second?.distanceUnit);
+  const named = unitFromPrinted(u.mine);
+  // Taken as read only where every copy made names the same unit in plain words; anything else is the surveyor's to choose.
+  const unit = u.theirs === null ? named : named !== null && named === unitFromPrinted(u.theirs) ? named : null;
+  const north = words(first.north, second?.north);
+  const scale = words(first.scale, second?.scale);
+  type Coordinate = FiguresRecord["coordinates"][number];
+  const coordinate = (c: FiguresOutput["coordinates"][number]) => ({ point: cell(c.point, FIGURE_LIMITS.name), northing: printed(c.northing, 24), easting: printed(c.easting, 24), clear: c.clear });
+  const theirs = new Map<string, ReturnType<typeof coordinate>>();
+  for (const c of (second?.coordinates ?? []).map(coordinate)) if (c.point && c.northing && c.easting && !theirs.has(squash(c.point))) theirs.set(squash(c.point), c);
+  const coordinates: Coordinate[] = [];
+  const had = new Set<string>();
+  for (const c of first.coordinates.map(coordinate)) {
+    if (!c.point || !c.northing || !c.easting || had.has(squash(c.point))) continue;
+    had.add(squash(c.point));
+    const o = theirs.get(squash(c.point));
+    const differs = o ? { ...(tight(o.northing) !== tight(c.northing) ? { northing: o.northing } : {}), ...(tight(o.easting) !== tight(c.easting) ? { easting: o.easting } : {}) } : {};
+    coordinates.push({ ...c, clear: o ? worse(c.clear, o.clear) : c.clear, ...(Object.keys(differs).length > 0 ? { other: differs } : {}), ...(second && !o ? { once: true } : {}) });
+  }
+  for (const [k, c] of theirs) if (!had.has(k)) coordinates.push({ ...c, once: true });
+  const questions = [...new Set([...first.questions, ...(second?.questions ?? [])].map((q) => oneLine(q).replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean))].slice(0, 8);
+  // Agreed on its unit by both copies even where they word it differently ("metres", "Metres."): then nothing is kept beside it.
+  const unitOther = unit !== null ? undefined : u.other;
   return {
-    record: { at, reads: second ? 2 : 1, unit: unitFromPrinted(unitPrinted), unitPrinted, north, scale, lots, coordinates },
+    record: {
+      at,
+      reads: second ? 2 : 1,
+      unit,
+      unitPrinted: u.said,
+      ...(unitOther !== undefined ? { unitOther } : {}),
+      north: north.said,
+      ...(north.other !== undefined ? { northOther: north.other } : {}),
+      scale: scale.said,
+      ...(scale.other !== undefined ? { scaleOther: scale.other } : {}),
+      lots,
+      coordinates: coordinates.slice(0, FIGURE_LIMITS.coordinates),
+      ...(dropped.length > 0 ? { notes: dropped.slice(0, FIGURE_LIMITS.notes).map((s) => s.slice(0, 300)) } : {}),
+      ...(questions.length > 0 ? { questions } : {}),
+    },
     dropped,
     questions,
   };
@@ -400,8 +485,10 @@ export interface LotCheck {
   corners: CornerNames;
   /** The unit none of its distances could be read without, when it isn't known yet. */
   needsUnit: boolean;
-  /** Whether a plan can be drawn from it: every side read, corner to corner, back to the start. */
+  /** Whether a plan can be drawn from it: every side read, corner to corner, back to the start, and no side crossing another. */
   drawable: boolean;
+  /** Its sides cross each other or enclose nothing as the figures stand. */
+  crosses: boolean;
   perimeterM: number | null;
   /** How far the figures miss returning to the start, and the most the rounding of the printed figures could explain. */
   misclosure: { dE: number; dN: number; linear: number; ratio: number | null; roundingM: number } | null;
@@ -471,7 +558,8 @@ export function blunderHint(sides: readonly Side[], miss: { dE: number; dN: numb
 /** One lot, worked out from its own figures. `unit` is the record's, for distances without their own. */
 export function checkLot(lot: FigureLot, unit: FigureUnit | null, prefix = ""): LotCheck {
   const corners = cornerNames(lot, prefix);
-  const differing = lot.legs.reduce((sum, g) => sum + (g.other?.bearing !== undefined ? 1 : 0) + (g.other?.distance !== undefined ? 1 : 0), 0) + (lot.otherExtent !== undefined ? 1 : 0);
+  // A side the surveyor compared with the paper is settled: what the other copy read for it no longer counts as a difference.
+  const differing = lot.legs.reduce((sum, g) => sum + (g.checked ? 0 : (["bearing", "distance", "from", "to"] as const).filter((k) => g.other?.[k] !== undefined).length), 0) + (lot.otherExtent !== undefined ? 1 : 0);
   const unclear = lot.legs.filter((g) => g.clear !== "clear" && !g.checked).length;
   const read = lot.legs.map((g) => sideOf(g, unit));
   const needsUnit = read.some((s) => s === "unit");
@@ -485,6 +573,7 @@ export function checkLot(lot: FigureLot, unit: FigureUnit | null, prefix = ""): 
     corners,
     needsUnit,
     drawable: false,
+    crosses: false,
     perimeterM: null,
     misclosure: null,
     closes: null,
@@ -495,7 +584,14 @@ export function checkLot(lot: FigureLot, unit: FigureUnit | null, prefix = ""): 
     shape: null,
   };
   if (!corners.ok || needsUnit || unread > 0) return base;
-  const sides = read as Side[];
+  // A plan that prints every bearing's seconds as 00 has rounded them to the minute, so the most rounding can turn a side is half a
+  // minute, not half a second. Taken no further than that: all minutes at 00 may simply be square corners.
+  const minuteRounded = lot.legs.every((g) => {
+    const groups = g.bearing.match(/\d+(?:\.\d+)?/g) ?? [];
+    return groups.length >= 3 && Number(groups[2]) === 0;
+  });
+  const halfMinute = ((0.5 / 60) * Math.PI) / 180;
+  const sides = (read as Side[]).map((s) => (minuteRounded ? { ...s, halfAngle: Math.max(s.halfAngle, halfMinute) } : s));
   const perimeterM = sides.reduce((sum, s) => sum + s.metres, 0);
   const dE = sides.reduce((sum, s) => sum + s.dE, 0);
   const dN = sides.reduce((sum, s) => sum + s.dN, 0);
@@ -519,34 +615,40 @@ export function checkLot(lot: FigureLot, unit: FigureUnit | null, prefix = ""): 
     twice += a.e * b.n - b.e * a.n;
   }
   const areaM2 = Math.abs(twice) / 2;
-  return {
-    ...base,
-    drawable: true,
-    perimeterM,
-    misclosure: { dE, dN, linear, ratio: linear < 1e-9 ? null : perimeterM / linear, roundingM },
-    closes,
-    areaM2,
-    areaDiffPct: stated && stated.m2 > 0 ? (Math.abs(areaM2 - stated.m2) / stated.m2) * 100 : null,
-    hint: closes === "beyond_rounding" ? blunderHint(sides, { dE, dN }, roundingM) : null,
-    shape,
-  };
+  const measured: Pick<LotCheck, "perimeterM" | "misclosure" | "closes" | "hint" | "shape"> = { perimeterM, misclosure: { dE, dN, linear, ratio: linear < 1e-9 ? null : perimeterM / linear, roundingM }, closes, hint: closes === "beyond_rounding" ? blunderHint(sides, { dE, dN }, roundingM) : null, shape };
+  // The rule the plan itself draws a lot by (geometry.ts): sides that cross, or enclose nothing, make no lot, and no area is claimed.
+  if (!ringUsable(shape)) return { ...base, ...measured, crosses: true };
+  return { ...base, drawable: true, ...measured, areaM2, areaDiffPct: stated && stated.m2 > 0 ? (Math.abs(areaM2 - stated.m2) / stated.m2) * 100 : null };
 }
+
+/** The name a lot goes by wherever it is spoken of: its own, or its place in the record when the plan gives it none. */
+export const lotName = (record: Pick<FiguresRecord, "lots">, index: number): string => lotTitle(record.lots[index]!) || String(index + 1);
 
 /** Every lot of a record, checked: unnamed corners are numbered with the lot's name in front when the record has more than one lot. */
 export function checkFigures(record: FiguresRecord): LotCheck[] {
   return record.lots.map((lot, i) => checkLot(lot, record.unit, cornerPrefix(record, i)));
 }
 
-const cornerPrefix = (record: FiguresRecord, index: number): string => (record.lots.length > 1 ? `${lotTitle(record.lots[index]!) || `L${index + 1}`}-` : "");
+/** A short mark in front of made-up corner numbers, so two unnamed lots' corners stay apart and a point's name stays short. */
+const cornerPrefix = (record: FiguresRecord, index: number): string => {
+  if (record.lots.length <= 1) return "";
+  const title = lotTitle(record.lots[index]!);
+  return `${title && title.length <= 8 ? title : `L${index + 1}`}-`;
+};
+
+export const CROSSES_WHY = "Its sides cross each other or enclose nothing as the figures stand, so no lot can be drawn through them: a bearing is misread, or the sides are out of order.";
 
 export type FieldBookFromFigures =
-  | { ok: true; text: string; drawn: string[]; leftOut: { lot: string; why: string }[]; assumedStart: true }
+  | { ok: true; text: string; drawn: string[]; /** Each lot written: the name it is called by, and the label and letter its `lot` line carries. */ lots: { name: string; label: string; sup: string }[]; leftOut: { lot: string; why: string }[]; /** What to check about how lots were set beside each other. */ joined: string[]; assumedStart: true }
   | { ok: false; why: string };
 
 /**
  * The chosen lots as a Farbaek field book. The first starts at an assumed point; each later lot starts from a corner an earlier one
- * reached, so two lots only ever sit together where the old plan's own corner names join them. A lot that shares no named corner is
- * left out and said, never placed by guess. Each lot ends with its `lot` line, so the plan draws it by its own name.
+ * reached, so two lots only ever sit together where the old plan's own corner names join them, and only where their figures agree:
+ * every other corner the two share must fall, by this lot's own figures, where the earlier lot's put it, within the rounding of the
+ * figures. A lot whose shared corners don't (two lots that each number their corners from 1, or a shared side given two ways) is
+ * left out and said, as is one that shares no corner: never placed by guess. Each lot ends with its `lot` line, so the plan draws it
+ * by its own name.
  */
 export function figuresFieldBook(record: FiguresRecord, pick: readonly number[], said: { plan: string; sources: readonly string[] }): FieldBookFromFigures {
   const checks = checkFigures(record);
@@ -554,47 +656,90 @@ export function figuresFieldBook(record: FiguresRecord, pick: readonly number[],
   if (chosen.length === 0) return { ok: false, why: "Choose at least one lot to draw." };
   const lines: string[] = [];
   const drawn: string[] = [];
+  const stated: { name: string; label: string; sup: string }[] = [];
+  const done: number[] = [];
   const leftOut: { lot: string; why: string }[] = [];
-  const known = new Set<string>();
+  const joined: string[] = [];
+  /** Each corner placed so far: metres east and north of the assumed start by the figures, the most their rounding could have moved it, its spelling, and the lot that placed it. */
+  const placed = new Map<string, { e: number; n: number; tol: number; name: string; lot: string }>();
   const rings: string[] = [];
-  const one = (s: string) => strip(s).replace(/[\r\n]+/g, " ").trim();
+  const one = (s: string) => oneLine(s).trim();
   for (const index of chosen) {
     const lot = record.lots[index]!;
     const check = checks[index]!;
-    const name = lotTitle(lot) || "1";
-    if (!check.drawable || !check.corners.ok) {
-      leftOut.push({ lot: name, why: !check.corners.ok ? check.corners.why : check.needsUnit ? "The unit of its distances isn't known yet." : "A side has no bearing or distance Farbaek can read for certain." });
+    const name = lotName(record, index);
+    if (drawn.some((d) => squash(d) === squash(name))) {
+      leftOut.push({ lot: name, why: "A lot drawn before it carries the same name." });
       continue;
     }
-    const names = check.corners.names;
+    if (!check.drawable || !check.corners.ok || !check.shape || !check.misclosure) {
+      leftOut.push({ lot: name, why: !check.corners.ok ? check.corners.why : check.needsUnit ? "The unit of its distances isn't known yet." : check.crosses ? CROSSES_WHY : "A side has no bearing or distance Farbaek can read for certain." });
+      continue;
+    }
+    const names = check.corners.names.map((c) => cell(c, 32));
+    const n = names.length;
+    const shape = check.shape;
+    const miss = check.misclosure;
+    const shared = names.flatMap((c, i) => (placed.has(squash(c)) ? [i] : []));
     let start = 0;
-    if (known.size === 0) {
-      lines.push(`start,${names[0]},${ASSUMED_START.n},${ASSUMED_START.e}`);
-      known.add(squash(names[0]!));
-    } else {
-      start = names.findIndex((c) => known.has(squash(c)));
-      if (start < 0) {
+    let origin = { e: 0, n: 0, tol: 0, lot: name };
+    if (placed.size > 0) {
+      if (shared.length === 0) {
         leftOut.push({ lot: name, why: "It shares no named corner with a lot drawn before it, so the figures don't say where it sits beside them. Draw it as its own plan." });
         continue;
       }
+      start = shared[0]!;
+      origin = placed.get(squash(names[start]!))!;
     }
-    lines.push(`# Lot ${name}${lot.extent ? `, extent as printed: ${one(lot.extent)}` : ""}`);
-    for (let k = 0; k < names.length; k++) {
-      const i = (start + k) % names.length;
+    // Where this lot's own figures put a corner, run from the corner it starts at as the field book runs them: round past the last
+    // corner, the lot's own miss comes with it.
+    const at = (i: number) => ({
+      e: origin.e + shape[i]!.e - shape[start]!.e + (i < start ? miss.dE : 0),
+      n: origin.n + shape[i]!.n - shape[start]!.n + (i < start ? miss.dN : 0),
+    });
+    const tol = origin.tol + miss.roundingM;
+    const misfit = shared
+      .filter((i) => i !== start)
+      .map((i) => {
+        const p = placed.get(squash(names[i]!))!;
+        const q = at(i);
+        return { i, lot: p.lot, by: Math.hypot(q.e - p.e, q.n - p.n), allowed: p.tol + tol };
+      })
+      .find((m) => m.by > m.allowed + 1e-9);
+    if (misfit) {
+      leftOut.push({
+        lot: name,
+        why: `Its figures put corner ${names[misfit.i]} ${misfit.by.toFixed(3)} m from where lot ${misfit.lot}'s figures put the corner of that name, more than the rounding of the figures explains (${misfit.allowed.toFixed(3)} m). Either the two lots name their corners separately, or a figure differs between them. Draw it as its own plan.`,
+      });
+      continue;
+    }
+    if (placed.size > 0 && shared.length === 1) joined.push(`Lot ${name} is set beside lot ${origin.lot} by the one corner name they share (${names[start]}). The figures can't confirm it is the same corner: check it on the paper.`);
+    if (placed.size === 0) {
+      lines.push(`start,${names[0]},${ASSUMED_START.n},${ASSUMED_START.e}`);
+      placed.set(squash(names[0]!), { e: 0, n: 0, tol: 0, name: names[0]!, lot: name });
+    }
+    // A corner an earlier lot placed is written as that lot spells it: the import knows a point by its exact name.
+    const spelled = (i: number) => placed.get(squash(names[i]!))?.name ?? names[i]!;
+    lines.push(`# Lot ${one(name)}${lot.extent ? `, extent as printed: ${one(lot.extent)}` : ""}`);
+    for (let k = 0; k < n; k++) {
+      const i = (start + k) % n;
+      const j = (i + 1) % n;
       const leg = lot.legs[i]!;
       const d = readDistance(leg.distance)!;
       const u = d.unit ?? record.unit!;
       const metres = u === "metre" ? String(d.value) : String(Number((d.value * UNIT_METRES[u]).toFixed(6)));
-      const to = names[(i + 1) % names.length]!;
       if (u !== "metre") lines.push(`# as printed: ${one(leg.distance)}${d.unit ? "" : ` ${UNIT_WORDS[u]}`}`);
-      lines.push(`leg,${names[i]},${to},${bearingCell(leg.bearing)},${metres},`);
-      known.add(squash(to));
+      lines.push(`leg,${spelled(i)},${spelled(j)},${bearingCell(leg.bearing)},${metres},`);
+      if (!placed.has(squash(names[j]!))) placed.set(squash(names[j]!), { ...at(j), tol, name: names[j]!, lot: name });
     }
-    rings.push(`lot,${cell(lot.label, 40) || "1"},${cell(lot.sup, 6)},${names.join(",")}`);
+    const stating = { name, label: cell(lot.label, 40) || String(index + 1), sup: cell(lot.sup, 6) };
+    rings.push(`lot,${stating.label},${stating.sup},${names.map((_, i) => spelled(i)).join(",")}`);
     drawn.push(name);
+    stated.push(stating);
+    done.push(index);
   }
   if (drawn.length === 0) return { ok: false, why: leftOut[0]?.why ?? "None of the chosen lots can be drawn from its figures yet." };
-  const units = [...new Set(chosen.flatMap((i) => record.lots[i]!.legs.map((g) => readDistance(g.distance)?.unit ?? record.unit)).filter((u): u is FigureUnit => u !== null && u !== "metre"))];
+  const units = [...new Set(done.flatMap((i) => record.lots[i]!.legs.map((g) => readDistance(g.distance)?.unit ?? record.unit)).filter((u): u is FigureUnit => u !== null && u !== "metre"))];
   const head = [
     FIELDBOOK_HEADER,
     `# Copied from an old plan${said.plan ? ` (${one(said.plan)})` : ""}${said.sources.length > 0 ? `, read from ${said.sources.map(one).join(", ")}` : ""}. The figures are the old plan's, not a new survey's.`,
@@ -602,10 +747,49 @@ export function figuresFieldBook(record: FiguresRecord, pick: readonly number[],
     ...units.map((u) => `# Distances printed in ${UNIT_WORDS[u]} are written here in metres (1 ${u} = ${UNIT_METRES[u]} m).`),
     `# The first corner is an assumed point on local coordinates: these figures give the land's shape, not its place on a grid.`,
   ];
-  return { ok: true, text: [...head, ...lines, ...rings].join("\n") + "\n", drawn, leftOut, assumedStart: true };
+  return { ok: true, text: [...head, ...lines, ...rings].join("\n") + "\n", drawn, lots: stated, leftOut, joined, assumedStart: true };
 }
 
-/** The coordinates an old plan lists, as a points file the surveyor can import under the grid they confirm. Record only: nothing draws from it by itself. */
+/**
+ * The figures a save from the browser may put on the plan's record, given the ones stored. Only the server's own drawing says a plan
+ * was drawn from them, so a save never sets that. Once a plan was drawn, the figures stay as they were then, since the plan's points
+ * came from them: a save may only tick or untick a side as compared with the paper.
+ */
+export function figuresOnSave(stored: FiguresRecord | undefined, sent: FiguresRecord | undefined): FiguresRecord | undefined {
+  if (stored?.drawn) {
+    return {
+      ...stored,
+      lots: stored.lots.map((lot, i) => {
+        const theirs = sent?.lots[i];
+        if (!theirs || theirs.legs.length !== lot.legs.length) return lot;
+        return {
+          ...lot,
+          legs: lot.legs.map((g, j) => {
+            const next = { ...g };
+            delete next.checked;
+            return theirs.legs[j]!.checked === true ? { ...next, checked: true as const } : next;
+          }),
+        };
+      }),
+    };
+  }
+  if (!sent) return undefined;
+  const next = { ...sent };
+  delete next.drawn;
+  return next;
+}
+
+/**
+ * The listed coordinates fit to go in a file: both copies give them the same, the reader saw every figure plainly, and each is a
+ * plain figure. The rest stay on the screen for the surveyor to type from the paper: a file carries no doubt with it.
+ */
+export function coordinatesForFile(record: FiguresRecord): { rows: FiguresRecord["coordinates"]; held: number } {
+  const plain = (s: string) => /^\d{1,9}(?:\.\d{1,6})?$/.test(s.trim());
+  const rows = record.coordinates.filter((c) => c.clear === "clear" && !c.other && !c.once && plain(c.northing) && plain(c.easting) && cell(c.point, 32) !== "");
+  return { rows, held: record.coordinates.length - rows.length };
+}
+
+/** Those coordinates as a points file the surveyor can import under the grid they confirm. Record only: nothing draws from it by itself. */
 export function coordinatesCsv(record: FiguresRecord): string {
-  return ["point,northing,easting", ...record.coordinates.map((c) => `${c.point.replace(/,/g, " ")},${c.northing.replace(/,/g, "")},${c.easting.replace(/,/g, "")}`)].join("\n") + "\n";
+  return ["point,northing,easting", ...coordinatesForFile(record).rows.map((c) => `${cell(c.point, 32)},${c.northing.trim()},${c.easting.trim()}`)].join("\n") + "\n";
 }

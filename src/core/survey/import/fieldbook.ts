@@ -35,7 +35,9 @@ export const FIELDBOOK_ENGINE = "fieldbook/1.1.0";
 export function looksLikeFieldBook(text: string): boolean {
   if (text.trimStart().startsWith(FIELDBOOK_HEADER)) return true;
   const first = numberedLines(text).map((l) => l.text.trim()).find((t) => t !== "" && !t.startsWith("#"));
-  return /^(?:start|leg|lot)\s*,/i.test(first ?? "");
+  // A file with no header is a field book by its first line: a start or a leg. A `lot` line alone doesn't say so, since a points
+  // file may head its first column "Lot".
+  return /^(?:start|leg)\s*,/i.test(first ?? "");
 }
 
 export interface FieldBookCheck {
@@ -191,10 +193,15 @@ export function parseFieldBook(text: string, known: readonly { pointId: string; 
   // A lot line names points this field book or the project knows: anything else is an error, never a lot through fewer corners.
   if (stated.length > FIELDBOOK_LOTS.lots) issues.push({ code: "WRONG_COLUMN_COUNT", severity: "error", line: stated[FIELDBOOK_LOTS.lots]!.line, message: `A field book states up to ${FIELDBOOK_LOTS.lots} lots.` });
   const lots: FieldBookLot[] = [];
+  const named = new Set<string>();
   for (const lot of stated.slice(0, FIELDBOOK_LOTS.lots)) {
     const unknown = lot.corners.filter((id) => !at.has(id));
-    const problem =
-      lot.label.length > FIELDBOOK_LOTS.label || lot.sup.length > FIELDBOOK_LOTS.sup || hasInvisible(lot.label) || hasInvisible(lot.sup)
+    const name = `${lot.label}\u0000${lot.sup}`.toLowerCase();
+    const twice = named.has(name);
+    named.add(name);
+    const problem = twice
+      ? "a lot of that name is stated on an earlier line"
+      : lot.label.length > FIELDBOOK_LOTS.label || lot.sup.length > FIELDBOOK_LOTS.sup || hasInvisible(lot.label) || hasInvisible(lot.sup)
         ? "its name is too long, or holds characters that can't be seen"
         : lot.corners.length < 3
           ? "a lot needs at least three corners"

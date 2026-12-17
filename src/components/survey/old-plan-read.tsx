@@ -11,8 +11,8 @@ import { useMemo, useState, useTransition } from "react";
 import { editableKey, itemWords, withEdits } from "@/core/survey/ai-draft";
 import type { SurveyDocument } from "@/core/survey/document";
 import { itemOf } from "@/core/survey/exceptions";
-import { TRUST_LEVELS, TRUST_WORDS, detailsTrust, trustCounts, trustSentence, type Trust, type TrustLevel } from "@/core/survey/oldplan/trust";
-import { partBox, sourcesSentence, whereDetail, type Where } from "@/core/survey/oldplan/where";
+import { TRUST_LEVELS, TRUST_WORDS, detailsTrust, trustCounts, waitingSentence, type Trust, type TrustLevel } from "@/core/survey/oldplan/trust";
+import { partBox, sourcesSentence, unusedScans, whereDetail, type Where } from "@/core/survey/oldplan/where";
 import { confirmSurveyItemAction, forgetKeptScansFormAction, saveSurveyDrawingAction } from "@/app/app/survey/actions";
 import { Card, CardTitle } from "@/components/app/primitives";
 import { buttonClasses } from "@/components/ui/button";
@@ -73,7 +73,10 @@ export function ScanSpot({ projectId, where, kept }: { projectId: string; where:
 }
 
 /** How the kept scans stand, with the way to remove them. */
-export function KeptScans({ projectId, kept, listed, off }: { projectId: string; kept: readonly KeptScanInfo[]; listed: number; off: string | null }) {
+export function KeptScans({ projectId, kept, sources, off }: { projectId: string; kept: readonly KeptScanInfo[]; /** The scans the plan's record names. */ sources: readonly { sha256: string }[]; off: string | null }) {
+  const listed = sources.length;
+  // Kept for a read that was never put on the plan: said, so a deed isn't kept without anybody knowing why.
+  const unused = unusedScans(kept.map((k) => k.sha256), sources).length;
   if (kept.length === 0) {
     return listed > 0 ? <p className="text-sm text-ink-3">The scans weren&apos;t kept, so they can&apos;t be shown here. Each detail keeps its words as printed and where on the page they were.</p> : null;
   }
@@ -81,6 +84,7 @@ export function KeptScans({ projectId, kept, listed, off }: { projectId: string;
     <div className="grid gap-2">
       <p className="text-sm text-ink-2">
         {kept.length === 1 ? "1 scan is" : `${kept.length} scans are`} kept with this plan ({megabytes(kept.reduce((sum, k) => sum + k.sizeBytes, 0))}), so everyone in this workspace can see what each detail was read from.
+        {unused > 0 ? ` ${unused === kept.length ? (unused === 1 ? "It is" : "They are") : `${unused} of them ${unused === 1 ? "is" : "are"}`} from a read that wasn't put on the plan.` : ""}
       </p>
       <ConfirmAction
         action={forgetKeptScansFormAction}
@@ -163,9 +167,9 @@ export function OldPlanDetails({ projectId, baseVersion, document: doc, kept, of
       <p className="mt-1 text-sm text-ink-2">
         {sourcesSentence(sources)} {waiting.length > 0 ? "Compare each detail with the paper, then confirm it or change its words. Nothing read is taken as right until you do." : rows.length > 0 ? "You have confirmed every detail read from it." : ""}
       </p>
-      {waiting.length > 0 ? <p className="mt-2 text-sm text-ink">{trustSentence(counts, "detail to confirm", "details to confirm")}</p> : null}
+      {waiting.length > 0 ? <p className="mt-2 text-sm text-ink">{waitingSentence(counts)}</p> : null}
       <div className="mt-3">
-        <KeptScans projectId={projectId} kept={kept} listed={sources.length} off={off} />
+        <KeptScans projectId={projectId} kept={kept} sources={sources} off={off} />
       </div>
 
       {rows.length > 0 ? (

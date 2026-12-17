@@ -27,7 +27,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ pro
       "content-security-policy": pdf ? "frame-ancestors 'self'" : "sandbox; default-src 'none'",
       "cross-origin-resource-policy": "same-origin",
       "referrer-policy": "no-referrer",
-      "cache-control": "private, max-age=300",
+      // A deed is somebody's personal paper: once the scans are removed, or the person signs out, no copy stays in the browser.
+      "cache-control": "private, no-store",
     },
   });
 }

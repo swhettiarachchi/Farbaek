@@ -10,12 +10,12 @@ import { itemLabel } from "@/core/survey/compare";
 import { lotName, type SurveyDocument } from "@/core/survey/document";
 import { bringBack, keepReview } from "@/core/survey/kept-review";
 import { figuresSentence } from "@/core/survey/oldplan/start";
-import { detailsTrust, trustCounts, trustSentence, type Trust } from "@/core/survey/oldplan/trust";
+import { detailsTrust, trustCounts, waitingSentence, type Trust } from "@/core/survey/oldplan/trust";
 import { figuresCount, whereDetail } from "@/core/survey/oldplan/where";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { buildPlan } from "@/core/survey/view";
 import { draftSurveyPlanAction, readOldPlanAction, type SurveyDraftState } from "@/app/app/survey/ai-actions";
-import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
+import { forgetUnusedScansAction, saveSurveyDrawingAction } from "@/app/app/survey/actions";
 import { Card, CardTitle } from "@/components/app/primitives";
 import { ReportResult } from "@/components/tasks/report-result";
 import { buttonClasses } from "@/components/ui/button";
@@ -41,6 +41,8 @@ export interface DraftPanelProps {
   points: SurveyPoint[];
   crsId: string;
   crsConfirmation: string | null;
+  /** The project's points were worked out from an old plan's figures (the server's record of the import). */
+  pointsFromOldPlan?: boolean;
   /** Why drafting from a description is off, or null when it works. */
   draftOff: string | null;
   /** Why reading a photo is off, or null when it works. */
@@ -191,7 +193,7 @@ export function DraftPanel(props: DraftPanelProps) {
 
   const review = useMemo(() => ({ removed, confirmed, adopted, redraw }), [removed, confirmed, adopted, redraw]);
   const proposal = useMemo(() => (result ? withEdits(applyReview(props.document, result, review), edits) : null), [result, props.document, review, edits]);
-  const preview = useMemo(() => (proposal ? buildPlan({ points: props.points, document: proposal, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: null, approval: null }) : null), [proposal, props.points, props.crsId, props.crsConfirmation]);
+  const preview = useMemo(() => (proposal ? buildPlan({ points: props.points, document: proposal, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: null, approval: null, pointsFromOldPlan: props.pointsFromOldPlan === true }) : null), [proposal, props.points, props.crsId, props.crsConfirmation, props.pointsFromOldPlan]);
 
   const take = (r: SurveyDraftState) => {
     if (r.status === "error") return setError(r.message);
@@ -235,6 +237,8 @@ export function DraftPanel(props: DraftPanelProps) {
       const form = new FormData();
       form.set("projectId", props.projectId);
       form.set("baseVersion", String(props.baseVersion));
+      // The press on "Read" under the line that says where the scans go is the say-so.
+      form.set("consent", "yes");
       if (figures) form.set("figures", "yes");
       if (keep && props.canKeepScans) form.set("keep", "yes");
       // Under the surveyor's own file names, so the plan can say which scan each detail was read from.
@@ -321,6 +325,8 @@ export function DraftPanel(props: DraftPanelProps) {
   const figuresSaid = result?.figures ? figuresSentence(result.figures) : newFigures && readFigures ? figuresSentence({ reads: readFigures.reads === 2 ? 2 : 1, ...figuresCount(readFigures), replaces: false, dropped: [], questions: [] }) : "";
 
   const discard = () => {
+    // A read that is thrown away takes its kept scans with it: none stays for a read that isn't on the plan.
+    if (result?.scansKept === true) void forgetUnusedScansAction({ projectId: props.projectId }).catch(() => null);
     settled.current = true;
     if (keptAt) void serial(writes, () => unstage(keptAt));
     setBroughtBack(false);
@@ -355,7 +361,7 @@ export function DraftPanel(props: DraftPanelProps) {
     const page = preview?.sheet.pages[0];
     // How sure each detail's read is, from tested rules, and where on which scan it was read (stage 360).
     const trust: Map<string, Trust> = fromPhoto ? detailsTrust(proposal) : new Map();
-    const trustSaid = trustSentence(trustCounts(items.flatMap((a) => (trust.has(a.key) && proposal.provenance[a.key]?.reviewed !== true ? [trust.get(a.key)!] : []))), "detail to check", "details to check");
+    const trustSaid = waitingSentence(trustCounts(items.flatMap((a) => (trust.has(a.key) && proposal.provenance[a.key]?.reviewed !== true ? [trust.get(a.key)!] : []))));
     const row = (a: AcceptedItem) => {
       const checked = proposal.provenance[a.key]?.reviewed === true;
       const sure = trust.get(a.key);

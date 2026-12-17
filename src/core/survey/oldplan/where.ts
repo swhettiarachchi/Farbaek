@@ -18,6 +18,12 @@ export const PART_WORDS: Record<PagePart, string> = {
   whole: "whole page",
 };
 
+/** The kept scans, by their hashes, that no source on the plan's record names: the scans of a read that was never put on the plan. */
+export function unusedScans(kept: readonly string[], sources: readonly { sha256: string }[]): string[] {
+  const named = new Set(sources.map((s) => s.sha256));
+  return [...new Set(kept)].filter((h) => !named.has(h)).slice(0, 24);
+}
+
 /** The part as a box on the page, in hundredths of its width and height from the top left. The whole page has no box. */
 export function partBox(part: PagePart): { x: number; y: number; w: number; h: number } | null {
   if (part === "whole") return null;

@@ -189,3 +189,25 @@ export function interiorAngles(ring: Ring): number[] {
     return ccw ? turn : 360 - turn;
   });
 }
+
+/** Whether any two legs of a ring cross or touch, stopping at the first (the full list grows with the square of the corners). */
+export function ringCrosses(ring: readonly Point[]): boolean {
+  const n = ring.length;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % n]!;
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      if (segmentsIntersect(a, b, ring[j]!, ring[(j + 1) % n]!)) return true;
+    }
+    // A leg running straight back over the one before it.
+    const c = ring[(i + 2) % n]!;
+    if (distance(a, b) > 0.0005 && distance(b, c) > 0.0005 && (pointSegmentDistance(c, a, b) <= 0.0005 || pointSegmentDistance(a, b, c) <= 0.0005)) return true;
+  }
+  return false;
+}
+
+/** A ring usable as a lot: three or more corners, an area, no leg crossing another. */
+export function ringUsable(local: readonly Point[]): boolean {
+  return local.length >= 3 && area(local) > 0.01 && !ringCrosses(local);
+}

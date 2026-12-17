@@ -67,3 +67,17 @@ describe("the field book", () => {
     expect(looksLikeFieldBook("1,700004.21,450012.345,21.43,CP")).toBe(false);
   });
 });
+
+describe("what counts as a field book, and a lot stated once", () => {
+  it("doesn't take a points file headed Lot for a field book", () => {
+    expect(looksLikeFieldBook("Lot,Easting,Northing\nA,1,2")).toBe(false);
+    expect(looksLikeFieldBook("start,1,1000,1000\nleg,1,2,90 00 00,30,")).toBe(true);
+  });
+
+  it("refuses a lot stated twice", () => {
+    const text = ["# Farbaek field book: bearings and distances, unadjusted", "start,1,1000,1000", "leg,1,2,90 00 00,30,", "leg,2,3,180 00 00,20,", "leg,3,4,270 00 00,30,", "lot,X,,1,2,3,4", "lot,x,,1,2,3,4"].join("\n");
+    const r = parseFieldBook(text);
+    expect(r.issues.filter((i) => i.severity === "error").map((i) => i.message)).toEqual(["Line 7: a lot of that name is stated on an earlier line."]);
+    expect(r.lots).toHaveLength(1);
+  });
+});

@@ -9,15 +9,18 @@ import { emptyDocument } from "../document";
 import { fieldBookLots, parseFieldBook } from "../import/fieldbook";
 import type { SurveyPoint } from "../parcel";
 import {
+  CROSSES_WHY,
   FiguresOutputSchema,
   UNIT_METRES,
   bearingHalfUnit,
   checkFigures,
   checkLot,
   coordinatesCsv,
+  coordinatesForFile,
   cornerNames,
   figuresFieldBook,
   figuresRecordSchema,
+  lotName,
   mergeFigures,
   readBearing,
   readDistance,
@@ -373,8 +376,21 @@ describe("the figures as a field book the tested import reads", () => {
   });
 
   it("writes a listed coordinate table as a points file, for the surveyor to import under the grid they confirm", () => {
-    const rec = mergeFigures(out([], { coordinates: [{ point: "A", northing: "512,345.67", easting: "498 765.43", clear: "clear" }] }), null, AT).record;
-    expect(coordinatesCsv(rec)).toBe("point,northing,easting\nA,512 345.67,498 765.43\n");
+    // A plain figure the reader saw clearly goes in the file. One that could be read two ways, or was faint, stays on the screen.
+    const rec = mergeFigures(
+      out([], {
+        coordinates: [
+          { point: "A", northing: "512345.67", easting: "498765.43", clear: "clear" },
+          { point: "B", northing: "512,345.67", easting: "498 765.43", clear: "clear" },
+          { point: "C", northing: "512345.67", easting: "498765.43", clear: "partly" },
+        ],
+      }),
+      null,
+      AT,
+    ).record;
+    expect(rec.coordinates[1]).toMatchObject({ northing: "512,345.67", easting: "498 765.43" });
+    expect(coordinatesCsv(rec)).toBe("point,northing,easting\nA,512345.67,498765.43\n");
+    expect(coordinatesForFile(rec).held).toBe(2);
   });
 });
 
@@ -409,5 +425,172 @@ describe("the field book's lot line", () => {
     expect(drafted.notDrawn[0]).toContain("No lot X");
     // The same points with boundary-mark codes and no stated ring are still drawn the old way.
     expect(autoDraft({ points: pts, document: emptyDocument() }).document.lots).toHaveLength(1);
+  });
+});
+
+describe("two copies that disagree are never settled silently", () => {
+  const twice = (a: Partial<FiguresOutput>, b: Partial<FiguresOutput>) => mergeFigures(out([lotOut("X", RECTANGLE)], a), out([lotOut("X", RECTANGLE)], b), AT).record;
+
+  it("takes the unit as read only where every copy names the same one", () => {
+    expect(twice({ distanceUnit: "metres" }, { distanceUnit: "links" })).toMatchObject({ unit: null, unitPrinted: "metres", unitOther: "links" });
+    expect(twice({ distanceUnit: "" }, { distanceUnit: "links" })).toMatchObject({ unit: null, unitPrinted: "links", unitOther: "" });
+    expect(twice({ distanceUnit: "metres" }, { distanceUnit: "" })).toMatchObject({ unit: null, unitPrinted: "metres", unitOther: "" });
+    const agreed = twice({ distanceUnit: "metres" }, { distanceUnit: "Metres." });
+    expect(agreed.unit).toBe("metre");
+    expect(agreed.unitOther).toBeUndefined();
+    expect(mergeFigures(out([lotOut("X", RECTANGLE)], { distanceUnit: "links" }), null, AT).record.unit).toBe("link");
+    // Until the unit is known, nothing is worked out: the same lot is 600 m2 in metres and 24.3 m2 in links.
+    expect(checkFigures(twice({ distanceUnit: "metres" }, { distanceUnit: "links" }))[0]).toMatchObject({ needsUnit: true, drawable: false, areaM2: null });
+  });
+
+  it("names a unit only from a plain statement of it", () => {
+    for (const [words, unit] of [["metres", "metre"], ["Distances in links", "link"], ["All measurements are in feet.", "foot"], ["m", "metre"], ["Chains", "chain"]] as const) expect(unitFromPrinted(words)).toBe(unit);
+    for (const words of ["No unit printed; probably links", "not in metres", "Bearings from M.N.", "Scale 1 chain to an inch", "1 cm = 5 m", "metres and links", ""]) expect(unitFromPrinted(words)).toBeNull();
+    // A 1 read as an l is not a unit.
+    expect(readDistance("24.35l")).toBeNull();
+  });
+
+  it("keeps the other copy's north and scale beside the first's", () => {
+    const r = twice({ north: "Grid North", scale: "1:500" }, { north: "Magnetic North", scale: "1:500" });
+    expect(r).toMatchObject({ north: "Grid North", northOther: "Magnetic North", scale: "1:500" });
+    expect(r.scaleOther).toBeUndefined();
+  });
+
+  it("sees an extent that differs only in its decimal point", () => {
+    const pair = (a: string, b: string) => mergeFigures(out([lotOut("X", RECTANGLE, a)]), out([lotOut("X", RECTANGLE, b)]), AT).record.lots[0]!.otherExtent;
+    expect(pair("0 A. 0 R. 23.72 P.", "0 A. 0 R. 2.372 P.")).toBe("0 A. 0 R. 2.372 P.");
+    expect(pair("1.25 Ha", "12.5 Ha")).toBe("12.5 Ha");
+    expect(pair("0.2140 Ha", "02.140 Ha")).toBe("02.140 Ha");
+    // The same land written with other spacing is the same land.
+    expect(pair("0 A. 0 R. 23.72 P.", "0A 0R 23.72P")).toBeUndefined();
+  });
+
+  it("keeps a corner the copies name differently, and counts it until the surveyor settles the side", () => {
+    const b = [RECTANGLE[0]!, { ...RECTANGLE[1]!, to: "7" }, { ...RECTANGLE[2]!, from: "7" }, RECTANGLE[3]!];
+    const r = mergeFigures(out([lotOut("X", RECTANGLE)]), out([lotOut("X", b)]), AT).record;
+    expect(r.lots[0]!.legs[1]!.other).toEqual({ to: "7" });
+    expect(r.lots[0]!.legs[2]!.other).toEqual({ from: "7" });
+    expect(checkFigures(r)[0]!.differing).toBe(2);
+    const ticked = { ...r, lots: [{ ...r.lots[0]!, legs: r.lots[0]!.legs.map((g) => ({ ...g, checked: true })) }] };
+    expect(checkFigures(ticked)[0]!.differing).toBe(0);
+  });
+
+  it("keeps every side either copy found where they count them differently", () => {
+    const r = mergeFigures(out([lotOut("X", RECTANGLE.slice(0, 3))]), out([lotOut("X", RECTANGLE)]), AT).record;
+    expect(r.lots[0]!.legs).toHaveLength(4);
+    expect(r.lots[0]!.otherLegs).toBe(3);
+    expect(r.lots[0]!.legs.every((g) => g.other === undefined)).toBe(true);
+  });
+
+  it("keeps a side with no figures as a side still to read, so a lot never closes across the gap", () => {
+    const bare = RECTANGLE.map((g) => ({ ...g, from: "", to: "" }));
+    const gap = [bare[0]!, bare[1]!, { ...bare[2]!, bearing: "", distance: "" }, bare[3]!];
+    const r = mergeFigures(out([lotOut("X", gap)]), out([lotOut("X", gap)]), AT).record;
+    expect(r.lots[0]!.legs).toHaveLength(4);
+    expect(checkFigures(r)[0]).toMatchObject({ unread: 1, drawable: false, closes: null, areaM2: null });
+    expect(figuresFieldBook(r, [0], { plan: "", sources: [] }).ok).toBe(false);
+  });
+
+  it("keeps a coordinate the copies give differently, or only one found, out of the file", () => {
+    const c = (point: string, northing: string, easting: string) => ({ point, northing, easting, clear: "clear" as const });
+    const r = mergeFigures(out([], { coordinates: [c("A", "512345.67", "498765.43"), c("B", "512300.00", "498700.00")] }), out([], { coordinates: [c("A", "512845.67", "498765.43"), c("B", "512300.00", "498700.00"), c("C", "512200.00", "498600.00")] }), AT).record;
+    expect(r.coordinates.map((x) => [x.point, x.other, x.once])).toEqual([
+      ["A", { northing: "512845.67" }, undefined],
+      ["B", undefined, undefined],
+      ["C", undefined, true],
+    ]);
+    expect(coordinatesForFile(r).held).toBe(2);
+    expect(coordinatesCsv(r)).toBe("point,northing,easting\nB,512300.00,498700.00\n");
+  });
+
+  it("doesn't guess at a comma in a figure, and keeps it as printed", () => {
+    expect(readBearing("90,30")).toBeNull();
+    const r = record([lotOut("X", [leg("1", "2", "90,30", "1,234.50"), ...RECTANGLE.slice(1)], "2,267 m²")]);
+    expect(r.lots[0]!.legs[0]).toMatchObject({ bearing: "90,30", distance: "1,234.50" });
+    expect(r.lots[0]!.extent).toBe("2,267 m²");
+    expect(checkFigures(r)[0]!.unread).toBe(1);
+  });
+});
+
+describe("setting lots beside each other", () => {
+  const said = { plan: "", sources: [] };
+  const SQUARE = [leg("1", "2", "90° 00' 00\"", "10.00"), leg("2", "3", "180° 00' 00\"", "10.00"), leg("3", "4", "270° 00' 00\"", "10.00"), leg("4", "1", "0° 00' 00\"", "10.00")];
+  const errors = (text: string) => parseFieldBook(text).issues.filter((i) => i.severity === "error");
+
+  it("leaves out a lot that numbers its corners from 1 again", () => {
+    const book = figuresFieldBook(record([lotOut("A", RECTANGLE), lotOut("B", SQUARE)]), [0, 1], said);
+    if (!book.ok) throw new Error(book.why);
+    expect(book.drawn).toEqual(["A"]);
+    expect(book.leftOut).toHaveLength(1);
+    expect(book.leftOut[0]!.why).toMatch(/^Its figures put corner 2 20\.000 m from where lot A's figures put the corner of that name, more than the rounding of the figures explains/);
+    expect(book.text).not.toContain("lot,B");
+  });
+
+  it("leaves out a lot whose figures give a shared side another length", () => {
+    const b = [leg("2", "5", "90° 00' 00\"", "10.00"), leg("5", "6", "180° 00' 00\"", "25.00"), leg("6", "3", "270° 00' 00\"", "10.00"), leg("3", "2", "0° 00' 00\"", "25.00")];
+    const book = figuresFieldBook(record([lotOut("A", RECTANGLE), lotOut("B", b)]), [0, 1], said);
+    if (!book.ok) throw new Error(book.why);
+    expect(book.drawn).toEqual(["A"]);
+    expect(book.leftOut[0]!.why).toMatch(/corner 3 5\.000 m from where lot A's/);
+  });
+
+  it("draws a lot beside another where their figures agree, spelling a shared corner as the first lot does", () => {
+    const a = RECTANGLE.map((g) => ({ ...g, from: `P${g.from}`, to: `P${g.to}` }));
+    const b = [leg("p2", "P5", "90° 00' 00\"", "10.00"), leg("P5", "P6", "180° 00' 00\"", "20.00"), leg("P6", "P.3", "270° 00' 00\"", "10.00"), leg("P 3", "P2", "0° 00' 00\"", "20.00")];
+    const book = figuresFieldBook(record([lotOut("A", a), lotOut("B", b)]), [0, 1], said);
+    if (!book.ok) throw new Error(book.why);
+    expect(book.drawn).toEqual(["A", "B"]);
+    expect(book.joined).toEqual([]);
+    expect(errors(book.text)).toEqual([]);
+    expect(new Set(parseFieldBook(book.text).points.map((p) => p.pointId))).toEqual(new Set(["P1", "P2", "P3", "P4", "P5", "P6"]));
+    expect(book.text).toContain("lot,B,,P2,P5,P6,P3");
+  });
+
+  it("says so when one corner name alone sets a lot beside another", () => {
+    const b = [leg("3", "7", "90° 00' 00\"", "10.00"), leg("7", "8", "180° 00' 00\"", "10.00"), leg("8", "9", "270° 00' 00\"", "10.00"), leg("9", "3", "0° 00' 00\"", "10.00")];
+    const book = figuresFieldBook(record([lotOut("A", RECTANGLE), lotOut("B", b)]), [0, 1], said);
+    if (!book.ok) throw new Error(book.why);
+    expect(book.drawn).toEqual(["A", "B"]);
+    expect(book.joined).toEqual(["Lot B is set beside lot A by the one corner name they share (3). The figures can't confirm it is the same corner: check it on the paper."]);
+  });
+
+  it("doesn't draw a lot whose sides cross", () => {
+    // The rectangle's corners taken 1, 2, 4, 3: a bow tie.
+    const bow = [leg("1", "2", "90° 00' 00\"", "30.00"), leg("2", "4", "236° 18' 36\"", "36.06"), leg("4", "3", "90° 00' 00\"", "30.00"), leg("3", "1", "303° 41' 24\"", "36.06")];
+    const r = record([lotOut("X", bow)]);
+    expect(checkFigures(r)[0]).toMatchObject({ drawable: false, crosses: true, areaM2: null });
+    expect(figuresFieldBook(r, [0], said)).toEqual({ ok: false, why: CROSSES_WHY });
+  });
+
+  it("calls an untitled lot by its place, and keeps made-up corner numbers short", () => {
+    const bare = SQUARE.map((g) => ({ ...g, from: "", to: "" }));
+    const r = record([lotOut("A", RECTANGLE), lotOut("", bare)]);
+    expect(lotName(r, 1)).toBe("2");
+    const book = figuresFieldBook(r, [1], said);
+    if (!book.ok) throw new Error(book.why);
+    expect(book.drawn).toEqual(["2"]);
+    expect(book.text).toContain("lot,2,,L2-1,L2-2,L2-3,L2-4");
+    const long = record([lotOut("A", RECTANGLE), lotOut("Lot 1 depicted in Plan No 2933 (part)", bare)]);
+    expect(checkFigures(long)[1]!.corners).toMatchObject({ ok: true, names: ["L2-1", "L2-2", "L2-3", "L2-4"] });
+    expect(errors((figuresFieldBook(long, [1], said) as { text: string }).text)).toEqual([]);
+  });
+
+  it("cleans a name saved from a browser before anything is checked or written", () => {
+    const r = record([lotOut("X", RECTANGLE)]);
+    const crafted = { ...r, lots: [{ ...r.lots[0]!, label: "X,Y\n#", legs: r.lots[0]!.legs.map((g, i) => (i === 1 ? { ...g, to: "3,4\n#" } : i === 2 ? { ...g, from: "3,4\n#" } : g)) }] };
+    const saved = figuresRecordSchema.parse(crafted);
+    expect(saved.lots[0]!.label).toBe("X Y #");
+    expect(saved.lots[0]!.legs[1]!.to).toBe("3 4 #");
+    const book = figuresFieldBook(saved, [0], said);
+    if (!book.ok) throw new Error(book.why);
+    expect(book.text.split("\n").filter((l) => l.startsWith("leg,")).every((l) => l.split(",").length === 6)).toBe(true);
+    expect(errors(book.text)).toEqual([]);
+  });
+
+  it("takes bearings printed with every second at 00 as rounded to the minute", () => {
+    const toTheMinute = checkFigures(record([lotOut("X", RECTANGLE)]))[0]!.misclosure!.roundingM;
+    const toTheSecond = checkFigures(record([lotOut("X", [leg("1", "2", "90° 00' 01\"", "30.00"), ...RECTANGLE.slice(1)])]))[0]!.misclosure!.roundingM;
+    expect(toTheMinute).toBeCloseTo(4 * 0.005 + (100 * (0.5 / 60) * Math.PI) / 180, 9);
+    expect(toTheSecond).toBeCloseTo(4 * 0.005 + (100 * (0.5 / 3600) * Math.PI) / 180, 9);
   });
 });

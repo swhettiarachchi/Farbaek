@@ -1,3 +1,4 @@
+import { fromOldPlanFigures } from "@/core/survey/oldplan/findings";
 import { approvalHash, type PlanInput } from "@/core/survey/view";
 import type { SurveyApproval, SurveyProjectData, SurveyorProfile } from "./read";
 
@@ -65,6 +66,7 @@ export async function planInputFor(data: SurveyProjectData): Promise<PlanInput &
     approval: approval ? { by: text(approval.surveyor.name) || "the surveyor", at: isoDate(approval.approved_at) } : null,
     version: data.drawing.version,
     corrections: data.corrections,
+    pointsFromOldPlan: fromOldPlanFigures(data.sources),
     approvalStatus: status,
   };
 }

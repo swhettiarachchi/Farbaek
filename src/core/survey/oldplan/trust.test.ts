@@ -7,7 +7,7 @@ import { acceptDraft, applyReview, type DraftOutput } from "../ai-draft";
 import { emptyDocument, pruneProvenance, surveyDocumentSchema, type SurveyDocument } from "../document";
 import type { SurveyPoint } from "../parcel";
 import { checkFigures, mergeFigures, type FiguresOutput } from "./figures";
-import { PROVINCE_DISTRICTS, detailTrust, detailsTrust, extentParts, legTrust, lotTrust, trustCounts, trustSentence } from "./trust";
+import { PROVINCE_DISTRICTS, detailTrust, detailsTrust, extentParts, legTrust, lotTrust, sidesCompared, trustCounts, trustSentence } from "./trust";
 
 const pt = (pointId: string, e: number, n: number): SurveyPoint => ({ id: `00000000-0000-4000-8000-${pointId.padStart(12, "0")}`, pointId, e: 1000 + e, n: 2000 + n, z: null, code: null });
 const POINTS = [pt("1", 0, 0), pt("2", 20, 0), pt("3", 20, 10), pt("4", 0, 10)];
@@ -174,7 +174,7 @@ describe("how far to trust a figure", () => {
   it("is never sure on one read alone", () => {
     const { lot, check } = both(out(RECT), null);
     expect(lotTrust(lot, check, false).level).toBe("check");
-    expect(legTrust(lot.legs[0]!, check, false).why).toContain("Only one read was made, so there is nothing to set it against.");
+    expect(legTrust(lot.legs[0]!, check, false).why).toContain("It wasn't set against a second read side by side, so there is nothing to prove it by.");
   });
 
   it("names the figure the reads differ on, with both readings", () => {
@@ -202,6 +202,94 @@ describe("how far to trust a figure", () => {
 
   it("asks for the unit before anything else can be said", () => {
     const { lot, check } = both({ ...out(RECT), distanceUnit: "" });
-    expect(lotTrust(lot, check, true).why).toContain("The old plan doesn't say what its distances are in: choose the unit.");
+    expect(lotTrust(lot, check, true).why).toContain("The unit of its distances isn't known: choose it from the paper.");
+  });
+});
+
+describe("saying how many details wait", () => {
+  it("counts what is still to confirm, by level, and says nothing when nothing waits", async () => {
+    const { waitingSentence, trustParts } = await import("./trust");
+    expect(waitingSentence({ sure: 1, check: 1, unclear: 1 })).toBe("3 details wait for you: 1 read clearly, 1 to check, 1 hard to read.");
+    expect(waitingSentence({ sure: 0, check: 1, unclear: 0 })).toBe("1 detail waits for you: 1 to check.");
+    expect(waitingSentence({ sure: 0, check: 0, unclear: 0 })).toBe("");
+    expect(trustParts({ sure: 11, check: 2, unclear: 0 })).toBe("11 read clearly, 2 to check");
+  });
+});
+
+describe("what the fresh review asked of the trust rules", () => {
+  type Leg = FiguresOutput["lots"][number]["legs"][number];
+  const leg = (from: string, to: string, bearing: string, distance: string): Leg => ({ from, to, bearing, distance, clear: "clear" });
+  const RECT = [leg("1", "2", "90° 00' 00\"", "30.00"), leg("2", "3", "180° 00' 00\"", "20.00"), leg("3", "4", "270° 00' 00\"", "30.00"), leg("4", "1", "0° 00' 00\"", "20.00")];
+  const out = (legs: Leg[]): FiguresOutput => ({ lots: [{ label: "X", sup: "", extent: "0 A. 0 R. 23.72 P.", from: "table", file: "1", page: "1", part: "bottom", legs }], coordinates: [], distanceUnit: "metres", north: "", scale: "", questions: [] });
+  const both = (a: FiguresOutput, b: FiguresOutput | null = a) => {
+    const record = mergeFigures(a, b, "2026-12-17T10:00:00.000Z").record;
+    return { record, lot: record.lots[0]!, check: checkFigures(record)[0]! };
+  };
+
+  it("is never sure of a lot whose closure couldn't be worked out, ticked or not", () => {
+    const { lot, check } = both(out([RECT[0]!, { ...RECT[1]!, bearing: "" }, RECT[2]!, RECT[3]!]));
+    expect(check).toMatchObject({ unread: 1, closes: null });
+    const t = lotTrust(lot, check, true);
+    expect(t.level).toBe("check");
+    expect(t.why.join(" ")).not.toMatch(/close exactly|close within/);
+    const ticked = { ...lot, legs: lot.legs.map((g) => ({ ...g, checked: true })) };
+    expect(lotTrust(ticked, check, true).level).toBe("check");
+    expect(lotTrust(ticked, check, true).why).toContain("1 side has no bearing or distance Farbaek can read for certain, so its closure can't be worked out.");
+  });
+
+  it("doesn't say both reads agree on a side they were never set against", () => {
+    const { lot, check } = both(out(RECT), out(RECT.slice(0, 3)));
+    expect(lot.otherLegs).toBe(3);
+    expect(sidesCompared(true, lot)).toBe(false);
+    expect(legTrust(lot.legs[0]!, check, sidesCompared(true, lot))).toEqual({ level: "check", why: ["It wasn't set against a second read side by side, so there is nothing to prove it by."] });
+    expect(sidesCompared(true, { once: true })).toBe(false);
+    expect(sidesCompared(false, {})).toBe(false);
+    expect(sidesCompared(true, {})).toBe(true);
+  });
+
+  it("lowers a lot with a faint side, as it lowers the side", () => {
+    const { lot, check } = both(out([{ ...RECT[0]!, clear: "partly" }, ...RECT.slice(1)]));
+    expect(lotTrust(lot, check, true)).toMatchObject({ level: "check", why: ["1 side has a figure that was faint, smudged or could be another."] });
+  });
+
+  it("looks for each figure whole among the words kept", () => {
+    const t = (value: string, words: string) => detailTrust("sheet.previousPlan.number", value, { clear: "clear", words })!.level;
+    expect(t("293", "Plan No. 2933")).toBe("check");
+    expect(t("12", "Plan No. 2933 of 1128")).toBe("check");
+    expect(t("2933", "Plan No. 2933")).toBe("sure");
+    expect(t("806/1999", "Plan No. 0806 of 1999")).toBe("sure");
+  });
+
+  it("allows an extent in acres the rounding of its own last place", () => {
+    const parts = extentParts("2.5 Acres (1.0100 Ha)")!;
+    expect(parts.allowedM2).toBeCloseTo(0.05 * 4046.8564224 + 0.00005 * 10000, 6);
+    expect(parts.diffM2).toBeLessThan(parts.allowedM2);
+  });
+});
+
+describe("a trace never says more than the read it came from", () => {
+  const neighbour = (text: string, side: "north" | "south", order: string, file: string, part: "top" | "bottom_right", clear: "clear" | "unclear") => ({ kind: "neighbour" as const, text, side, order, evidence: text, file, page: "1", part, clear });
+
+  it("matches a placed detail by its whole words, not by a word they share", () => {
+    const r = read({ placed: [neighbour("Lane", "north", "1", "1", "top", "clear"), neighbour("Lane Reservation claimed by Fernando", "south", "1", "2", "bottom_right", "unclear")] });
+    const key = r.accepted.find((a) => a.label.includes("Fernando"))!.key;
+    expect(r.document.detailsRead!.trace![key]).toMatchObject({ file: 2, part: "bottom_right", clear: "unclear" });
+    expect(detailsTrust(r.document, NOW).get(key)?.level).toBe("unclear");
+  });
+
+  it("takes the least clear of the details one placed item carries", () => {
+    const r = read({ placed: [neighbour("Land of Perera", "north", "1", "1", "top", "clear"), neighbour("Land of S??va", "north", "2", "1", "top", "unclear")] });
+    const joined = r.accepted.filter((a) => a.key.startsWith("adjoining:"));
+    expect(joined).toHaveLength(1);
+    expect(r.document.detailsRead!.trace![joined[0]!.key]).toMatchObject({ file: 1, clear: "unclear" });
+  });
+
+  it("drops what an earlier read said of a field once a later read fills it again without saying where", () => {
+    const first = read({ fields: [{ field: "village", value: "Udugampola", evidence: "situated at Udugampola", file: "1", page: "2", part: "top", clear: "clear" }] });
+    expect(detailsTrust(first.document, NOW).get("sheet.village")?.level).toBe("sure");
+    const second = read({ fields: [{ field: "village", value: "Uduwela", evidence: "village of Uduw?la" }] }, first.document);
+    expect(second.document.sheet.village).toBe("Uduwela");
+    expect(second.document.detailsRead?.trace?.["sheet.village"]).toBeUndefined();
+    expect(detailsTrust(second.document, NOW).get("sheet.village")).toBeUndefined();
   });
 });

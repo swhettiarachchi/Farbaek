@@ -16,8 +16,8 @@
 import { getPath, isoDateOf, itemWords } from "../ai-draft";
 import type { ReadTrace, SurveyDocument } from "../document";
 import { readStatedExtent } from "../extent";
-import { HECTARE_M2, PERCH_M2 } from "../units";
-import { EXTENT_AGREES_PCT, readBearing, readDistance, type FigureLeg, type FigureLot, type LotCheck } from "./figures";
+import { ACRE_M2, HECTARE_M2, PERCH_M2, ROOD_M2 } from "../units";
+import { CROSSES_WHY, EXTENT_AGREES_PCT, readBearing, readDistance, type FigureLeg, type FigureLot, type LotCheck } from "./figures";
 
 export const TRUST_LEVELS = ["sure", "check", "unclear"] as const;
 export type TrustLevel = (typeof TRUST_LEVELS)[number];
@@ -72,13 +72,16 @@ export function extentParts(text: string): { diffM2: number; allowedM2: number }
   if (parts.length !== 2) return null;
   const read = parts.map((p) => readStatedExtent(p));
   if (!read[0] || !read[1]) return null;
-  // Half of the last place each part is printed to: hectares by their decimals, perches by theirs.
-  const half = (part: string, as: string): number => {
-    const last = (part.match(/\d+(?:\.\d+)?/g) ?? []).pop() ?? "";
-    const decimals = last.includes(".") ? last.length - last.indexOf(".") - 1 : 0;
-    return 0.5 * 10 ** -decimals * (as === "ha" ? HECTARE_M2 : as === "arp" || as === "perch" ? PERCH_M2 : 1);
+  // Half of the last place each part is printed to, in the unit of its last figure: hectares, acres, roods, perches or square metres.
+  const half = (part: string): number => {
+    const m = /(\d+(?:\.\d+)?)\s*([a-z]*)[^0-9]*$/i.exec(part);
+    if (!m) return 0;
+    const decimals = m[1]!.includes(".") ? m[1]!.length - m[1]!.indexOf(".") - 1 : 0;
+    const word = m[2]!.toLowerCase();
+    const unit = word.startsWith("h") ? HECTARE_M2 : word.startsWith("a") ? ACRE_M2 : word.startsWith("r") ? ROOD_M2 : word.startsWith("p") ? PERCH_M2 : 1;
+    return 0.5 * 10 ** -decimals * unit;
   };
-  return { diffM2: Math.abs(read[0].m2 - read[1].m2), allowedM2: half(parts[0]!, read[0].as) + half(parts[1]!, read[1].as) };
+  return { diffM2: Math.abs(read[0].m2 - read[1].m2), allowedM2: half(parts[0]!) + half(parts[1]!) };
 }
 
 const digitRuns = (s: string) => s.match(/\d+/g) ?? [];
@@ -118,8 +121,10 @@ export function detailTrust(key: string, value: string, read: Pick<ReadTrace, "c
   }
   if (key === "sheet.previousPlan.number" || key === "sheet.statedExtent" || key === "sheet.parentLots") {
     if (key === "sheet.previousPlan.number" && digitRuns(v).length === 0) say("check", "A plan number usually holds a figure, and this has none.");
-    const kept = digitRuns(read.words).join(" ");
-    if (read.words.trim() && digitRuns(v).some((d) => !kept.includes(d))) say("check", "A figure in it isn't among the words kept from the page.");
+    // Each figure whole, as printed: "293" isn't among the words of "Plan No. 2933".
+    const bare = (d: string) => d.replace(/^0+(?=\d)/, "");
+    const kept = new Set(digitRuns(read.words).map(bare));
+    if (read.words.trim() && digitRuns(v).some((d) => !kept.has(bare(d)))) say("check", "A figure in it isn't among the words kept from the page.");
   }
   if (key === "sheet.district" && v && !provinceFor(districtOf(v))) say("check", "It isn't spelled as one of the twenty-five districts: check the spelling.");
   if (key === "sheet.province" && v && !PROVINCE_DISTRICTS[provinceOf(v)]) say("check", "It isn't spelled as one of the nine provinces: check the spelling.");
@@ -147,8 +152,11 @@ export function detailsTrust(doc: SurveyDocument, now: Date = new Date()): Map<s
   return out;
 }
 
-/** One side of a lot: its two figures, the two reads, and the lot it has to close with. */
-export function legTrust(leg: FigureLeg, check: LotCheck, twoReads: boolean): Trust {
+/** Whether a lot's sides were set against a second read one by one: two reads, both found the lot, and both count the same sides. */
+export const sidesCompared = (twoReads: boolean, lot: Pick<FigureLot, "once" | "otherLegs">): boolean => twoReads && !lot.once && lot.otherLegs === undefined;
+
+/** One side of a lot: its two figures, whether a second read was set against it (`compared`), and the lot it has to close with. */
+export function legTrust(leg: FigureLeg, check: LotCheck, compared: boolean): Trust {
   // The surveyor's own tick or typing settles the side: it is theirs now, whatever was read.
   if (leg.checked) return { level: "sure", why: ["You checked this side against the paper."] };
   let level: TrustLevel = "sure";
@@ -165,9 +173,11 @@ export function legTrust(leg: FigureLeg, check: LotCheck, twoReads: boolean): Tr
   else if (leg.clear === "partly") say("check", "A figure was faint, smudged or could be another.");
   if (leg.other?.bearing !== undefined) say("check", `The two reads differ on the bearing: ${leg.bearing || "none"} and ${leg.other.bearing || "none"}.`);
   if (leg.other?.distance !== undefined) say("check", `The two reads differ on the distance: ${leg.distance || "none"} and ${leg.other.distance || "none"}.`);
-  if (!twoReads) say("check", "Only one read was made, so there is nothing to set it against.");
+  if (leg.other?.from !== undefined || leg.other?.to !== undefined) say("check", `The two reads name this side's corners differently: ${leg.from || "none"} to ${leg.to || "none"}, and ${(leg.other.from ?? leg.from) || "none"} to ${(leg.other.to ?? leg.to) || "none"}.`);
+  if (!compared) say("check", "It wasn't set against a second read side by side, so there is nothing to prove it by.");
   else if (check.sides > 0 && why.length === 0 && check.closes === null) say("check", "The lot can't be closed yet, so its figures aren't proved by each other.");
-  if (check.closes === "beyond_rounding") say("check", "The lot misses closing by more than the rounding of its figures explains.");
+  if (check.crosses) say("check", "The lot's sides cross each other or enclose nothing as the figures stand.");
+  else if (check.closes === "beyond_rounding") say("check", "The lot misses closing by more than the rounding of its figures explains.");
   if (why.length === 0) why.push("Both reads give the same figures, and the lot closes within the rounding of its printed figures.");
   return { level, why };
 }
@@ -180,18 +190,24 @@ export function lotTrust(lot: FigureLot, check: LotCheck, twoReads: boolean): Tr
     level = lower(level, to);
     why.push(reason);
   };
-  const sides = lot.legs.map((g) => legTrust(g, check, twoReads));
+  const sides = lot.legs.map((g) => legTrust(g, check, sidesCompared(twoReads, lot)));
   const hard = sides.filter((s) => s.level === "unclear").length;
   if (hard > 0) say("unclear", `${hard} ${hard === 1 ? "side is" : "sides are"} hard to read.`);
+  const faint = lot.legs.filter((g) => !g.checked && g.clear === "partly").length;
+  if (faint > 0) say("check", `${faint} ${faint === 1 ? "side has" : "sides have"} a figure that was faint, smudged or could be another.`);
   if (check.differing > 0) say("check", `The two reads differ on ${check.differing} ${check.differing === 1 ? "figure" : "figures"}.`);
   if (lot.once) say("check", "Only one of the two reads found this lot.");
   if (lot.otherLegs !== undefined) say("check", `One read counts ${lot.legs.length} sides and the other ${lot.otherLegs}.`);
   if (!twoReads) say("check", "Only one read was made, so there is nothing to set its figures against.");
   if (!check.corners.ok) say("check", check.corners.why);
-  if (check.needsUnit) say("check", "The old plan doesn't say what its distances are in: choose the unit.");
+  if (check.needsUnit) say("check", "The unit of its distances isn't known: choose it from the paper.");
+  if (check.unread > 0) say("check", `${check.unread} ${check.unread === 1 ? "side has" : "sides have"} no bearing or distance Farbaek can read for certain, so its closure can't be worked out.`);
+  if (check.crosses) say("check", CROSSES_WHY);
   if (check.closes === "beyond_rounding") say("check", "Its figures miss closing by more than their rounding explains: a figure is misread, or the old plan's own figures don't close.");
   if (check.areaDiffPct !== null && check.areaDiffPct > EXTENT_AGREES_PCT) say("check", "The area its figures enclose isn't the extent the plan prints for it.");
   if (lot.extent && !check.stated) say("check", "Its printed extent isn't in units Farbaek can read, so the area can't be set against it.");
+  // Nothing is said about closing where it couldn't be worked out.
+  if (why.length === 0 && check.closes === null) say("check", check.sides === 0 ? "No sides were read for it, so there is nothing to work its closure out from." : "Its closure can't be worked out yet.");
   if (why.length === 0) {
     why.push(check.closes === "exactly" ? "Both reads agree on every figure, and the figures close exactly." : "Both reads agree on every figure, and the figures close within their own rounding.");
     if (check.areaDiffPct !== null) why.push(`The area they enclose is within ${EXTENT_AGREES_PCT}% of the extent the plan prints.`);
@@ -211,10 +227,21 @@ export function trustCounts(list: Iterable<Trust>): TrustCounts {
   return c;
 }
 
-/** "14 details read: 11 read clearly, 2 to check, 1 hard to read." Counts of real items, said only for the levels that have any. */
+/** "11 read clearly, 2 to check, 1 hard to read": counts of real items, said only for the levels that have any. */
+export function trustParts(c: TrustCounts): string {
+  return [c.sure > 0 ? `${c.sure} read clearly` : "", c.check > 0 ? `${c.check} to check` : "", c.unclear > 0 ? `${c.unclear} hard to read` : ""].filter(Boolean).join(", ");
+}
+
+/** "14 details read: 11 read clearly, 2 to check, 1 hard to read." */
 export function trustSentence(c: TrustCounts, one: string, many: string): string {
   const total = c.sure + c.check + c.unclear;
   if (total === 0) return "";
-  const parts = [c.sure > 0 ? `${c.sure} read clearly` : "", c.check > 0 ? `${c.check} to check` : "", c.unclear > 0 ? `${c.unclear} hard to read` : ""].filter(Boolean);
-  return `${total} ${total === 1 ? one : many} read: ${parts.join(", ")}.`;
+  return `${total} ${total === 1 ? one : many} read: ${trustParts(c)}.`;
+}
+
+/** "3 details wait for you: 1 read clearly, 1 to check, 1 hard to read." For what is still to confirm. */
+export function waitingSentence(c: TrustCounts): string {
+  const total = c.sure + c.check + c.unclear;
+  if (total === 0) return "";
+  return `${total} ${total === 1 ? "detail waits" : "details wait"} for you: ${trustParts(c)}.`;
 }

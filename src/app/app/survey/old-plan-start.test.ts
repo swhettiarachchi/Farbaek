@@ -7,13 +7,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyDocument, type SurveyDocument } from "@/core/survey/document";
 import { mergeFigures, type FiguresOutput } from "@/core/survey/oldplan/figures";
 
-const { saves, reads, reader, made, kept, audits } = vi.hoisted(() => ({
+const { saves, reads, reader, made, kept, audits, limits } = vi.hoisted(() => ({
+  limits: { open: null as number | null, saveFails: false },
   saves: [] as Record<string, unknown>[],
   reads: { count: 0, figures: [] as unknown[], points: [] as unknown[] },
   reader: { result: null as unknown },
   made: [] as Record<string, unknown>[],
   kept: [] as Record<string, unknown>[],
-  audits: [] as Record<string, unknown>[],
+  audits: [] as { name: string; args: Record<string, unknown> }[],
 }));
 
 vi.mock("server-only", () => ({}));
@@ -26,8 +27,14 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/server/workspace/context", () => ({
   loadAppContext: async () => ({ mode: "live", current: { id: "org-1" }, user: { id: "22222222-2222-4222-8222-222222222222" }, role: "owner", writes: { enabled: true, reason: "" } }),
 }));
-vi.mock("@/server/supabase/admin", () => ({ createSupabaseAdminClient: () => ({ rpc: async (_name: string, args: Record<string, unknown>) => (audits.push(args), { error: null }) }) }));
-vi.mock("@/server/supabase/server", () => ({ createSupabaseServerClient: async () => ({}) }));
+vi.mock("@/server/supabase/admin", () => ({ createSupabaseAdminClient: () => ({ rpc: async (name: string, args: Record<string, unknown>) => (audits.push({ name, args }), { error: null }) }) }));
+// Read as the person: only how many plans the workspace has open is asked of it here.
+vi.mock("@/server/supabase/server", () => {
+  const chain: Record<string, unknown> = {};
+  for (const k of ["from", "select", "eq"]) chain[k] = () => chain;
+  chain.is = async () => (limits.open === null ? { count: null, error: { message: "not asked" } } : { count: limits.open, error: null });
+  return { createSupabaseServerClient: async () => chain };
+});
 vi.mock("@/server/workspace/supabase-writer", () => ({ createSupabaseWriteDeps: () => ({}) }));
 // The workspace's own key: no daily limit is asked for. Its deps are the ones the action built, as the real one returns them.
 vi.mock("@/server/ai/workspace-ai", () => ({ aiForWorkspace: async (_org: string, deps: unknown) => ({ own: true, client: {}, deps }) }));
@@ -73,6 +80,7 @@ vi.mock("@/server/survey/drafting", async () => {
 vi.mock("./actions", () => ({
   saveSurveyDrawingAction: async (input: Record<string, unknown>) => {
     saves.push(input);
+    if (limits.saveFails) return { status: "error", message: "The database didn't answer." };
     return { status: "done", message: "Saved.", version: 2 };
   },
 }));
@@ -117,6 +125,8 @@ beforeEach(() => {
   reads.count = 0;
   reads.figures = [];
   reads.points = [];
+  limits.open = null;
+  limits.saveFails = false;
   reader.result = readBack();
 });
 
@@ -128,7 +138,7 @@ describe("starting a plan from an old plan alone", () => {
     expect(reads).toMatchObject({ count: 1, figures: [true], points: [0] });
     expect(made).toHaveLength(1);
     // Named from what was read, on local coordinates, and by the person who has surveyor details here.
-    expect(made[0]).toMatchObject({ name: "Sample Watta, from Plan 806/1999", crsId: "LOCAL", confirm: true, planType: "cadastral" });
+    expect(made[0]).toMatchObject({ name: "Sample Watta, from Plan 806/1999", crsId: "LOCAL", confirm: false, planType: "cadastral" });
     expect((made[0]!.document as SurveyDocument).surveyorUserId).toBe("22222222-2222-4222-8222-222222222222");
     // The project starts empty; what was read is its second version, so the history says what happened.
     expect((made[0]!.document as SurveyDocument).sheet.landName).toBe("");
@@ -142,7 +152,7 @@ describe("starting a plan from an old plan alone", () => {
     expect(doc.lots).toEqual([]);
     // The read's audit line names the project that now exists.
     expect(audits).toHaveLength(1);
-    expect(audits[0]).toMatchObject({ p_project: PROJECT, p_operation: "survey_read" });
+    expect(audits[0]).toMatchObject({ name: "app_survey_record_ai_draft", args: { p_project: PROJECT, p_operation: "survey_read" } });
     // Not chosen: the scans aren't kept.
     expect(kept).toEqual([]);
   });
@@ -175,11 +185,12 @@ describe("starting a plan from an old plan alone", () => {
     expect(reads.count).toBe(0);
     reader.result = { ok: false, code: "AI_BUSY", message: "The AI provider is busy, so it wasn't counted. Try again in a minute." };
     expect(await startFromOldPlanAction(form())).toEqual({ status: "error", message: "The AI provider is busy, so it wasn't counted. Try again in a minute. No plan was started." });
+    // Nothing was spent on a read that failed, so nothing is recorded for it.
+    expect(audits).toEqual([]);
     reader.result = readBack(false, false);
     expect(await startFromOldPlanAction(form())).toMatchObject({ status: "error", message: expect.stringMatching(/^Nothing on these scans could be read into a plan, so no plan was started\./) });
     expect(made).toEqual([]);
     expect(saves).toEqual([]);
-    expect(audits).toEqual([]);
   });
 
   it("starts a plan from the details alone when the old plan prints no figures, and says there is nothing to draw from", async () => {
@@ -187,5 +198,38 @@ describe("starting a plan from an old plan alone", () => {
     const r = await startFromOldPlanAction(form());
     expect(r).toMatchObject({ status: "done", message: "2 details read from the old plan and put on the new plan, each waiting for you to confirm it. No bearings or distances were found printed on it, so there is nothing to draw from yet." });
     expect(saves[0]!.note).toBe("Read from an old plan: 2 details");
+  });
+});
+
+describe("what a start leaves behind when it doesn't end in a plan", () => {
+  it("asks how many plans the workspace has before anything is sent for reading", async () => {
+    limits.open = 200;
+    expect(await startFromOldPlanAction(form())).toEqual({ status: "error", message: "This workspace has 200 survey plans, the most it holds. Archive one you no longer need, then start again. Nothing was sent for reading." });
+    expect(reads.count).toBe(0);
+    limits.open = 199;
+    expect(await startFromOldPlanAction(form())).toMatchObject({ status: "done" });
+  });
+
+  it("puts a read that started no plan on the workspace's record, with no project to name", async () => {
+    reader.result = readBack(false, false);
+    await startFromOldPlanAction(form());
+    expect(audits).toEqual([{ name: "app_survey_record_read_unfiled", args: { p_org: "org-1", p_actor: "22222222-2222-4222-8222-222222222222", p_model: "claude-test", p_accepted: 2, p_dropped: 0, p_questions: 0 } }]);
+    expect(made).toEqual([]);
+  });
+
+  it("doesn't record the coordinate system as confirmed by a person who was never asked", async () => {
+    await startFromOldPlanAction(form());
+    expect(made[0]).toMatchObject({ crsId: "LOCAL", confirm: false });
+  });
+
+  it("keeps no scan when what was read couldn't be saved, and says which plan was started", async () => {
+    const { createHash } = await import("node:crypto");
+    const back = readBack();
+    back.value.document.detailsRead!.sources = [{ name: "old plan.jpg", sha256: createHash("sha256").update(BYTES).digest("hex"), kind: "image/jpeg", pages: 1 }];
+    reader.result = back;
+    limits.saveFails = true;
+    const r = await startFromOldPlanAction(form({ keep: "yes" }));
+    expect(r).toEqual({ status: "error", projectId: PROJECT, message: "The plan was started, but what was read couldn't be saved on it: The database didn't answer. Open it and read the old plan again from its Draft step. No scan was kept." });
+    expect(kept).toEqual([]);
   });
 });

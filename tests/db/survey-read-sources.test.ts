@@ -1,7 +1,7 @@
 /**
  * Migration v113: the scans an old plan or deed was read from, kept with the project (stage 360, ADR 0367). Members read them; only
  * the server keeps them, each scan's SHA-256 checked against its bytes, once each, within 3 MB a scan, 12 scans and 30 MB a project;
- * a contributor can remove them. SYNTHETIC bytes.
+ * a contributor can remove them, all or by their hashes, and they go when the project is archived. SYNTHETIC bytes.
  */
 import { createHash } from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
@@ -108,5 +108,45 @@ describe("the scans an old plan was read from, kept with a plan", () => {
     // Nobody the app runs as can delete a project: this is the database's own owner, as when a workspace is deleted.
     await db.query("delete from public.survey_projects where id = $1", [gone]);
     expect(await q("select id from public.survey_read_sources where project_id = $1", [gone])).toEqual([]);
+  });
+});
+
+describe("scans that are no longer wanted", () => {
+  const sha = (text: string) => createHash("sha256").update(Buffer.from(text)).digest("hex");
+  const forgetOnly = (only: string[], projectId = project) => q<{ n: number }>("select public.app_survey_forget_sources($1, $2, $3, $4::text[]) as n", [org, USERS.alice, projectId, only]).then((r) => r[0]!.n);
+
+  it("removes only the scans named by their hashes, when told which", async () => {
+    await keep([scan(Buffer.from("kept on the plan")), scan(Buffer.from("from a read that was discarded"))]);
+    expect(await forgetOnly([sha("from a read that was discarded"), sha("never kept")])).toBe(1);
+    const left = await q<{ sha256: string }>("select sha256 from public.survey_read_sources where project_id = $1", [project]);
+    expect(left).toEqual([{ sha256: sha("kept on the plan") }]);
+    // A list that names nothing, or isn't hashes, is refused: an empty list never means "all of them".
+    await expect(forgetOnly([])).rejects.toThrow(/INVALID_REQUEST/);
+    await expect(forgetOnly(["not a hash"])).rejects.toThrow(/INVALID_REQUEST/);
+    expect(await count()).toBe(1);
+  });
+
+  it("removes a project's scans when the project is archived, in the same step", async () => {
+    const going = await newProject();
+    await keep([scan(Buffer.from("a deed")), scan(Buffer.from("an old plan"))], USERS.alice, org, going);
+    await q("select public.app_survey_archive_project($1, $2, $3)", [org, USERS.alice, going]);
+    expect(await q("select id from public.survey_read_sources where project_id = $1", [going])).toEqual([]);
+    expect(await q<{ archived: boolean }>("select archived_at is not null as archived from public.survey_projects where id = $1", [going])).toEqual([{ archived: true }]);
+    // Another project's scans are untouched, and so is a project that is only renamed.
+    expect(await count()).toBe(1);
+    await q("select public.app_survey_update_project($1, $2, $3, 'Sample site renamed', 'LOCAL', true)", [org, USERS.alice, project]);
+    expect(await count()).toBe(1);
+  });
+
+  it("records a read that started no project, by the server only", async () => {
+    await q("select public.app_survey_record_read_unfiled($1, $2, 'claude-test', 0, 2, 1)", [org, USERS.alice]);
+    const audit = await q<{ target: string; metadata: Record<string, unknown> }>("select target, metadata from public.audit_events where action = 'survey.ai_drafted' and target = 'no project' and org_id = $1", [org]);
+    expect(audit).toEqual([{ target: "no project", metadata: { operation: "survey_read", model: "claude-test", accepted: 0, dropped: 2, questions: 1, started: false } }]);
+    await expect(q("select public.app_survey_record_read_unfiled($1, $2, 'Not A Model', 0, 0, 0)", [org, USERS.alice])).rejects.toThrow(/INVALID_MODEL/);
+    await expect(q("select public.app_survey_record_read_unfiled($1, $2, 'claude-test', 0, 0, 0)", [org, USERS.bob])).rejects.toThrow();
+    for (const role of ["anon", "authenticated"] as const) {
+      await expect(as(db, role, USERS.alice, () => db.query("select public.app_survey_record_read_unfiled($1, $2, 'claude-test', 0, 0, 0)", [org, USERS.alice]))).rejects.toThrow(/permission denied/);
+      await expect(as(db, role, USERS.alice, () => db.query("select public.app_survey_forget_sources($1, $2, $3, null)", [org, USERS.alice, project]))).rejects.toThrow(/permission denied/);
+    }
   });
 });

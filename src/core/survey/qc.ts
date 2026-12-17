@@ -71,6 +71,8 @@ export interface QcInput {
   lots: PlanLots;
   /** Whether the chosen surveyor has a profile in this workspace. */
   surveyorProfile: boolean;
+  /** The server's record that the points were imported from an old plan's printed figures (stage 360). */
+  pointsFromOldPlan?: boolean;
 }
 
 export const SEVERITY_ORDER: Severity[] = ["error", "professional_review", "warning", "information"];
@@ -617,7 +619,7 @@ export function checkSurvey(input: QcInput): Finding[] {
     out.push({ code: "DETAILS_TO_PLACE", severity: "information", message: `The old plan shows ${t.text}${where ? ` ${where}` : ""}. Farbaek doesn't place it, since where it stands isn't measured.`, target: { kind: "project" }, action: how, blocks: [], keep: { key, kept: false } });
   }
   // An old plan's printed figures (stage 360, ADR 0365): a plan drawn from them says so, with how they close, on every page.
-  out.push(...oldFigureFindings(doc, points.length));
+  out.push(...oldFigureFindings(doc, points.length, input.pointsFromOldPlan === true));
   // Neighbours' lines the sketch draws that the plan leaves off, as a plan shows only the boundary (stage 336, ADR 0339): said.
   out.push(...neighbourFindings(doc, points));
   // Farbaek's own audit of the lots it drew (stage 313, ADR 0317): a lot the evidence says can't be right is a must-fix.
