@@ -14,6 +14,7 @@ import { createSupabaseServerClient } from "@/server/supabase/server";
 import { surveyReadOnlyReason } from "@/server/survey/access";
 import { loadStartingDefaults } from "@/server/survey/defaults";
 import { loadOfficeProfiles, loadProfileChoice } from "@/server/survey/profiles";
+import { keptScansReady } from "@/server/survey/read-sources";
 import { resolveProfile } from "@/core/survey/profile";
 import { loadAppContext } from "@/server/workspace/context";
 import { loadAiAvailability } from "@/server/workspace/usage-summary";
@@ -50,6 +51,8 @@ export default async function NewSurveyPage() {
     grammar: "grammar" in defaults ? (defaults.grammar ?? null) : null,
   };
   const aiCost = ownKey ? "It runs on your workspace's own Claude key." : "It's free while Survey Studio is being tested.";
+  // Whether an old plan's scans can be kept with a plan here (stage 360, schema v113): the choice is offered only where they can.
+  const canKeepScans = client && !sketchOff ? await keptScansReady(client) : false;
   // The workspace's office profiles (ADR 0256), and the one this surveyor used last: the start screen picks one as files arrive. The
   // grid shown first is the likely profile's, else the one last confirmed.
   const [profiles, lastProfile] = client ? await Promise.all([loadOfficeProfiles(client, ctx.current.id), loadProfileChoice(client, ctx.current.id, ctx.user.id)]) : [[], null];
@@ -78,6 +81,7 @@ export default async function NewSurveyPage() {
         disabledReason={disabledReason}
         sketchOff={sketchOff}
         aiCost={aiCost}
+        canKeepScans={canKeepScans}
         carried={{ ...carried, habits: carriedHabits }}
         userId={disabledReason ? null : ctx.user.id}
         viewerId={ctx.mode === "live" ? ctx.user.id : null}

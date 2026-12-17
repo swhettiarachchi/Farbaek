@@ -116,6 +116,18 @@ Each per-lot boundary check above runs for every lot, its message starting "Lot 
 
 "Keep as surveyed" (ADR 0205) saves a new version with the near miss's key in the document's `kept` list, so the approval covers the answer and History shows it. Every save trims `kept` to near misses the plan has, so no answer outlives its near miss or arrives from outside. A document with an empty `kept` hashes as one saved before the field existed, so earlier approvals still stand. Nothing moves.
 
+## An old plan's figures (stage 360)
+
+[ADR 0365](../adr/0365-an-old-plans-figures-copied-twice-and-checked-by-tested-code.md). From [`oldplan/findings.ts`](../../src/core/survey/oldplan/findings.ts), on the figures as they stand on the plan's record. None blocks anything: they say what the plan is.
+
+| Code | Severity | When |
+| --- | --- | --- |
+| `PLAN_FROM_OLD_FIGURES` | professional_review | The project's points were imported from an old plan's figures (the import's own record says so, whatever the plan's document holds), or the record is marked drawn |
+| `OLD_FIGURES_WAITING` | information | Figures are kept, nothing is drawn from them and the project has no points |
+| `OLD_FIGURES_READS_DIFFER` | warning | A drawn lot has sides the two copies give differently that the surveyor hasn't ticked |
+| `OLD_FIGURES_DONT_CLOSE` | warning | A drawn lot's figures miss closing by more than their rounding explains. The detail names the one figure that alone would explain it, when there is one |
+| `OLD_FIGURES_AREA_DIFFERS` | warning | A drawn lot's figures enclose an area more than 1% from the extent the old plan prints |
+
 ## The responsible surveyor
 
 | Code | Severity | Blocks | When | Message | Action |

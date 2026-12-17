@@ -21,9 +21,44 @@
  * anything is shown, and the document is validated again on save.
  */
 import { z } from "zod";
-import { DEFAULT_STATEMENT, DETAIL_SIDES, emptySheetFields, legIndex, pruneProvenance, type Adjoining, type Lot, type ProvenanceSource, type Road, type SurveyDocument } from "./document";
+import { DEFAULT_STATEMENT, READ_SOURCES_MAX, READ_TRACE_MAX, type ReadSource, DETAIL_SIDES, emptySheetFields, legIndex, pruneProvenance, type Adjoining, type Lot, type ProvenanceSource, type Road, type SurveyDocument } from "./document";
 import { computeParcel, type SurveyPoint } from "./parcel";
 import { PLACED_KINDS, placeDetails, type PlacedDetail } from "./autosurvey/details-placement";
+import { CLARITY, PAGE_PARTS, type Clarity, type PagePart } from "./oldplan/figures";
+
+/**
+ * Where on the scans the reader saw an item (stage 360, ADR 0367): asked of a photo read only, and optional, so an answer without
+ * it is still a whole answer. Figures as text, like every other count the reader gives.
+ */
+const SEEN = {
+  file: z.string().optional().describe("Which of the files you were given shows it, as a figure: 1 for the first"),
+  page: z.string().optional().describe("The page of that file, as a figure: 1 for a photo"),
+  part: z.enum(PAGE_PARTS).optional().describe("Where on that page it is"),
+  clear: z.enum(CLARITY).optional().describe("clear: every character is plain to see; partly: a character is faint, smudged or could be another; unclear: you can't be sure of it"),
+} as const;
+
+/**
+ * A read's scans joined to the plan's list, once each by the hash of their bytes: the list, and where each scan that was sent sits in
+ * it, counted from 0 (-1 when the list is full and the scan isn't in it).
+ */
+export function placeSources(before: readonly ReadSource[], sent: readonly ReadSource[]): { sources: ReadSource[]; place: number[] } {
+  const sources: ReadSource[] = [...before];
+  const place: number[] = [];
+  for (const s of sent) {
+    let at = sources.findIndex((x) => x.sha256 === s.sha256);
+    if (at < 0 && sources.length < READ_SOURCES_MAX) at = sources.push({ ...s }) - 1;
+    place.push(at);
+  }
+  return { sources, place };
+}
+
+/** Where an accepted item was read: the source counted from 1 in the plan's list of scans, its page, the part of the page, and how clearly. */
+export interface ItemSource {
+  file: number;
+  page: number;
+  part: PagePart;
+  clear: Clarity;
+}
 
 /** The title fields the assistant may fill, by name. Values are text as written. */
 export const DRAFT_FIELDS = [
@@ -93,7 +128,7 @@ export const DraftOutputSchema = z.object({
       evidence: z.string(),
     }),
   ),
-  fields: z.array(z.object({ field: z.enum(DRAFT_FIELDS), value: z.string(), evidence: z.string() })),
+  fields: z.array(z.object({ field: z.enum(DRAFT_FIELDS), value: z.string(), evidence: z.string(), ...SEEN })),
   notes: z.array(z.object({ text: z.string(), evidence: z.string() })),
   questions: z.array(z.string()).describe("What the brief doesn't say that the plan needs, as short questions to the surveyor"),
   placed: z
@@ -104,6 +139,7 @@ export const DraftOutputSchema = z.object({
         side: z.enum(DETAIL_SIDES).describe("Where it is round the land by the old plan's north arrow, inside it, or unsure"),
         order: z.string().describe("Its place along that side going clockwise round the land, as a figure (1 first), or empty when the old plan doesn't show it"),
         evidence: z.string().describe("What you read, as printed, in its own language"),
+        ...SEEN,
       }),
     )
     .optional()
@@ -131,6 +167,8 @@ export interface AcceptedItem {
   label: string;
   /** What the reader read for it, as printed (stage 350): a name spelled in English letters can be checked against its original. */
   evidence?: string;
+  /** Where it was read (stage 360), when the reader said and the scan is one the plan lists. */
+  source?: ItemSource;
 }
 
 export interface DraftResult {
@@ -394,7 +432,7 @@ export function writtenWhole(brief: string, value: string): boolean {
  * Drafted lots, roads and adjoining lands replace the document's when the
  * draft has any, under new ids; fields are set one by one. Nothing is computed here.
  */
-export function acceptDraft(output: DraftOutput, input: { document: SurveyDocument; points: readonly SurveyPoint[]; source: Extract<ProvenanceSource, "ai_brief" | "ai_photo">; brief: string; now?: Date }): DraftResult {
+export function acceptDraft(output: DraftOutput, input: { document: SurveyDocument; points: readonly SurveyPoint[]; source: Extract<ProvenanceSource, "ai_brief" | "ai_photo">; brief: string; now?: Date; /** The scans a photo read was made from, in the order they were sent (stage 360). */ sources?: readonly ReadSource[] }): DraftResult {
   const doc: SurveyDocument = structuredClone(input.document);
   const suggestions: NonNullable<DraftResult["suggestions"]> = [];
   const accepted: AcceptedItem[] = [];
@@ -614,6 +652,16 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
     if (!sameValue && suggestions.length < MAX.fields && !suggestions.some((x) => x.key === key)) suggestions.push({ key, label: FIELD_LABELS[field], value, current });
     return true;
   };
+  // Where each accepted item was read (stage 360): what the reader said, kept only when it names a real file of this read.
+  const seenAt = new Map<string, ItemSource>();
+  const sent = input.sources?.length ?? 0;
+  const seen = (key: string, at: { file?: string | undefined; page?: string | undefined; part?: PagePart | undefined; clear?: Clarity | undefined }) => {
+    const file = Number.parseInt(at.file ?? "", 10);
+    if (fromBrief || !Number.isInteger(file) || file < 1 || file > sent) return;
+    const page = Number.parseInt(at.page ?? "", 10);
+    const pages = input.sources![file - 1]!.pages;
+    seenAt.set(key, { file, page: Number.isInteger(page) && page >= 1 && page <= pages ? page : 1, part: at.part ?? "whole", clear: at.clear ?? "partly" });
+  };
   // A field read twice (a deed and a plan, or two parts of one): the first value stands, and a different second one is asked.
   const firstRead = new Map<DraftField, string>();
   const readOnce = (field: DraftField, value: string): boolean => {
@@ -650,6 +698,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
       if (!readOnce(f.field, op) || held(f.field, op)) continue;
       s.operation = op;
       mark(FIELD_KEY.operation, `${label}: ${op === "subdivision" ? "resurvey and sub division" : op === "amalgamation" ? "resurvey and amalgamation" : "resurvey"}`);
+      seen(FIELD_KEY.operation, f);
       continue;
     }
     if (f.field === "previousPlanMine") {
@@ -719,6 +768,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
         s[f.field] = v;
     }
     mark(FIELD_KEY[f.field], `${label}: ${v}`);
+    seen(FIELD_KEY[f.field], f);
     if (!fromBrief && f.evidence.trim()) accepted[accepted.length - 1]!.evidence = f.evidence.trim().slice(0, 300);
   }
 
@@ -774,6 +824,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
   let roadEdits: string[] = [];
   if (!fromBrief) {
     const details: PlacedDetail[] = [];
+    const placedSeen: { evidence: string; at: NonNullable<DraftOutput["placed"]>[number] }[] = [];
     for (const d of capped(output.placed ?? [], MAX.placed, "Details on the old plan")) {
       const text = d.text.trim();
       if (!text || !(PLACED_KINDS as readonly string[]).includes(d.kind) || !(DETAIL_SIDES as readonly string[]).includes(d.side)) continue;
@@ -783,8 +834,20 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
       }
       const order = /^\s*([1-9]\d?)\s*$/.exec(d.order ?? "");
       details.push({ kind: d.kind, text, side: d.side, order: order ? Number(order[1]) : 0, evidence: d.evidence.trim().slice(0, 300) });
+      placedSeen.push({ evidence: d.evidence.trim().slice(0, 300), at: d });
     }
     const placed = placeDetails(doc, input.points, details, freshId);
+    // A placed item is told by the words read for it: a detail whose words it carries whole says where it was seen. Never by a word two
+    // details share. An item made of several details (two neighbours along one side) takes the first one's place and the least clear
+    // of them all, since the reader's word can only lower a level.
+    for (const a of placed.accepted) {
+      const words = (a.evidence ?? "").trim();
+      const parts = new Set([words, ...words.split("; ").map((s) => s.trim())].filter(Boolean));
+      const from = placedSeen.filter((p) => p.evidence !== "" && parts.has(p.evidence));
+      if (from.length === 0) continue;
+      const clear = from.reduce<Clarity>((worst, p) => (CLARITY.indexOf(p.at.clear ?? "partly") > CLARITY.indexOf(worst) ? (p.at.clear ?? "partly") : worst), "clear");
+      seen(a.key, { ...from[0]!.at, clear });
+    }
     doc.adjoining = placed.document.adjoining;
     doc.roads = placed.document.roads;
     doc.texts = placed.document.texts;
@@ -797,8 +860,34 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
     // their items. The Reference is the latest document's that has one.
     const before = doc.detailsRead;
     const more = placed.toPlace.filter((t) => !(before?.toPlace ?? []).some((b) => b.kind === t.kind && fold(b.text) === fold(t.text)));
-    if (more.length > 0 || legend.length > 0)
-      doc.detailsRead = { at: (input.now ?? new Date()).toISOString(), toPlace: [...(before?.toPlace ?? []), ...more].slice(0, 20), legend: legend.length > 0 ? legend : (before?.legend ?? []) };
+    // The scans this read was made from join the plan's list once each, by the hash of their bytes (stage 360); a detail's `file`
+    // then counts into that list, so a second read (the deed after the old plan) never points at the first read's scan.
+    const { sources, place } = placeSources(before?.sources ?? [], input.sources ?? []);
+    const trace = { ...(before?.trace ?? {}) };
+    for (const a of accepted) {
+      const s = seenAt.get(a.key);
+      const at = s ? (place[s.file - 1] ?? -1) : -1;
+      if (!s || at < 0) {
+        // Filled again by this read with nothing said of where: what an earlier read said of the old value no longer holds for it.
+        delete trace[a.key];
+        continue;
+      }
+      a.source = { ...s, file: at + 1 };
+      if (Object.keys(trace).length < READ_TRACE_MAX || trace[a.key]) trace[a.key] = { ...a.source, words: (a.evidence ?? "").slice(0, 300) };
+    }
+    const traced = Object.keys(trace).length > 0;
+    // The trace as it now stands replaces the one before, also where this read emptied it.
+    const kept = { ...(before ?? {}) };
+    delete kept.trace;
+    if (more.length > 0 || legend.length > 0 || traced || before?.trace !== undefined || sources.length > (before?.sources?.length ?? 0))
+      doc.detailsRead = {
+        ...kept,
+        at: (input.now ?? new Date()).toISOString(),
+        toPlace: [...(before?.toPlace ?? []), ...more].slice(0, 20),
+        legend: legend.length > 0 ? legend : (before?.legend ?? []),
+        ...(sources.length > 0 ? { sources } : {}),
+        ...(traced ? { trace } : {}),
+      };
   }
 
   for (const q of output.questions) {

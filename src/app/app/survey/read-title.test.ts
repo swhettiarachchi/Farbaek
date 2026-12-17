@@ -57,7 +57,7 @@ vi.mock("./actions", () => ({
   },
 }));
 
-const { readTitleIntoPlanAction } = await import("./ai-actions");
+const { readOldPlanAction, readTitleIntoPlanAction } = await import("./ai-actions");
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 const jpeg = () => new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70])], "deed.jpg", { type: "image/jpeg" });
@@ -82,6 +82,23 @@ beforeEach(() => {
   reads.count = 0;
   reads.types = [];
   reader.result = readInto({ landName: "Sample Watta", village: "Sample Village" });
+});
+
+describe("the Draft step's read of an old plan (stage 360)", () => {
+  it("sends nothing without the say-so on that request, as every other read", async () => {
+    for (const consent of [undefined, "", "no", "true", "YES"]) {
+      const f = form();
+      f.delete("consent");
+      if (consent !== undefined) f.set("consent", consent);
+      f.set("figures", "yes");
+      f.set("keep", "yes");
+      const r = await readOldPlanAction(f);
+      expect(r.status).toBe("error");
+      expect(r.status === "error" ? r.message : "").toMatch(/only when you agree to send/);
+    }
+    expect(reads.count).toBe(0);
+    expect(saves).toEqual([]);
+  });
 });
 
 describe("reading the deed or an old plan into the title at the start", () => {
@@ -111,6 +128,9 @@ describe("reading the deed or an old plan into the title at the start", () => {
   it("saves nothing when nothing could be read, or the reader failed, and says so", async () => {
     reader.result = { ok: true, value: { document: emptyDocument(), accepted: [], dropped: [], questions: [] } };
     expect(await readTitleIntoPlanAction(form())).toMatchObject({ status: "done", filled: 0, version: 2 });
+    // A read that only lists the scan it was made from has read nothing either (stage 360).
+    reader.result = { ok: true, value: { document: { ...emptyDocument(), detailsRead: { at: "2026-12-17T10:00:00.000Z", toPlace: [], legend: [], sources: [{ name: "deed.jpg", sha256: "d".repeat(64), kind: "image/jpeg", pages: 1 }] } }, accepted: [], dropped: [], questions: [] } };
+    expect(await readTitleIntoPlanAction(form())).toMatchObject({ status: "done", filled: 0, version: 2, message: expect.stringMatching(/^Nothing on the deed or old plan could be read into the plan, so it wasn't changed\./) });
     reader.result = { ok: false, message: "Claude couldn't read the photo." };
     expect(await readTitleIntoPlanAction(form())).toEqual({ status: "error", message: "Claude couldn't read the photo." });
     expect(saves).toEqual([]);

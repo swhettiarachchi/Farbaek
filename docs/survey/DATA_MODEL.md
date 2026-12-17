@@ -155,6 +155,24 @@ The drafting assistant's model turns ([ASSISTANT.md](ASSISTANT.md), ADR 0210).
 
 Members of the workspace read it (RLS); nothing writes it but the functions below. A project keeps its last 500 turns. Index `survey_assistant_turns_project_idx (project_id, created_at desc)`.
 
+### `survey_read_sources` (v113)
+
+The scans an old plan or deed was read from, kept with a project only when the surveyor chose that (stage 360, [ADR 0367](../adr/0367-where-each-detail-was-read-and-kept-scans.md)).
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | Primary key |
+| `org_id` | uuid | The workspace; cascades |
+| `project_id` | uuid | The project; cascades |
+| `sha256` | text | SHA-256 of the bytes that were read, which is what the plan's record names. Unique per project |
+| `file_name` | text | 1 to 200 characters, as first kept |
+| `mime` | text | `image/jpeg`, `image/png`, `image/webp` or `application/pdf`, from the bytes |
+| `size_bytes` | integer | 1 to 3,000,000 |
+| `content` | text | The bytes, base64 |
+| `created_by`, `created_at` | | Who kept it and when |
+
+Members read through row-level security. Nobody but `service_role` inserts or deletes, and only through the functions below. A trigger on `survey_projects` removes a project's scans in the transaction that archives it.
+
 ## The drawing document
 
 Defined in [`document.ts`](../../src/core/survey/document.ts) with zod. It never holds a coordinate: lots, roads and lines name points by id. Schema 2 came with stage 191 (ADR 0203); `parseSurveyDocument` reads schema 1 documents and upgrades them (the boundary becomes lot 1, the legend becomes the code library, the panel layout is kept).
@@ -200,6 +218,9 @@ Helpers:
 | `app_survey_record_assistant_turn(org, actor, project, lang, input, words, reply, operations, dropped, outcome, model)` (v96) | Records one model turn of the drafting assistant on an open project (outcome `suggested` or `failed`) and keeps the project's last 500 | `FORBIDDEN`, `WORKSPACE_SUSPENDED`, `NOT_FOUND`, `INVALID_OUTCOME`, `INVALID_MODEL` (22023) | `survey.assistant_turn` (model, input, language, counts, outcome) |
 | `app_survey_decide_assistant_turn(org, actor, turn, outcome, applied_sha256)` (v96) | What became of a turn: suggested to applied (with the hash) or discarded; applied to reverted. Only the turn's author | `FORBIDDEN`, `NOT_FOUND`, `INVALID_OUTCOME`, `INVALID_HASH` | `survey.assistant_decided` (turn, outcome) |
 | `app_survey_record_ai_draft(org, actor, project, operation, model, accepted, dropped, questions)` (v94) | Records that the drafting assistant ran on an open project: `survey_draft` or `survey_read`, the model id, and how many items it offered, left out and asked about. Nothing the person typed or photographed is stored | `FORBIDDEN`, `WORKSPACE_SUSPENDED`, `NOT_FOUND`, `INVALID_OPERATION`, `INVALID_MODEL`, `INVALID_COUNTS` (22023) | `survey.ai_drafted` (operation, model, counts) |
+| `app_survey_keep_sources(org, actor, project, sources)` returns integer (v113) | Keeps one read's scans (1 to 6), each once by its hash, after checking each hash against its bytes. Whole or not at all past 12 scans or 30 MB a project | `FORBIDDEN`, `WORKSPACE_SUSPENDED`, `NOT_FOUND`, `INVALID_REQUEST`, `QUOTA_EXCEEDED` | `survey.read_sources_kept` (scans) |
+| `app_survey_forget_sources(org, actor, project, only)` returns integer (v113) | Removes a project's kept scans: all of them, or only the hashes in `only` (1 to 24; an empty list is refused) | `FORBIDDEN`, `WORKSPACE_SUSPENDED`, `NOT_FOUND`, `INVALID_REQUEST` | `survey.read_sources_removed` (scans) |
+| `app_survey_record_read_unfiled(org, actor, model, accepted, dropped, questions)` (v113) | Records a read that started no project (a plan started from an old plan whose scans gave nothing) | `FORBIDDEN`, `WORKSPACE_SUSPENDED`, `INVALID_MODEL`, `INVALID_COUNTS` | `survey.ai_drafted` with target "no project" |
 
 A check constraint failing inside a function (for example a point number with a control character) raises a Postgres error that names no code above; `surveyErrorFrom` turns it into `UNKNOWN` ("That didn't work, and nothing was changed. Try again in a moment.").
 
@@ -227,5 +248,6 @@ An approval is shown only while it stands **and** its `content_sha256` equals th
 | Source file | 2 MiB (2,097,152 bytes) | `IMPORT_LIMITS.maxBytes`, `survey_sources` checks |
 | Drawing versions per project | 5,000 | `app_survey_save_drawing` |
 | Document size | 512 KiB | `survey_drawings` check |
+| Kept scans of old plans (v113) | 3 MB a scan, 12 scans and 30 MB a project, 6 a read | `app_survey_keep_sources` |
 | Versions shown in History | 100 newest | [`read.ts`](../../src/server/survey/read.ts) |
 | Exports shown in History | 50 newest | [`read.ts`](../../src/server/survey/read.ts) |

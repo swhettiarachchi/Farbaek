@@ -28,14 +28,18 @@ import { HABIT_STYLES, HABIT_TAKES, STYLE_WORDS, habitEntry, habitSaid } from "@
 import { withHabitPosts, withoutHabitPosts } from "@/core/survey/sketchintel/apply";
 import { FIRST_VERSION, finishable, generateStages, type JobStage } from "@/core/survey/autosurvey/job";
 import { SKETCH_LIMITS } from "@/core/survey/autosurvey/sketch";
-import { crsById } from "@/core/survey/crs";
+import { LOCAL_CRS, crsById } from "@/core/survey/crs";
+import { FIGURE_LIMITS, figuresFieldBook, figuresOnSave } from "@/core/survey/oldplan/figures";
+import { fromOldPlanFigures } from "@/core/survey/oldplan/findings";
+import { unusedScans } from "@/core/survey/oldplan/where";
+import { loadKeptScans } from "@/server/survey/read-sources";
 import { lotName, newPlanDocument, provenanceLive, pruneConstructed, pruneProvenance, surveyDocumentSchema, usedPointIds, type SurveyDocument } from "@/core/survey/document";
 import { setFieldPointsShown, unknownFieldPoints } from "@/core/survey/field-points";
 import { CODE_MAX, COORD_LIMIT, CORRECTIONS_MAX, HEIGHT_LIMIT, REASON_MAX, correctionsByPoint, fieldValueOf, hasControl, isCorrected, reasonProblem, sameValues } from "@/core/survey/corrections";
 import { itemOf, quietSketchItems } from "@/core/survey/exceptions";
 import { IMPORT_LIMITS, type ColumnRole, type Delimiter, type ImportIssue } from "@/core/survey/import/delimited";
 import { unreadableFile } from "@/core/survey/import/detect";
-import { fieldBookPointNumbers } from "@/core/survey/import/fieldbook";
+import { fieldBookLots, fieldBookPointNumbers, parseFieldBook, type FieldBookLot } from "@/core/survey/import/fieldbook";
 import { readPoints } from "@/core/survey/import/read";
 import { approvalHash, buildPlan } from "@/core/survey/view";
 import { createSupabaseAdminClient } from "@/server/supabase/admin";
@@ -136,12 +140,20 @@ const importInput = z.object({
 export async function importSurveyPointsAction(input: z.input<typeof importInput>): Promise<SurveyFormState> {
   const parsed = importInput.safeParse(input);
   if (!parsed.success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
-  const i = parsed.data;
   const g = await writer();
   if (!g.ok) return { status: "error", message: g.message };
+  return importPoints(g.w, parsed.data);
+}
+
+/** The import itself, for a contributor already known. `mark` is written on the plan in the same version that draws it (stage 360). */
+async function importPoints(
+  w: Writer,
+  i: z.output<typeof importInput>,
+  opt: { mark?: (doc: SurveyDocument) => SurveyDocument; /** Said in the import's own record, which the plan's checks read. */ oldPlanFigures?: boolean; /** Draw only on this version of the plan. */ onlyOn?: number } = {},
+): Promise<SurveyFormState> {
   // The project's grid, read as the person: a GeoJSON file must name this grid, and the database refuses the
   // import if the grid changes before it commits.
-  const { data: project } = await g.w.user.from("survey_projects").select("crs_id").eq("id", i.projectId).eq("org_id", g.w.actor.orgId).is("archived_at", null).maybeSingle();
+  const { data: project } = await w.user.from("survey_projects").select("crs_id").eq("id", i.projectId).eq("org_id", w.actor.orgId).is("archived_at", null).maybeSingle();
   const crsId = typeof project?.crs_id === "string" ? project.crs_id : null;
   if (!crsId) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
   if (crsId !== i.crsId) return { status: "error", message: SURVEY_MESSAGES.CRS_CHANGED };
@@ -151,7 +163,7 @@ export async function importSurveyPointsAction(input: z.input<typeof importInput
   // A field book's legs may start from or close on points already in the project: read them first.
   // They're used as they are now: a station corrected by hand (stage 345) is measured from where the surveyor put it, and the source
   // records which, with the values it had, so the report never says those points came from the files alone.
-  const stations = i.format === "fieldbook" ? await loadSurveyProject(g.w.user, g.w.actor.orgId, i.projectId) : null;
+  const stations = i.format === "fieldbook" ? await loadSurveyProject(w.user, w.actor.orgId, i.projectId) : null;
   const known = stations?.points ?? [];
   const fromCorrected = stations ? correctedAmong(stations, fieldBookPointNumbers(i.content)) : [];
   const result = readPoints(i.format, i.content, { delimiter: i.delimiter as Delimiter, hasHeader: i.hasHeader, columns: i.columns as ColumnRole[], crs: crsById(crsId) ?? null, known, adjust: i.adjust });
@@ -161,12 +173,12 @@ export async function importSurveyPointsAction(input: z.input<typeof importInput
   if (refused) return { status: "error", message: `Nothing was imported. ${refused.message}`, issues: result.issues.slice(0, 50) };
   if (errors.length > 0) return { status: "error", message: `${errors.length} ${errors.length === 1 ? "row" : "rows"} can't be read, so nothing was imported. Fix the file and try again.`, issues: result.issues.slice(0, 50) };
   if (result.points.length === 0) return { status: "error", message: "The file has no points to import.", issues: result.issues.slice(0, 50) };
-  const r = await surveyStore.importPoints(g.w.admin, g.w.actor, {
+  const r = await surveyStore.importPoints(w.admin, w.actor, {
     projectId: i.projectId,
     fileName: i.fileName,
     format: i.format,
     content: i.content,
-    settings: { delimiter: i.delimiter, hasHeader: i.hasHeader, columns: i.columns, units: i.units, crs: crsId, ...(result.reduction ? { reduction: result.reduction } : {}), ...(fromCorrected.length > 0 ? { fromCorrected } : {}) },
+    settings: { delimiter: i.delimiter, hasHeader: i.hasHeader, columns: i.columns, units: i.units, crs: crsId, ...(result.reduction ? { reduction: result.reduction } : {}), ...(fromCorrected.length > 0 ? { fromCorrected } : {}), ...(opt.oldPlanFigures ? { oldPlanFigures: true } : {}) },
     points: result.points.map((p) => ({ point_id: p.pointId, e: p.e, n: p.n, z: p.z, code: p.code ?? "", line: p.line })),
   });
   if (!r.ok) return { status: "error", message: r.message };
@@ -176,7 +188,7 @@ export async function importSurveyPointsAction(input: z.input<typeof importInput
   // The plan draws itself from the points, when it has no lots yet. The import stands either way.
   // The rule a traverse was adjusted by goes in the version's note too (ADR 0241); the file name gives way, since a note holds 200 characters.
   const ruled = result.reduction?.traverse?.adjusted ? `, the traverse adjusted by ${ADJUST_NAMES[result.reduction.traverse.adjusted.method]} as chosen` : "";
-  const drawing = i.drawPlan ? await drawFromPoints(g.w, i.projectId, `Drawn from ${i.fileName.slice(0, 200 - "Drawn from ".length - ruled.length)}${ruled}`, i.codeList, result.surveyDate) : null;
+  const drawing = i.drawPlan ? await drawFromPoints(w, i.projectId, `Drawn from ${i.fileName.slice(0, 200 - "Drawn from ".length - ruled.length)}${ruled}`, i.codeList, result.surveyDate, opt.onlyOn ?? null, i.format === "fieldbook" ? fieldBookLots(i.content) : [], opt.mark) : null;
   revalidatePath(`/app/survey/${i.projectId}`);
   if (!drawing) return { status: "done", message: imported };
   if (!drawing.ok) return { status: "done", message: imported, drawError: `The plan wasn't drawn: ${drawing.message} The points are in; draw it again from the Draft step.` };
@@ -188,7 +200,7 @@ export async function importSurveyPointsAction(input: z.input<typeof importInput
  * codes, the road, the stated survey date and the importing surveyor, each inference marked for checking. Only onto a plan with no
  * lots; nothing is saved when there's nothing to draw.
  */
-async function drawFromPoints(w: Writer, projectId: string, note: string, codeList: "project" | "dsr" = "project", surveyDate: string | null = null, onlyOn: number | null = null): Promise<{ ok: true; version: number | null; drawn: string[]; notDrawn: string[] } | { ok: false; message: string; moved?: true }> {
+async function drawFromPoints(w: Writer, projectId: string, note: string, codeList: "project" | "dsr" = "project", surveyDate: string | null = null, onlyOn: number | null = null, rings: readonly FieldBookLot[] = [], mark?: (doc: SurveyDocument) => SurveyDocument): Promise<{ ok: true; version: number | null; drawn: string[]; notDrawn: string[] } | { ok: false; message: string; moved?: true }> {
   const data = await loadSurveyProject(w.user, w.actor.orgId, projectId);
   if (!data) return { ok: false, message: SURVEY_MESSAGES.NOT_FOUND };
   // Drawing only on a given version: a plan saved since is never drawn over (its save would build on the newer version).
@@ -199,9 +211,11 @@ async function drawFromPoints(w: Writer, projectId: string, note: string, codeLi
   // waiting for the surveyor's check like any list.
   const swap = codeList === "dsr" && data.drawing.document.lots.length === 0;
   const base = swap ? { ...data.drawing.document, codes: dsrCodes(), provenance: { ...data.drawing.document.provenance, codes: { source: "engine" as const, reviewed: false } } } : data.drawing.document;
-  const drafted = autoDraft({ points: data.points, document: base, surveyorUserId: mine, surveyDate });
+  // Lots a field book states (stage 360) are drawn as stated, in place of the guess through the boundary marks.
+  const drafted = autoDraft({ points: data.points, document: base, surveyorUserId: mine, surveyDate, ...(rings.length > 0 ? { rings } : {}) });
   // What adjoins each side, from the road the codes drew (stage 311).
-  const r = { ...drafted, document: withDrawnBoundaries(drafted.document, data.points) };
+  const drawn = withDrawnBoundaries(drafted.document, data.points);
+  const r = { ...drafted, document: mark && drafted.shapes > 0 ? mark(drawn) : drawn };
   // A lot, lines or a road make a drawn plan worth a version; a date or the surveyor block alone doesn't.
   if (r.shapes === 0) return { ok: true, version: null, drawn: [], notDrawn: r.notDrawn.length > 0 ? r.notDrawn : ["Nothing to draw: the points carry no boundary-mark, line or road codes."] };
   const parsed = surveyDocumentSchema.safeParse(r.document);
@@ -211,6 +225,121 @@ async function drawFromPoints(w: Writer, projectId: string, note: string, codeLi
   return { ok: true, version: saved.value, drawn: r.drawn, notDrawn: r.notDrawn };
 }
 
+const figuresInput = z.object({ projectId: uuid, baseVersion: z.number().int(), lots: z.array(z.number().int().min(0).max(FIGURE_LIMITS.lots - 1)).min(1).max(FIGURE_LIMITS.lots) });
+
+/**
+ * "Draw the plan from these figures" (stage 360, ADR 0365): the lots the surveyor chose, from the old plan's printed bearings and
+ * distances as they now stand on the plan's record, written out as a Farbaek field book and imported through the same tested reader
+ * as any other. Only into a project on local coordinates with no points yet: the figures give the land's shape from an assumed
+ * start, never its place on a grid, so they are never set among surveyed points. The field book is kept as the import's source, and
+ * the import's own record says its points came from an old plan's figures, which the plan's checks then say on every page whatever
+ * becomes of the plan's document. Drawn only on the version the surveyor saw. When the corners went in and the plan then couldn't be
+ * saved, the same press draws it from those corners, as long as they are still the ones the figures give.
+ */
+export async function drawFromOldPlanFiguresAction(input: z.input<typeof figuresInput>): Promise<SurveyFormState> {
+  const parsed = figuresInput.safeParse(input);
+  if (!parsed.success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const i = parsed.data;
+  const g = await writer();
+  if (!g.ok) return { status: "error", message: g.message };
+  const data = await loadSurveyProject(g.w.user, g.w.actor.orgId, i.projectId);
+  if (!data) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
+  if (data.drawing.version !== i.baseVersion) return { status: "error", message: "A newer version of this plan was saved. Reload, then draw again." };
+  const record = data.drawing.document.detailsRead?.figures;
+  if (!record || record.lots.length === 0) return { status: "error", message: "This plan keeps no bearings and distances from an old plan. Read the old plan first." };
+  if (data.project.crsId !== LOCAL_CRS.id) return { status: "error", message: "An old plan's figures give the land's shape from an assumed starting point, not its place on a grid, so a plan is drawn from them only in a project on local coordinates. Start a new plan from the old plan for that." };
+  // Corners an earlier press worked out from these figures, when the plan couldn't be saved after them: the only points a plan is
+  // ever drawn from figures among. The import's own record says what they are, never the plan's document.
+  const earlier = data.points.length > 0 && data.sources.length > 0 && data.sources.every((s) => s.settings.oldPlanFigures === true);
+  if (data.points.length > 0 && !earlier) return { status: "error", message: "This project already has points. Figures from an old plan are never set among surveyed points: start a new plan from the old plan to draw from them." };
+  if (data.drawing.document.lots.length > 0) return { status: "error", message: "This plan already has lots drawn. Start a new plan from the old plan to draw from its figures." };
+  const doc = data.drawing.document;
+  const book = figuresFieldBook(record, i.lots, { plan: doc.sheet.previousPlan.number, sources: (doc.detailsRead?.sources ?? []).map((s) => s.name) });
+  if (!book.ok) return { status: "error", message: book.why };
+  const at = new Date().toISOString();
+  // The record is marked with the lots that are on the drawn plan, never one the drawing left out.
+  let onPlan: string[] = [];
+  const mark = (d: SurveyDocument): SurveyDocument => {
+    onPlan = book.lots.filter((b) => d.lots.some((l) => l.label === b.label && l.sup === b.sup)).map((b) => b.name);
+    return d.detailsRead?.figures && onPlan.length > 0 ? { ...d, detailsRead: { ...d.detailsRead, figures: { ...d.detailsRead.figures, drawn: { at, lots: onPlan.slice(0, FIGURE_LIMITS.lots) } } } } : d;
+  };
+  const left = [...book.leftOut.map((l) => `Lot ${l.lot} wasn't drawn: ${l.why}`), ...book.joined];
+  const kept = "The corners worked out from the figures are in this project, and its checks say they came from an old plan, not from a survey.";
+  const done = (version: number, drawn: string[] | undefined, notDrawn: string[] | undefined): SurveyFormState => ({
+    status: "done",
+    version,
+    drawn,
+    notDrawn: [...left, ...(notDrawn ?? [])],
+    message: `Drawn from the old plan's figures as version ${version}: ${onPlan.length === 1 ? `lot ${onPlan[0]}` : `lots ${onPlan.join(", ")}`}, from an assumed starting point on local coordinates. It shows the land as the old plan records it, not as a new survey measured it.`,
+  });
+  if (earlier) {
+    // Drawn from the corners already here, only where they are the ones the figures still give: nothing is imported twice, and a
+    // figure corrected since is never drawn through corners worked out before it.
+    const again = parseFieldBook(book.text);
+    const have = new Map(data.points.map((p) => [p.pointId, p]));
+    const same =
+      again.points.length > 0 &&
+      again.issues.every((x) => x.severity !== "error") &&
+      again.points.every((p) => {
+        const h = have.get(p.pointId);
+        return h !== undefined && Math.abs(h.e - p.e) <= 0.001 && Math.abs(h.n - p.n) <= 0.001;
+      });
+    if (!same) return { status: "error", message: "The corners worked out from these figures earlier are in this project, and the figures or the lots chosen have changed since, so they no longer match. Start another plan from the old plan to draw from the figures as they are now." };
+    const d = await drawFromPoints(g.w, i.projectId, "Drawn from the figures copied from the old plan", "project", null, i.baseVersion, fieldBookLots(book.text), mark);
+    revalidatePath(`/app/survey/${i.projectId}`);
+    if (!d.ok) return { status: "error", message: `The plan wasn't drawn: ${d.message} ${kept} Reload, then draw again.` };
+    if (!d.version || onPlan.length === 0) return { status: "error", message: `${d.notDrawn[0] ?? "No lot could be drawn through the corners."} ${kept}` };
+    return done(d.version, d.drawn, d.notDrawn);
+  }
+  const r = await importPoints(
+    g.w,
+    { projectId: i.projectId, fileName: "Figures copied from the old plan.txt", content: book.text, format: "fieldbook", delimiter: ",", hasHeader: false, columns: ["point", "easting", "northing"], units: "metre", crsId: LOCAL_CRS.id, drawPlan: true, codeList: "project", adjust: null },
+    { mark, oldPlanFigures: true, onlyOn: i.baseVersion },
+  );
+  if (r.status !== "done") return r;
+  if (r.drawError) return { status: "error", message: `${r.drawError.replace(" The points are in; draw it again from the Draft step.", "")} ${kept} Reload, then draw again from the Draft step.` };
+  if (r.version === undefined || onPlan.length === 0) return { status: "error", message: `${r.notDrawn?.[0] ?? "The corners were worked out from the figures, but no lot could be drawn through them."} ${kept}` };
+  return done(r.version, r.drawn, r.notDrawn);
+}
+
+/** The scans kept with a plan, removed (stage 360, ADR 0367). What was read from them stays on the plan, with the words as printed. */
+export async function forgetKeptScansAction(input: { projectId: string }): Promise<SurveyFormState> {
+  if (!uuid.safeParse(input.projectId).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const g = await writer();
+  if (!g.ok) return { status: "error", message: g.message };
+  const r = await surveyStore.forgetSources(g.w.admin, g.w.actor, input.projectId);
+  if (!r.ok) return { status: "error", message: r.message };
+  revalidatePath(`/app/survey/${input.projectId}`);
+  return { status: "done", message: r.value === 0 ? "No scans were kept with this plan." : `${r.value} ${r.value === 1 ? "scan" : "scans"} removed. What was read from ${r.value === 1 ? "it" : "them"} stays on the plan.` };
+}
+
+/**
+ * The scans of a read that was never put on the plan, removed (stage 360, ADR 0367): the ones kept with the project that no source
+ * on the plan's record names. Called when a read is discarded, so a deed isn't left kept with nothing on the plan to say why. Which
+ * scans the plan names is read from the saved plan, never taken from the browser.
+ */
+export async function forgetUnusedScansAction(input: { projectId: string }): Promise<SurveyFormState> {
+  if (!uuid.safeParse(input.projectId).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const g = await writer();
+  if (!g.ok) return { status: "error", message: g.message };
+  const data = await loadSurveyProject(g.w.user, g.w.actor.orgId, input.projectId);
+  if (!data) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
+  // A plan whose record can't be read names nothing Farbaek can trust: nothing is removed on its word.
+  if (!data.drawing.readable) return { status: "done", message: "No scan was removed." };
+  const kept = await loadKeptScans(g.w.user, input.projectId);
+  const unused = unusedScans(kept.scans.map((k) => k.sha256), data.drawing.document.detailsRead?.sources ?? []);
+  if (unused.length === 0) return { status: "done", message: "No scan was left over." };
+  const r = await surveyStore.forgetSources(g.w.admin, g.w.actor, input.projectId, unused);
+  if (!r.ok) return { status: "error", message: r.message };
+  revalidatePath(`/app/survey/${input.projectId}`);
+  return { status: "done", message: `${r.value} ${r.value === 1 ? "scan" : "scans"} of the read you discarded ${r.value === 1 ? "was" : "were"} removed.` };
+}
+
+/** The same, from the confirm control beside the kept scans: the question is asked on the page before this is called. */
+export async function forgetKeptScansFormAction(_prev: { status: string }, form: FormData): Promise<{ status: "idle" } | { status: "error"; message: string } | { status: "done"; message: string }> {
+  const r = await forgetKeptScansAction({ projectId: String(form.get("projectId") ?? "") });
+  return r.status === "done" ? { status: "done", message: r.message } : r.status === "error" ? { status: "error", message: r.message } : { status: "idle" };
+}
 /** "Draw the plan from the points": the same automatic draft for a project whose points are in and whose plan has no lots. */
 export async function drawPlanFromPointsAction(input: { projectId: string }): Promise<SurveyFormState> {
   if (!uuid.safeParse(input.projectId).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
@@ -372,6 +501,8 @@ export async function generateSurveyPlanAction(input: z.input<typeof generateInp
     // The Survey Department's list replaces only the common one: never an office library or the surveyor's own checked list.
     codesAreCommonList(document.codes) && drawsWithDsrList(all, document.codes) ? "dsr" : "project",
     statedSurveyDate(reads),
+    null,
+    reads.flatMap((r, k) => (r.format === "fieldbook" ? fieldBookLots(contents[k]!) : [])),
   );
   revalidatePath("/app/survey");
   revalidatePath(`/app/survey/${projectId}`);
@@ -629,6 +760,15 @@ export async function saveSurveyDrawingAction(input: { projectId: string; baseVe
   if (stored?.sketchHabitsSaidAt !== undefined) next.sketchHabitsSaidAt = stored.sketchHabitsSaidAt;
   // The field points (stage 344): a plan names only its own points as hidden; and a page open since before them, which sends none, keeps
   // the stored setting rather than dropping it.
+  // The old plan's figures (stage 360): only the server's own drawing says a plan was drawn from them, and once it was they stay as
+  // they were then, since the plan's points came from them. A save may still tick a side as compared with the paper.
+  const figures = figuresOnSave(stored?.detailsRead?.figures, next.detailsRead?.figures);
+  if (figures) next.detailsRead = { ...(next.detailsRead ?? { at: figures.at, toPlace: [], legend: [] }), figures };
+  else if (next.detailsRead?.figures) {
+    const rest = { ...next.detailsRead };
+    delete rest.figures;
+    next.detailsRead = rest;
+  }
   if (unknownFieldPoints(next, known).length > 0) return { status: "error", message: "The plan hides points that aren't in this project. Reload and try again." };
   if (next.fieldPoints === undefined && stored?.fieldPoints !== undefined) next.fieldPoints = stored.fieldPoints;
   // Marks for items no longer on the plan are dropped, so none can hold an approval with nothing to check.
@@ -651,7 +791,7 @@ export async function setKeptAsSurveyedAction(input: { projectId: string; baseVe
   const data = await loadSurveyProject(g.w.user, g.w.actor.orgId, input.projectId);
   if (!data) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
   if (data.drawing.version !== input.baseVersion) return { status: "error", message: SURVEY_MESSAGES.VERSION_CONFLICT };
-  const view = buildPlan({ points: data.points, document: data.drawing.document, crsId: data.project.crsId, crsConfirmation: data.project.crsConfirmedAt ? "confirmed" : null, surveyor: null, approval: null });
+  const view = buildPlan({ points: data.points, document: data.drawing.document, crsId: data.project.crsId, crsConfirmation: data.project.crsConfirmedAt ? "confirmed" : null, surveyor: null, approval: null, pointsFromOldPlan: fromOldPlanFigures(data.sources) });
   const finding = view.findings.find((f) => f.keep?.key === input.key);
   if (!finding) return { status: "error", message: "That near miss isn't on the plan any more. Reload to see the checks as they are now." };
   const doc = structuredClone(data.drawing.document);
@@ -1231,6 +1371,7 @@ export async function approveSurveyAction(_prev: SurveyFormState, form: FormData
     crsConfirmation: data.project.crsConfirmedAt ? "confirmed" : null,
     surveyor: profile ? { name: profile.full_name, designation: profile.designation, registration: profile.registration, address: profile.address, contact: profile.contact } : null,
     approval: null,
+    pointsFromOldPlan: fromOldPlanFigures(data.sources),
   });
   if (view.blocksApproval.length > 0) return { status: "error", message: `This version can't be approved yet: ${view.blocksApproval.map((f) => f.message).join(" ")}` };
   const sha256 = await approvalHash({ document: data.drawing.document, crsId: data.project.crsId, points: data.points });
