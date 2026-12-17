@@ -18,6 +18,7 @@ import { sketchRecordSchema } from "./autosurvey/sketch";
 import { codeEntrySchema, commonCodes, type CodeEntry } from "./codes";
 import { CLITCHES_MAX, clitchSchema, onWell, type Clitch } from "./clitch";
 import { GRAMMARS } from "./grammar";
+import { CLARITY, PAGE_PARTS, figuresRecordSchema } from "./oldplan/figures";
 
 export const LAYER_IDS = [
   "BOUNDARY",
@@ -312,6 +313,28 @@ export type DrawingSettings = z.infer<typeof settingsSchema>;
 export const PROVENANCE_SOURCES = ["ai_brief", "ai_photo", "engine", "auto", "ai_assist"] as const;
 export type ProvenanceSource = (typeof PROVENANCE_SOURCES)[number];
 
+export const READ_SOURCES_MAX = 12;
+export const READ_TRACE_MAX = 200;
+export const READ_SOURCE_KINDS = ["image/jpeg", "image/png", "image/webp", "application/pdf"] as const;
+/** A scan an old plan or deed was read from (stage 360). The name is the surveyor's file name; the hash is of the bytes read. */
+export const readSourceSchema = z.strictObject({
+  name: text(200).pipe(z.string().min(1)),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  kind: z.enum(READ_SOURCE_KINDS),
+  pages: z.number().int().min(1).max(60),
+  kept: z.boolean(),
+});
+export type ReadSource = z.infer<typeof readSourceSchema>;
+/** Where one detail was read: which source, which page, which part of the page, how clearly, and its words as printed. */
+export const readTraceSchema = z.strictObject({
+  file: z.number().int().min(1).max(READ_SOURCES_MAX),
+  page: z.number().int().min(1).max(60),
+  part: z.enum(PAGE_PARTS),
+  clear: z.enum(CLARITY),
+  words: text(300),
+});
+export type ReadTrace = z.infer<typeof readTraceSchema>;
+
 /** Who filled an item, when it wasn't the surveyor, and whether they've reviewed it. Keys name the item: "lot:<id>", "road:<id>", "adjoining:<id>", "feature:<id>", "sheet.<field>". */
 export const provenanceSchema = z.record(z.string().min(1).max(80), z.object({ source: z.enum(PROVENANCE_SOURCES), reviewed: z.boolean() }));
 export type Provenance = z.infer<typeof provenanceSchema>;
@@ -482,6 +505,18 @@ export const surveyDocumentSchema = z.object({
       at: text(40),
       toPlace: z.array(z.strictObject({ kind: z.enum(["gate", "well", "building", "note"]), text: text(120).pipe(z.string().min(1)), side: z.enum(DETAIL_SIDES) })).max(20),
       legend: z.array(z.strictObject({ code: text(12).pipe(z.string().min(1)), meaning: text(60) })).max(40),
+      /**
+       * The scans a read was made from (stage 360, ADR 0367): each by its name, the SHA-256 of the bytes that were read, its kind and
+       * pages, and whether Farbaek kept a copy with the project. A detail's `file` counts into this list, 1 first.
+       */
+      sources: z.array(readSourceSchema).max(READ_SOURCES_MAX).optional(),
+      /** Where each detail a read filled was read, by its provenance key: the source, the page, the part of the page, and the words as printed. */
+      trace: z
+        .record(z.string().min(1).max(80), readTraceSchema)
+        .refine((t) => Object.keys(t).length <= READ_TRACE_MAX, "Too many traced details.")
+        .optional(),
+      /** The old plan's printed bearings, distances and extents (ADR 0365): a record of what it prints, never the survey's own measurements. */
+      figures: figuresRecordSchema.optional(),
     })
     .optional(),
   /** How the crew writes line codes (grammar.ts, ADR 0243). Left out of the approval hash while Farbaek's, so earlier approvals stand. */
@@ -634,7 +669,13 @@ export function provenanceLive(doc: SurveyDocument, key: string): boolean {
 
 /** The document without marks for items it no longer has. */
 export function pruneProvenance(doc: SurveyDocument): SurveyDocument {
-  return { ...doc, provenance: Object.fromEntries(Object.entries(doc.provenance).filter(([k]) => provenanceLive(doc, k))) };
+  const provenance = Object.fromEntries(Object.entries(doc.provenance).filter(([k]) => provenanceLive(doc, k)));
+  // Where a detail was read is kept only while the detail a photo read filled is still on the plan (stage 360).
+  const trace = doc.detailsRead?.trace;
+  if (!doc.detailsRead || !trace) return { ...doc, provenance };
+  const live = Object.fromEntries(Object.entries(trace).filter(([k]) => provenance[k]?.source === "ai_photo"));
+  const { trace: _was, ...rest } = doc.detailsRead;
+  return { ...doc, provenance, detailsRead: Object.keys(live).length > 0 ? { ...rest, trace: live } : rest };
 }
 
 /** Items the AI filled that the surveyor hasn't reviewed yet, of those still on the plan. */

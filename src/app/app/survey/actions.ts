@@ -35,7 +35,7 @@ import { CODE_MAX, COORD_LIMIT, CORRECTIONS_MAX, HEIGHT_LIMIT, REASON_MAX, corre
 import { itemOf, quietSketchItems } from "@/core/survey/exceptions";
 import { IMPORT_LIMITS, type ColumnRole, type Delimiter, type ImportIssue } from "@/core/survey/import/delimited";
 import { unreadableFile } from "@/core/survey/import/detect";
-import { fieldBookPointNumbers } from "@/core/survey/import/fieldbook";
+import { fieldBookLots, fieldBookPointNumbers, type FieldBookLot } from "@/core/survey/import/fieldbook";
 import { readPoints } from "@/core/survey/import/read";
 import { approvalHash, buildPlan } from "@/core/survey/view";
 import { createSupabaseAdminClient } from "@/server/supabase/admin";
@@ -176,7 +176,7 @@ export async function importSurveyPointsAction(input: z.input<typeof importInput
   // The plan draws itself from the points, when it has no lots yet. The import stands either way.
   // The rule a traverse was adjusted by goes in the version's note too (ADR 0241); the file name gives way, since a note holds 200 characters.
   const ruled = result.reduction?.traverse?.adjusted ? `, the traverse adjusted by ${ADJUST_NAMES[result.reduction.traverse.adjusted.method]} as chosen` : "";
-  const drawing = i.drawPlan ? await drawFromPoints(g.w, i.projectId, `Drawn from ${i.fileName.slice(0, 200 - "Drawn from ".length - ruled.length)}${ruled}`, i.codeList, result.surveyDate) : null;
+  const drawing = i.drawPlan ? await drawFromPoints(g.w, i.projectId, `Drawn from ${i.fileName.slice(0, 200 - "Drawn from ".length - ruled.length)}${ruled}`, i.codeList, result.surveyDate, null, i.format === "fieldbook" ? fieldBookLots(i.content) : []) : null;
   revalidatePath(`/app/survey/${i.projectId}`);
   if (!drawing) return { status: "done", message: imported };
   if (!drawing.ok) return { status: "done", message: imported, drawError: `The plan wasn't drawn: ${drawing.message} The points are in; draw it again from the Draft step.` };
@@ -188,7 +188,7 @@ export async function importSurveyPointsAction(input: z.input<typeof importInput
  * codes, the road, the stated survey date and the importing surveyor, each inference marked for checking. Only onto a plan with no
  * lots; nothing is saved when there's nothing to draw.
  */
-async function drawFromPoints(w: Writer, projectId: string, note: string, codeList: "project" | "dsr" = "project", surveyDate: string | null = null, onlyOn: number | null = null): Promise<{ ok: true; version: number | null; drawn: string[]; notDrawn: string[] } | { ok: false; message: string; moved?: true }> {
+async function drawFromPoints(w: Writer, projectId: string, note: string, codeList: "project" | "dsr" = "project", surveyDate: string | null = null, onlyOn: number | null = null, rings: readonly FieldBookLot[] = []): Promise<{ ok: true; version: number | null; drawn: string[]; notDrawn: string[] } | { ok: false; message: string; moved?: true }> {
   const data = await loadSurveyProject(w.user, w.actor.orgId, projectId);
   if (!data) return { ok: false, message: SURVEY_MESSAGES.NOT_FOUND };
   // Drawing only on a given version: a plan saved since is never drawn over (its save would build on the newer version).
@@ -199,7 +199,8 @@ async function drawFromPoints(w: Writer, projectId: string, note: string, codeLi
   // waiting for the surveyor's check like any list.
   const swap = codeList === "dsr" && data.drawing.document.lots.length === 0;
   const base = swap ? { ...data.drawing.document, codes: dsrCodes(), provenance: { ...data.drawing.document.provenance, codes: { source: "engine" as const, reviewed: false } } } : data.drawing.document;
-  const drafted = autoDraft({ points: data.points, document: base, surveyorUserId: mine, surveyDate });
+  // Lots a field book states (stage 360) are drawn as stated, in place of the guess through the boundary marks.
+  const drafted = autoDraft({ points: data.points, document: base, surveyorUserId: mine, surveyDate, ...(rings.length > 0 ? { rings } : {}) });
   // What adjoins each side, from the road the codes drew (stage 311).
   const r = { ...drafted, document: withDrawnBoundaries(drafted.document, data.points) };
   // A lot, lines or a road make a drawn plan worth a version; a date or the surveyor block alone doesn't.
@@ -372,6 +373,8 @@ export async function generateSurveyPlanAction(input: z.input<typeof generateInp
     // The Survey Department's list replaces only the common one: never an office library or the surveyor's own checked list.
     codesAreCommonList(document.codes) && drawsWithDsrList(all, document.codes) ? "dsr" : "project",
     statedSurveyDate(reads),
+    null,
+    reads.flatMap((r, k) => (r.format === "fieldbook" ? fieldBookLots(contents[k]!) : [])),
   );
   revalidatePath("/app/survey");
   revalidatePath(`/app/survey/${projectId}`);

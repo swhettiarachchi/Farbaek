@@ -50,7 +50,7 @@ describe("the field book", () => {
       [4, 'Line 4: the bearing "45 61 00" isn\'t one Farbaek'],
       [5, 'Line 5: the distance "0" isn\'t a horizontal dist'],
       [6, 'Line 6: the distance "ten" isn\'t a horizontal di'],
-      [7, 'Line 7 isn\'t a "start" or a "leg" line.'],
+      [7, 'Line 7 isn\'t a "start", a "leg" or a "lot" line.'],
     ]);
     const clash = parseFieldBook(book(["start,9001,1,2"]), [{ pointId: "9001", e: E0, n: N0 }]);
     expect(clash.issues[0]!.message).toMatch(/^Line 2: point 9001 is already known at other coordinates/);
