@@ -4,7 +4,7 @@ import { ArrowCounterClockwiseIcon, CameraIcon, ChatCircleTextIcon, FileTextIcon
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
-import { readSketchesAction, readTitleIntoPlanAction } from "@/app/app/survey/ai-actions";
+import { readSketchesAction, readTitleIntoPlanAction, startFromOldPlanAction } from "@/app/app/survey/ai-actions";
 import { generateSurveyPlanAction, type GenerateState } from "@/app/app/survey/actions";
 import { commonCodes } from "@/core/survey/codes";
 import { CRS_REGISTRY, LOCAL_CRS, crsById } from "@/core/survey/crs";
@@ -96,6 +96,7 @@ export function AutoSurveyStart({
   disabledReason,
   sketchOff,
   aiCost,
+  canKeepScans = false,
   carried = { codes: null, sheet: null },
   profiles = [],
   lastProfile = null,
@@ -122,6 +123,8 @@ export function AutoSurveyStart({
   sketchOff: string | null;
   /** What reading them costs, in a sentence. */
   aiCost: string;
+  /** Whether this Farbaek can keep an old plan's scans with the plan (schema v113): the choice is offered only where it can. */
+  canKeepScans?: boolean;
   /** What a new plan takes from this surveyor's own recent plans (ADR 0237). */
   carried?: { codes: { from: string; count: number } | null; sheet: { from: string; paper: string; orientation: string } | null; grammar?: { id: GrammarId; from: string } | null; habits?: { from: string; said: string[] } | null };
 }) {
@@ -137,7 +140,10 @@ export function AutoSurveyStart({
     setChosen(yes);
     rememberChoice(choiceKey, yes);
   };
-  const [phase, setPhase] = useState<"drawing" | "reading" | "title">("drawing");
+  const [phase, setPhase] = useState<"drawing" | "reading" | "title" | "old">("drawing");
+  // A plan started from an old plan alone (stage 360): whether its scans are kept with the plan, and why a start failed.
+  const [keepOld, setKeepOld] = useState(false);
+  const [oldError, setOldError] = useState<string | null>(null);
   const [drawn, setDrawn] = useState<Drawn | null>(null);
   // Where the drawn plan opens while its sketches are read: the read goes on on the server if the surveyor opens it (ADR 0239).
   const [opening, setOpening] = useState<string | null>(null);
@@ -452,7 +458,7 @@ export function AutoSurveyStart({
       : drawn
       ? "The plan is drawn. Open it below."
       : data.length === 0
-      ? "Add at least one survey data file: a points file or an instrument's job export."
+      ? `Add at least one survey data file: a points file or an instrument's job export.${photos.length > 0 ? " Or mark a photo as a deed or old plan, and Farbaek starts the plan from that alone." : ""}`
       : mustChoose
         ? "Choose the office profile for this plan, or none."
       : !crs
@@ -462,6 +468,32 @@ export function AutoSurveyStart({
           : dataBytes + (library?.content.length ?? 0) > START_LIMITS.dataBytes
             ? `The survey files hold more than ${START_LIMITS.dataBytes / 1024 / 1024} MB together. Generate from fewer, then import the rest.`
             : sketchBlock);
+
+  // With no survey data and a scan marked as a deed or old plan, the plan starts from the old plan alone (stage 360, ADR 0365): its
+  // details into the title, its printed figures kept for the surveyor to check and draw from. Nothing is sent without the say-so.
+  const oldOnly = data.length === 0 && deeds.length > 0 && !drawn;
+  const oldBlocked = !oldOnly ? null : (disabledReason ?? sketchOff ?? (!consent ? "Tick reading it with Claude above, and Farbaek starts the plan from it." : (sketchBlock ?? (deeds.some((u) => u.photo) ? null : "Remove the photo marked above, and add it again."))));
+  const startOld = () => {
+    if (!oldOnly || oldBlocked) return;
+    setResult({ status: "idle" });
+    setOldError(null);
+    startTransition(async () => {
+      setPhase("old");
+      const form = new FormData();
+      form.set("consent", "yes");
+      if (ownName && title.trim()) form.set("title", title);
+      if (keepOld && canKeepScans) form.set("keep", "yes");
+      for (const u of deeds) if (u.photo) form.append("photo", u.photo, u.name);
+      const r = await startFromOldPlanAction(form).catch(() => ({
+        status: "error" as const,
+        message: "The scans couldn't be sent, or the answer didn't come back. They may be too large together, or Farbaek may be updating: try again in a minute. If a plan was started, it is in your list of surveys.",
+      }));
+      if (r.status === "error") return setOldError(r.message);
+      generated.current = true;
+      if (key) void unstage(key);
+      if (!left.current) router.push(`/app/survey/${r.projectId}?step=draft`);
+    });
+  };
 
   const generate = () => {
     if (blocked || !crs) return;
@@ -532,6 +564,7 @@ export function AutoSurveyStart({
         form.set("projectId", r.projectId);
         form.set("baseVersion", String(version));
         form.set("consent", "yes");
+        if (keepOld && canKeepScans) form.set("keep", "yes");
         for (const s of titleFrom) form.append("photo", s.photo, s.name);
         const title = await readTitleIntoPlanAction(form).catch(() => ({ status: "error" as const, message: "The connection dropped while the photos were sent." }));
         if (title.status === "error") {
@@ -571,6 +604,7 @@ export function AutoSurveyStart({
       if (u.deed) {
         // The deed or an old plan (stage 294): read into the plan's title, never into its points or measurements.
         if (!consent) return { status: "off", label: "Not read yet", text: "Claude can read the land's name, place and boundaries into the plan's title." };
+        if (oldOnly) return pending && phase === "old" ? { status: "working", label: "Reading", text: "Claude is reading its details, and copying its bearings and distances twice." } : { status: "pending", label: "Read next", text: "Claude reads its details into the new plan's title, and copies its printed bearings, distances and extents for you to check. Each waits for you to confirm it." };
         if (pending && phase === "title") return { status: "working", label: "Reading", text: "Claude is reading the land's name, place, boundaries and extent into the title." };
         return { status: "pending", label: "Read next", text: "Claude reads the land's name, place, boundaries and extent into the plan's title once the plan is drawn. Each fact waits for you to confirm it." };
       }
@@ -613,6 +647,7 @@ export function AutoSurveyStart({
         <div className="grid gap-1">
           <p className="text-title-4 font-medium tracking-[-0.01em]">Drop your survey files and field sketches here</p>
           <p className="mx-auto max-w-[52ch] text-sm text-ink-2">Points files and instrument exports (CSV, Excel, TXT, DAT, Sokkia SDR, Leica GSI, LandXML, Trimble JobXML), with photos of your sketches. Farbaek sorts them itself.</p>
+          <p className="mx-auto max-w-[52ch] text-sm text-ink-2">No survey data yet? Add a scan or photos of an earlier plan, and Farbaek starts the new plan from it.</p>
         </div>
         <div className="flex flex-wrap justify-center gap-2">
           <button type="button" onClick={() => picker.current?.click()} className={buttonClasses("secondary", "md")}>
@@ -897,7 +932,8 @@ export function AutoSurveyStart({
               <span>
                 Read my {deeds.length > 0 ? (sketches.length > 0 ? "photos" : deeds.length === 1 ? "deed or old plan" : "deed and old plan photos") : readable === 1 ? "sketch" : readable > 1 ? `${readable} sketches` : "sketches"} with Claude. {photos.some((u) => u.pdf) ? (readable === 1 ? "It goes" : "They go") : readable === 1 ? "The photo goes" : "The photos go"} to Anthropic, outside Sri Lanka, to be read.
                 {sketches.length > 0 ? " When something is read, Farbaek keeps the sketch photos with this plan, so your team can see what each reading came from, until they're read again or the workspace is deleted." : ""}
-                {deeds.length > 0 ? " Photos of the deed or an old plan aren't kept." : ""}
+                {deeds.length > 0 && !(keepOld && canKeepScans) ? " Photos of the deed or an old plan aren't kept." : ""}
+                {oldOnly ? " With no survey data here, the plan starts from the old plan alone: its details go into the title, and its printed bearings and distances are kept for you to check and draw from." : ""}
               </span>
               <span className="text-ink-3">Claude writes down what&apos;s written, as written. Farbaek&apos;s own checks compare every measurement with your survey data, and the plan shows only what differs. {aiCost}</span>
             </span>
@@ -906,7 +942,34 @@ export function AutoSurveyStart({
       </div>
 
       <div className="grid gap-3">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {deeds.length > 0 && canKeepScans && !sketchOff && consent ? (
+          <label className="flex min-h-11 items-start gap-3 text-sm text-ink">
+            <input type="checkbox" checked={keepOld} disabled={pending || Boolean(drawn)} onChange={(e) => setKeepOld(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" />
+            <span className="grid gap-0.5">
+              <span>Keep the old plan&apos;s scans with this plan</span>
+              <span className="text-ink-3">Everyone in this workspace can then see where on the page each detail was read. You can remove them at any time.</span>
+            </span>
+          </label>
+        ) : null}
+        {oldOnly ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <button type="button" onClick={startOld} disabled={Boolean(oldBlocked) || pending} aria-describedby="old-start-note" className={buttonClasses("primary", "md", "w-full sm:w-auto")}>
+              {pending ? "Reading the old plan…" : "Start from the old plan"}
+            </button>
+            <p id="old-start-note" aria-live="polite" className="text-sm text-ink-3">
+              {pending
+                ? "Claude is reading its details and copying its figures twice, which can take two or three minutes. Keep this tab open."
+                : (oldBlocked ?? "Starts a new plan on local coordinates from what the old plan says. Nothing is drawn until you have checked its figures. Add your survey data instead to draw from your own points.")}
+            </p>
+          </div>
+        ) : null}
+        {oldError ? (
+          <p role="alert" className="flex items-start gap-2 text-sm text-failed">
+            <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0" aria-hidden />
+            {oldError}
+          </p>
+        ) : null}
+        <div className={oldOnly ? "hidden" : "flex flex-wrap items-center gap-x-4 gap-y-2"}>
           <button type="button" onClick={generate} disabled={Boolean(blocked) || pending} aria-describedby="generate-note" className={buttonClasses("primary", "md", "w-full sm:w-auto")}>
             {pending ? (phase === "reading" ? "Reading your sketches…" : phase === "title" ? "Reading the deed…" : "Drawing your plan…") : "Generate Plan"}
           </button>

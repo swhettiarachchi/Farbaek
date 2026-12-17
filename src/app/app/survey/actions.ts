@@ -273,6 +273,11 @@ export async function forgetKeptScansAction(input: { projectId: string }): Promi
   return { status: "done", message: r.value === 0 ? "No scans were kept with this plan." : `${r.value} ${r.value === 1 ? "scan" : "scans"} removed. What was read from ${r.value === 1 ? "it" : "them"} stays on the plan.` };
 }
 
+/** The same, from the confirm control beside the kept scans: the question is asked on the page before this is called. */
+export async function forgetKeptScansFormAction(_prev: { status: string }, form: FormData): Promise<{ status: "idle" } | { status: "error"; message: string } | { status: "done"; message: string }> {
+  const r = await forgetKeptScansAction({ projectId: String(form.get("projectId") ?? "") });
+  return r.status === "done" ? { status: "done", message: r.message } : r.status === "error" ? { status: "error", message: r.message } : { status: "idle" };
+}
 /** "Draw the plan from the points": the same automatic draft for a project whose points are in and whose plan has no lots. */
 export async function drawPlanFromPointsAction(input: { projectId: string }): Promise<SurveyFormState> {
   if (!uuid.safeParse(input.projectId).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };

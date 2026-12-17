@@ -5,8 +5,8 @@
  */
 import type { SurveyDocument } from "../document";
 import type { Finding } from "../qc";
-import { fmt } from "../units";
-import { EXTENT_AGREES_PCT, checkFigures, lotTitle } from "./figures";
+import { fmt, formatArp, toArp } from "../units";
+import { EXTENT_AGREES_PCT, checkFigures, lotTitle, type LotCheck } from "./figures";
 
 export function oldFigureFindings(doc: SurveyDocument, pointCount: number): Finding[] {
   const record = doc.detailsRead?.figures;
@@ -72,4 +72,38 @@ export function oldFigureFindings(doc: SurveyDocument, pointCount: number): Find
       });
   }
   return out;
+}
+
+/**
+ * How a lot's figures close, said for the surveyor checking them: the miss, and what the rounding of the printed figures could
+ * explain. A sentence about the figures as they stand, never a promise about the land.
+ */
+export function closureSentence(check: LotCheck): string {
+  if (check.sides === 0) return "No sides were read for it.";
+  if (!check.misclosure || check.closes === null) {
+    if (check.unread > 0) return `Its closure can't be worked out yet: ${check.unread} ${check.unread === 1 ? "side has" : "sides have"} no bearing or distance Farbaek can read for certain.`;
+    if (check.needsUnit) return "Its closure can't be worked out yet: the unit of its distances isn't known.";
+    if (!check.corners.ok) return `Its closure can't be worked out yet. ${check.corners.why}`;
+    return "Its closure can't be worked out yet.";
+  }
+  const miss = `${fmt(check.misclosure.linear, 3)} m`;
+  const room = `${fmt(check.misclosure.roundingM, 3)} m`;
+  const round = check.perimeterM !== null ? ` round ${fmt(check.perimeterM, 2)} m` : "";
+  if (check.closes === "exactly") return `Its figures close exactly${round}.`;
+  if (check.closes === "within_rounding") return `Its figures miss closing by ${miss}${round}, which the rounding of the printed figures explains (up to ${room}).`;
+  const first = `Its figures miss closing by ${miss}${round}. The rounding of the printed figures explains up to ${room}.`;
+  return check.hint
+    ? `${first} Side ${check.hint.leg + 1}'s ${check.hint.what} alone would explain it, at about ${check.hint.wouldClose}: look there on the paper first.`
+    : `${first} No single figure explains it: a figure is misread, or the old plan's own figures don't close.`;
+}
+
+/** The area a lot's figures enclose beside the extent the plan prints for it. Empty until the area can be worked out. */
+export function areaSentence(check: LotCheck): string {
+  if (check.areaM2 === null) return "";
+  const area = `${fmt(check.areaM2, 1)} m\u00b2 (${formatArp(toArp(check.areaM2))})`;
+  if (!check.stated || check.areaDiffPct === null) return `The area its figures enclose is ${area}. The plan prints no extent for it that Farbaek can read, so there is nothing to set it against.`;
+  const diff = Math.abs(check.areaM2 - check.stated.m2);
+  return check.areaDiffPct <= EXTENT_AGREES_PCT
+    ? `The area its figures enclose is ${area}. The plan prints ${check.stated.text}: they agree within ${EXTENT_AGREES_PCT}%.`
+    : `The area its figures enclose is ${area}. The plan prints ${check.stated.text}: they differ by ${fmt(diff, 1)} m\u00b2 (${fmt(check.areaDiffPct, 1)}%).`;
 }

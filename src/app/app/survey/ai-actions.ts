@@ -199,8 +199,9 @@ export async function readOldPlanAction(form: FormData): Promise<SurveyDraftStat
   if ("error" in p) return { status: "error", message: p.error };
   const r = await readSurveyPhotos(p.ai.deps, p.source, { ...p.common, images, figures: form.get("figures") === "yes" });
   if (!r.ok) return { status: "error", message: r.message };
-  const scansKept = form.get("keep") === "yes" && (await keepScans(p.admin, p.common, projectId, images, r.value.document));
-  return { status: "done", source: "ai_photo", baseVersion: p.data.drawing.version, ...r.value, scansKept };
+  // Said only when keeping was asked for: kept, or couldn't be.
+  const scansKept = form.get("keep") === "yes" ? await keepScans(p.admin, p.common, projectId, images, r.value.document) : undefined;
+  return { status: "done", source: "ai_photo", baseVersion: p.data.drawing.version, ...r.value, ...(scansKept === undefined ? {} : { scansKept }) };
 }
 
 export type TitleReadState = { status: "error"; message: string } | { status: "done"; message: string; version: number; filled: number };

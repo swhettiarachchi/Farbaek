@@ -19,6 +19,16 @@ const uuid = z.string().uuid();
 const sha = z.string().regex(/^[0-9a-f]{64}$/);
 const row = z.object({ sha256: sha, file_name: z.string(), mime: z.string(), size_bytes: z.number().int() });
 
+/** Whether this database keeps scans at all (v113), asked without a project: for the start screen, before a plan exists. */
+export async function keptScansReady(client: SupabaseClient): Promise<boolean> {
+  try {
+    const { error } = await client.from("survey_read_sources").select("sha256").limit(1);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether this database keeps scans at all (v113), and the ones kept for one project, oldest first. */
 export async function loadKeptScans(client: SupabaseClient, projectId: string): Promise<{ ready: boolean; scans: KeptScan[] }> {
   if (!uuid.safeParse(projectId).success) return { ready: false, scans: [] };

@@ -4,8 +4,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { emptyDocument, type SurveyDocument } from "../document";
-import { mergeFigures, type FiguresOutput } from "./figures";
-import { oldFigureFindings } from "./findings";
+import { checkFigures, mergeFigures, type FiguresOutput } from "./figures";
+import { areaSentence, closureSentence, oldFigureFindings } from "./findings";
 import { figuresSentence, oldPlanProjectName, startedSentence } from "./start";
 
 type Leg = FiguresOutput["lots"][number]["legs"][number];
@@ -85,5 +85,33 @@ describe("what a start says of a read", () => {
   it("says what a started plan holds", () => {
     expect(startedSentence(1, { ...said, lots: 1, sides: 4 })).toBe("1 detail read from the old plan and put on the new plan, each waiting for you to confirm it. The figures of 1 lot are kept for you to check, then draw from.");
     expect(startedSentence(0, said)).toBe("No title details could be read from the old plan. The figures of 2 lots are kept for you to check, then draw from.");
+  });
+});
+
+describe("what the figures card says of one lot", () => {
+  const checkOf = (legs: Leg[], extent = "0 A. 0 R. 23.72 P.", unit: "metres" | "" = "metres") => {
+    const record = mergeFigures({ ...copy(legs, extent), distanceUnit: unit }, { ...copy(legs, extent), distanceUnit: unit }, AT).record;
+    return checkFigures(record)[0]!;
+  };
+
+  it("says how the figures close, with what their rounding explains", () => {
+    expect(closureSentence(checkOf(RECT))).toBe("Its figures close exactly round 100.00 m.");
+    const off = [RECT[0]!, leg("2", "3", "180° 00' 00\"", "20.01"), RECT[2]!, RECT[3]!];
+    expect(closureSentence(checkOf(off))).toMatch(/^Its figures miss closing by 0\.010 m round 100\.01 m, which the rounding of the printed figures explains \(up to \d+\.\d{3} m\)\.$/);
+    const wrong = [RECT[0]!, leg("2", "3", "180° 00' 00\"", "26.00"), RECT[2]!, RECT[3]!];
+    expect(closureSentence(checkOf(wrong))).toMatch(/^Its figures miss closing by 6\.000 m round 106\.00 m\. The rounding of the printed figures explains up to \d+\.\d{3} m\. No single figure explains it/);
+  });
+
+  it("says why a closure can't be worked out yet, and never a figure in its place", () => {
+    expect(closureSentence(checkOf([RECT[0]!, leg("2", "3", "", "20.00"), RECT[2]!, RECT[3]!]))).toBe("Its closure can't be worked out yet: 1 side has no bearing or distance Farbaek can read for certain.");
+    expect(closureSentence(checkOf(RECT, "0 A. 0 R. 23.72 P.", ""))).toBe("Its closure can't be worked out yet: the unit of its distances isn't known.");
+    expect(closureSentence(checkOf([]))).toBe("No sides were read for it.");
+    expect(areaSentence(checkOf(RECT, "0 A. 0 R. 23.72 P.", ""))).toBe("");
+  });
+
+  it("sets the area the figures enclose beside the extent the plan prints", () => {
+    expect(areaSentence(checkOf(RECT))).toBe("The area its figures enclose is 600.0 m\u00b2 (0A 0R 23.72P). The plan prints 0 A. 0 R. 23.72 P.: they agree within 1%.");
+    expect(areaSentence(checkOf(RECT, "0 A. 0 R. 32.72 P."))).toMatch(/^The area its figures enclose is 600\.0 m\u00b2 \(0A 0R 23\.72P\)\. The plan prints 0 A\. 0 R\. 32\.72 P\.: they differ by 227\.6 m\u00b2 \(27\.5%\)\.$/);
+    expect(areaSentence(checkOf(RECT, ""))).toBe("The area its figures enclose is 600.0 m\u00b2 (0A 0R 23.72P). The plan prints no extent for it that Farbaek can read, so there is nothing to set it against.");
   });
 });

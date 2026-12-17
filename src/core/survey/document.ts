@@ -673,7 +673,8 @@ export function pruneProvenance(doc: SurveyDocument): SurveyDocument {
   const trace = doc.detailsRead?.trace;
   if (!doc.detailsRead || !trace) return { ...doc, provenance };
   const live = Object.fromEntries(Object.entries(trace).filter(([k]) => provenance[k]?.source === "ai_photo"));
-  const { trace: _was, ...rest } = doc.detailsRead;
+  const rest = { ...doc.detailsRead };
+  delete rest.trace;
   return { ...doc, provenance, detailsRead: Object.keys(live).length > 0 ? { ...rest, trace: live } : rest };
 }
 
