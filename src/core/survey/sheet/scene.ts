@@ -7,6 +7,8 @@
 import type { LayerId } from "../document";
 
 export type SceneColor = "ink" | "muted" | "faint" | "red" | "paper";
+/** The sheet's colours on paper: what the PDF and the SVG print (stage 359). The screen draws the same scene in the app's own tokens. */
+export const PRINT_COLORS: Record<SceneColor, string> = { ink: "#000000", muted: "#4a4a4a", faint: "#8a8a8a", red: "#b3261e", paper: "#ffffff" };
 /**
  * The plan's layers, the sheet's own parts, the field points drawn for checking (stage 344): their X marks and their labels, and the
  * symbols the surveyor placed (stage 346), which are drawn on their own layer, never one of the plan document's.

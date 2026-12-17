@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import PDFDocument from "pdfkit";
 import { pageLabels } from "@/core/survey/sheet/print";
-import type { SceneColor, SceneItem, SheetPage } from "@/core/survey/sheet/scene";
+import { PRINT_COLORS as COLORS, type SceneItem, type SheetPage } from "@/core/survey/sheet/scene";
 import { SURVEY_ENGINE_VERSION } from "@/core/survey/version";
 
 /**
@@ -17,8 +17,6 @@ import { SURVEY_ENGINE_VERSION } from "@/core/survey/version";
 
 export const MM_TO_PT = 72 / 25.4;
 
-const COLORS: Record<SceneColor, string> = { ink: "#000000", muted: "#4a4a4a", faint: "#8a8a8a", red: "#b3261e", paper: "#ffffff" };
-
 let fonts: { sans: Buffer; mono: Buffer } | null = null;
 function loadFonts(): { sans: Buffer; mono: Buffer } {
   // Geist and Geist Mono (SIL Open Font License, android/app/src/main/assets/fonts/OFL.txt), embedded as subsets.
@@ -27,6 +25,14 @@ function loadFonts(): { sans: Buffer; mono: Buffer } {
     mono: readFileSync(join(process.cwd(), "android/app/src/main/assets/fonts/geist-mono.ttf")),
   };
   return fonts;
+}
+
+/** The sheet's fonts as base64, for a file that carries them as text: the plan's SVG (stage 359). */
+let fonts64: { sans: string; mono: string } | null = null;
+export function sheetFontsBase64(): { sans: string; mono: string } {
+  const f = loadFonts();
+  fonts64 ??= { sans: f.sans.toString("base64"), mono: f.mono.toString("base64") };
+  return fonts64;
 }
 
 export interface PdfMeta {
@@ -85,6 +91,8 @@ function draw(doc: PDFKit.PDFDocument, item: SceneItem): void {
     if (item.points.length < 2) return;
     doc.save();
     doc.lineWidth(item.width * k).lineJoin("round").lineCap("butt");
+    // A pattern's first dash and gap, as every plan so far was printed. The screen and the SVG draw a match line's whole pattern (long
+    // dash, gap, short dash, gap); printing that here changes an approved plan's PDF, so it waits for a new engine version (stage 359).
     if (item.dash && item.dash.length >= 2) doc.dash(item.dash[0]! * k, { space: item.dash[1]! * k });
     const [x0, y0] = item.points[0]!;
     doc.moveTo(x0 * k, y0 * k);

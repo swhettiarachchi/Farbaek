@@ -55,6 +55,11 @@ export interface DrawCtx {
   cramped: string[];
   /** Texts that found no place inside the bounds, for the checks. */
   outside: string[];
+  /**
+   * The template's small lettering height, mm, whatever size the surveyor chose for the drawing's words (stage 359, ADR 0363). A
+   * mark drawn to the lettering's measure (a clitch's S) is a symbol: it keeps this size, on the sheet as in the DXF.
+   */
+  markSize?: number;
   /** Lines drawn as the lot boundary they run along (stage 261), for the checks: what, and how far its points lie from the boundary. */
   joined?: { what: string; offM: number }[];
   /** Which way from each point the sketch writes its number (stage 323, ADR 0326), by the point's id: the plan writes it that side. */

@@ -178,8 +178,11 @@ export const HOME_QUESTION_KEY = "farbaek.chat-question";
  */
 export const STUDIO_PROMPT_KEY = "farbaek.studio-prompt";
 
-/** The places an answer can hand its request to: three spaces, and the page for the desktop app (stage 206). */
-export type HandOff = "images" | "video" | "build" | "desktop";
+/**
+ * The places an answer can hand its request to: three spaces, the page for the desktop app (stage 206), and Survey Studio, which takes
+ * the person's survey data and not their words (stage 359).
+ */
+export type HandOff = "images" | "video" | "build" | "desktop" | "survey";
 
 /** The events of one turn's stream, in order: start, then thinking and text (or an image), then done. */
 export type TurnEvent =

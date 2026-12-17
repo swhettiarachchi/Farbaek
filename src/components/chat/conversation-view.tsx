@@ -14,6 +14,7 @@ import { flushSync } from "react-dom";
 import { CHAT_LIMITS, HOME_QUESTION_KEY, titleFrom, type HandOff, type ChatFile, type ChatMessage, type TurnEvent, type TurnRequest } from "@/core/chat/protocol";
 import { offeredChoices, speakable } from "@/core/chat/markdown";
 import { handOffPlan, suggestHandOffs } from "@/core/chat/handoff";
+import { leaveSurveyData } from "@/components/chat/survey-handoff";
 import { ScheduleOffer } from "@/components/chat/schedule-offer";
 import { HeroVisual } from "@/components/three/hero-visual";
 import { useSpeaker } from "./use-speaker";
@@ -480,6 +481,11 @@ export function ConversationView({ conversation, initialMessages, initialHasEarl
   // storage and never the address. Nothing is made or charged until the person presses the button there.
   const handOff = (to: HandOff) => {
     const plan = handOffPlan(to, messages);
+    // Survey Studio is handed the data (typed rows, attached files), which may need reading back first: the page opens once it waits.
+    if (to === "survey") {
+      void leaveSurveyData(messages, chat.viewerId).finally(() => router.push(plan.href));
+      return;
+    }
     try {
       if (plan.text) window.localStorage.setItem(plan.key, plan.text);
     } catch {

@@ -80,6 +80,7 @@ export default async function NewSurveyPage() {
         aiCost={aiCost}
         carried={{ ...carried, habits: carriedHabits }}
         userId={disabledReason ? null : ctx.user.id}
+        viewerId={ctx.mode === "live" ? ctx.user.id : null}
         orgId={ctx.current.id}
       />
       <Disclosure summary="Set up the project step by step" hint="Name it, confirm the coordinate system, then choose a file's columns yourself." icon={<SlidersHorizontalIcon size={20} weight="bold" aria-hidden />}>

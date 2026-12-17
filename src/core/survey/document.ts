@@ -290,6 +290,12 @@ export const settingsSchema = z.object({
   /** The lots' boundaries at their own thickness, mm, with `lineMm` (stage 304). Absent: as the other lines. */
   boundaryMm: z.number().min(0.05).max(1).optional(),
   /**
+   * The size of the drawing's lettering, as a share of the sheet template's (stage 359, ADR 0363): lot names and extents, bearings and
+   * distances, point numbers, names beside the land, road names and the words the surveyor placed. The title, the schedule and the frame
+   * keep the template's sizes. Absent: the template's own size, as every plan made before has.
+   */
+  textScale: z.number().min(0.7).max(1.6).optional(),
+  /**
    * A drawing that doesn't fit one sheet at the scale chosen is drawn over several sheets at that scale, with match lines and a key
    * to the sheets (stage 268, ADR 0275). Only with a scale chosen; absent unless chosen.
    */

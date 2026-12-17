@@ -469,6 +469,74 @@ const JOURNEYS = [
         await eventually(async () => new URL(page.url()).searchParams.get("step") === "export", "Export opens", OPENS);
         await eventually(async () => (await page.locator("body").innerText()).length > 300, "Export draws", OPENS);
       });
+      await step("it offers the plan as a PDF, a DXF and an SVG, and the SVG is the sheet in millimetres (stage 359)", async () => {
+        for (const kind of ["pdf", "dxf", "svg"]) must((await page.locator(`a[href*="/export/${kind}"]`).count()) > 0, `the Export step has no ${kind.toUpperCase()}`);
+        const href = await page.locator('a[href*="/export/svg"]').first().getAttribute("href");
+        // Asked for as the page's own link would be, with the person's cookies: the file's headers and its first lines.
+        const file = await page.evaluate(async (address) => {
+          const r = await fetch(address, { credentials: "same-origin" });
+          return { status: r.status, type: r.headers.get("content-type"), how: r.headers.get("content-disposition"), text: (await r.text()).slice(0, 600) };
+        }, href);
+        must(file.status === 200, `the SVG answered ${file.status}`);
+        must(/^image\/svg\+xml/.test(file.type ?? ""), `the SVG came as ${file.type}`);
+        must(/^attachment;/.test(file.how ?? ""), "the SVG is not sent as a download");
+        const size = /<svg [^>]*width="([\d.]+)mm" height="([\d.]+)mm" viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(file.text);
+        must(size && size[1] === size[3] && size[2] === size[4], "the SVG isn't the paper's size with one unit a millimetre");
+        note(`the SVG is ${size[1]} by ${size[2]} mm`);
+      });
+    },
+  },
+  {
+    id: "survey-data-in",
+    title: "Survey data from Chat and from Excel arrives on the start screen to be checked, and nothing is made",
+    async run({ page, step, note }) {
+      // The demo's Chat never sends, so no answer is there to carry a button. The journey starts where the button leaves off: the
+      // data waiting in this browser in the shape Chat writes it (the button's rules and that shape have their unit tests).
+      const rows = ["Point,Northing,Easting,Height,Code", "1,700000.000,450000.000,12.34,PEG", "2,700000.000,450020.000,12.50,PEG", "3,700020.000,450020.000,12.61,PEG", "4,700020.000,450000.000,12.40,PEG"].join("\n");
+      // It waits in the tab's own storage, as Chat leaves it: for nobody by name here, since the demo has no person signed in.
+      const leave = (more) => page.evaluate((left) => sessionStorage.setItem("farbaek.survey-handoff", JSON.stringify({ v: 1, at: Date.now(), for: null, leftOut: 0, skipped: [], ...left })), more);
+      await step("data left by Chat is shown as a file, read and waiting, and is taken from storage once", async () => {
+        await open(page, "/app/survey");
+        await leave({ files: [{ name: "Pasted in Chat.csv", content: rows }], leftOut: 2, skipped: ["old-job.csv"] });
+        await open(page, "/app/survey/new");
+        await eventually(async () => (await page.locator("body").innerText()).includes("survey data from your chat"), "the start screen says the data came from Chat", OPENS);
+        const text = await page.locator("body").innerText();
+        must(text.includes("Pasted in Chat.csv"), "the carried file isn't listed");
+        must(/4 points/.test(text), "the carried rows weren't read as four points");
+        must(text.includes("Nothing is made until you do"), "it doesn't say nothing is made yet");
+        must(text.includes("2 more lines of your message read as rows"), "it doesn't say that other rows of the message weren't brought");
+        must(text.includes("old-job.csv couldn't be brought from Chat"), "it doesn't name the file that couldn't be brought");
+        must((await page.evaluate(() => sessionStorage.getItem("farbaek.survey-handoff"))) === null, "the data is still in storage after it was taken");
+        must(path(page) === "/app/survey/new", "the start screen left by itself");
+      });
+      await step("when Chat could bring nothing, the start screen says so and waits for the files", async () => {
+        await leave({ files: [] });
+        await open(page, "/app/survey/new");
+        await eventually(async () => (await page.locator("body").innerText()).includes("Farbaek found no rows of survey data"), "the start screen says nothing could be brought", OPENS);
+        must(!(await page.locator("body").innerText()).includes("Pasted in Chat.csv"), "a file is listed though nothing was brought");
+        // Data that waited too long is never shown: ten minutes is its limit.
+        await page.evaluate((content) => sessionStorage.setItem("farbaek.survey-handoff", JSON.stringify({ v: 1, at: Date.now() - 11 * 60 * 1000, for: null, leftOut: 0, skipped: [], files: [{ name: "Pasted in Chat.csv", content }] })), rows);
+        await open(page, "/app/survey/new");
+        await page.waitForTimeout(1200);
+        must(!(await page.locator("body").innerText()).includes("from your chat"), "data that waited too long was shown");
+        must((await page.evaluate(() => sessionStorage.getItem("farbaek.survey-handoff"))) === null, "data that waited too long is still in storage");
+      });
+      await step("an Excel workbook's sheets are read as files: the points, and the bearings and distances", async () => {
+        const input = page.locator('input[type="file"][multiple]:not([accept])').first();
+        await input.setInputFiles("src/core/survey/import/testdata/excel-2010-synthetic.xlsx");
+        await eventually(async () => (await page.locator("body").innerText()).includes("excel-2010-synthetic.xlsx (Points).csv"), "the workbook's Points sheet is listed", OPENS);
+        const text = await page.locator("body").innerText();
+        must(text.includes("excel-2010-synthetic.xlsx (Legs).csv"), "the sheet of bearings and distances isn't listed");
+        must(text.includes('Read from the sheet "Points"'), "it doesn't say which sheet was read");
+        must(/3 cells are formulas/.test(text), "it doesn't say the sheet holds formulas");
+        must(/"Notes" has no row of three cells/.test(text), "it doesn't say which sheet was left out");
+        note("Points, Legs read; Notes left out and said");
+      });
+      await step("an older Excel file is refused with what to do, never read as text", async () => {
+        const input = page.locator('input[type="file"][multiple]:not([accept])').first();
+        await input.setInputFiles({ name: "old.xls", mimeType: "application/vnd.ms-excel", buffer: Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]) });
+        await eventually(async () => /Excel 97-2003 workbook \(\.xls\), which isn't read/.test(await page.locator("body").innerText()), "the .xls is refused with its reason", OPENS);
+      });
     },
   },
   {

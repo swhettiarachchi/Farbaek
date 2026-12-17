@@ -10,6 +10,7 @@ import { lotName, type DrawingSettings, type PlacedSymbol, type SheetFields, typ
 import { librarySymbol } from "./symbols/library";
 import type { SurveyPoint } from "./parcel";
 import { minimumText } from "./rules";
+import { textScaleName } from "./sheet/template";
 import { runIds } from "./lotcurves";
 
 export type ChangeArea = "Lots" | "Roads" | "Adjoining lands" | "Lines and outlines" | "Words and symbols" | "Title" | "Sheet" | "Codes" | "Notes" | "Checks";
@@ -73,6 +74,7 @@ const SETTING_LABELS: Record<keyof DrawingSettings, string> = {
   thinBoundary: "Lot boundaries drawn thin",
   lineMm: "Line thickness",
   boundaryMm: "Lot boundary thickness",
+  textScale: "Lettering on the drawing",
   deedExtentOnFace: "The deed's extent on the face",
   registrationOnSheet: "The registration in the signature block",
   depictedIn: "“Depicted in” before the earlier plan",
@@ -297,6 +299,10 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
     if (a !== b && (key === "lineMm" || key === "boundaryMm")) {
       const mm = (v: unknown) => (typeof v === "number" ? `${v} mm` : key === "lineMm" ? "the template's" : "as the other lines");
       add("Sheet", `${SETTING_LABELS[key]} changed from ${mm(a)} to ${mm(b)}.`);
+    } else if (a !== b && key === "textScale") {
+      // Absent and 1 are the same size: the template's.
+      const size = (v: unknown) => textScaleName(typeof v === "number" ? v : undefined).toLowerCase();
+      if (size(a) !== size(b)) add("Sheet", `${SETTING_LABELS[key]} changed from ${size(a)} to ${size(b)}.`);
     } else if (a !== b) add("Sheet", key === "scale" ? `Scale changed from ${a ? `1:${a}` : "automatic"} to ${b ? `1:${b}` : "automatic"}.` : changed(SETTING_LABELS[key], a, b));
   }
   const moved = new Set([...Object.keys(before.labelOffsets), ...Object.keys(after.labelOffsets)].filter((k) => JSON.stringify(before.labelOffsets[k]) !== JSON.stringify(after.labelOffsets[k]))).size;
