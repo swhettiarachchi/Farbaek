@@ -18,7 +18,7 @@ import { sketchRecordSchema } from "./autosurvey/sketch";
 import { codeEntrySchema, commonCodes, type CodeEntry } from "./codes";
 import { CLITCHES_MAX, clitchSchema, onWell, type Clitch } from "./clitch";
 import { GRAMMARS } from "./grammar";
-import { CLARITY, PAGE_PARTS, figuresRecordSchema } from "./oldplan/figures";
+import { CLARITY, PAGE_PARTS, SOURCES_MAX, figuresRecordSchema } from "./oldplan/figures";
 
 export const LAYER_IDS = [
   "BOUNDARY",
@@ -313,7 +313,7 @@ export type DrawingSettings = z.infer<typeof settingsSchema>;
 export const PROVENANCE_SOURCES = ["ai_brief", "ai_photo", "engine", "auto", "ai_assist"] as const;
 export type ProvenanceSource = (typeof PROVENANCE_SOURCES)[number];
 
-export const READ_SOURCES_MAX = 12;
+export const READ_SOURCES_MAX = SOURCES_MAX;
 export const READ_TRACE_MAX = 200;
 export const READ_SOURCE_KINDS = ["image/jpeg", "image/png", "image/webp", "application/pdf"] as const;
 /** A scan an old plan or deed was read from (stage 360). The name is the surveyor's file name; the hash is of the bytes read. */
@@ -322,7 +322,6 @@ export const readSourceSchema = z.strictObject({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   kind: z.enum(READ_SOURCE_KINDS),
   pages: z.number().int().min(1).max(60),
-  kept: z.boolean(),
 });
 export type ReadSource = z.infer<typeof readSourceSchema>;
 /** Where one detail was read: which source, which page, which part of the page, how clearly, and its words as printed. */
@@ -507,7 +506,7 @@ export const surveyDocumentSchema = z.object({
       legend: z.array(z.strictObject({ code: text(12).pipe(z.string().min(1)), meaning: text(60) })).max(40),
       /**
        * The scans a read was made from (stage 360, ADR 0367): each by its name, the SHA-256 of the bytes that were read, its kind and
-       * pages, and whether Farbaek kept a copy with the project. A detail's `file` counts into this list, 1 first.
+       * pages. Whether a copy is kept with the project is the database's to say, never this list's. A detail's `file` counts into this list, 1 first.
        */
       sources: z.array(readSourceSchema).max(READ_SOURCES_MAX).optional(),
       /** Where each detail a read filled was read, by its provenance key: the source, the page, the part of the page, and the words as printed. */

@@ -41,6 +41,8 @@ export type FigureUnit = (typeof FIGURE_UNITS)[number];
 export const UNIT_METRES: Record<FigureUnit, number> = { metre: 1, foot: 0.3048, link: 0.201168, chain: 20.1168 };
 export const UNIT_WORDS: Record<FigureUnit, string> = { metre: "metres", foot: "feet", link: "links", chain: "chains" };
 
+/** The most scans one plan keeps track of having been read from: a lot's `file` counts into that list. */
+export const SOURCES_MAX = 24;
 export const FIGURE_LIMITS = { lots: 12, legs: 60, allLegs: 240, coordinates: 120, name: 20, figure: 40, extent: 80, said: 80 } as const;
 
 /** The same 1% the plan's own check uses between a stated extent and the land computed from the points (qc.ts, STATED_EXTENT_AGREES). */
@@ -113,7 +115,7 @@ export const figureLotSchema = z.strictObject({
   otherExtent: t(FIGURE_LIMITS.extent).optional(),
   from: z.enum(["table", "drawing"]),
   /** Which kept source shows it (1 first), its page, and where on the page. */
-  file: z.number().int().min(1).max(12),
+  file: z.number().int().min(1).max(SOURCES_MAX),
   page: z.number().int().min(1).max(60),
   part: z.enum(PAGE_PARTS),
   legs: z.array(figureLegSchema).max(FIGURE_LIMITS.legs),
@@ -266,9 +268,11 @@ export interface MergedFigures {
 /**
  * The record from one read, or from two set side by side. The first read is kept as the figures; the second is kept beside any figure
  * it gives differently, and a lot or a side only one of them found is marked so. `fileOffset` is how many kept sources came before
- * this read's files, so a lot points at the right one.
+ * this read's files, or each file's own place in the plan's list (1 first), so a lot points at the right one.
  */
-export function mergeFigures(first: FiguresOutput, second: FiguresOutput | null, at: string, fileOffset = 0): MergedFigures {
+export function mergeFigures(first: FiguresOutput, second: FiguresOutput | null, at: string, fileOffset: number | readonly number[] = 0): MergedFigures {
+  // Where the read's files sit in the plan's list: so many after the ones before, or, where a scan was already listed, each by its own place.
+  const fileAt = (sent: number): number => (typeof fileOffset === "number" ? sent + fileOffset : (fileOffset[sent - 1] ?? fileOffset[0] ?? 1));
   const dropped: string[] = [];
   const key = (l: { label: string; sup: string }) => squash(`${l.label}${l.sup}`);
   const others = new Map<string, FiguresOutput["lots"][number]>();
@@ -314,7 +318,7 @@ export function mergeFigures(first: FiguresOutput, second: FiguresOutput | null,
       extent,
       ...(other && squash(otherExtent) !== squash(extent) ? { otherExtent } : {}),
       from: l.from,
-      file: Math.min(12, positive(l.file, 12) + fileOffset),
+      file: Math.max(1, Math.min(SOURCES_MAX, fileAt(positive(l.file, SOURCES_MAX)))),
       page: positive(l.page, 60),
       part: l.part,
       legs,

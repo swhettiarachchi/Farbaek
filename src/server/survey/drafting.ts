@@ -6,15 +6,38 @@
  * `acceptDraft` before anything is shown. Nothing is saved here: the draft
  * goes back to the screen, where the surveyor saves it as a new version if
  * they want it. One audit event records the run, with counts only.
+ *
+ * A read may also copy the old plan's printed bearings, distances and extents
+ * (stage 360, ADR 0365): two more calls beside the first, all three at once,
+ * under the one reservation. The copies are set side by side by tested code;
+ * a read whose details came back stands even when the figures didn't.
  */
+import { createHash } from "node:crypto";
 import { approxTokens, reserveUnits } from "@/core/billing/rate-card";
-import { acceptDraft, rawTokens, type DraftResult } from "@/core/survey/ai-draft";
-import { surveyDocumentSchema, type SurveyDocument } from "@/core/survey/document";
+import { acceptDraft, placeSources, rawTokens, type DraftResult } from "@/core/survey/ai-draft";
+import { READ_SOURCES_MAX, surveyDocumentSchema, type ReadSource, type SurveyDocument } from "@/core/survey/document";
+import { INVISIBLE } from "@/core/survey/import/delimited";
+import { mergeFigures, type FiguresOutput } from "@/core/survey/oldplan/figures";
+import type { FiguresRead } from "@/core/survey/oldplan/start";
+import type { ProviderUsage } from "@/server/ai/contract-drafter";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { TIERS, tierModels } from "@/core/agent/routing";
 import { routeModel } from "@/server/ai/routing";
 import { platformModels } from "@/server/platform/state";
-import { SURVEY_DRAFT_PROMPT, SURVEY_READ_PROMPT, SURVEY_READ_TOKENS_PER_IMAGE, surveyDraftMessage, surveyReadMessage, type DraftRequest, type ReadRequest, type SurveyDraftOutcome, type SurveyDrafter } from "@/server/ai/survey-drafter";
+import {
+  SURVEY_DRAFT_PROMPT,
+  SURVEY_FIGURES_PROMPT,
+  SURVEY_READ_PROMPT,
+  SURVEY_READ_TOKENS_PER_IMAGE,
+  surveyDraftMessage,
+  surveyFiguresMessage,
+  surveyReadMessage,
+  type DraftRequest,
+  type ReadRequest,
+  type SurveyDraftOutcome,
+  type SurveyDrafter,
+  type SurveyFiguresOutcome,
+} from "@/server/ai/survey-drafter";
 import { refundUsage, reserveMetered, resolveMetering, settleUsage, type AiUsageDeps, type FreeUsageDeps, type ModelSource } from "@/server/workspace/ai-usage";
 import { fail, requireContributor, type RpcResult, type WriteDeps, type WriteResult } from "@/server/workspace/use-cases";
 
@@ -41,7 +64,56 @@ const FAILURES = {
   PROVIDER_ERROR: "The draft didn't finish, so it wasn't counted. Try again.",
 } as const;
 
-export type SurveyDraftValue = DraftResult & { model: string };
+/** What a read says of an old plan's figures (stage 360): counts of what was copied, never the figures themselves. */
+export type FiguresSaid = FiguresRead;
+
+export type SurveyDraftValue = DraftResult & { model: string; figures?: FiguresSaid };
+
+/** A scan as the plan's list names it: the surveyor's file name without anything unseen in it, or its place in the read. */
+export function scanName(name: string | undefined, index: number): string {
+  const seen = [...(name ?? "")].filter((c) => !INVISIBLE.test(c)).join("").replace(/\s+/g, " ").trim().slice(0, 200);
+  return seen || `Scan ${index + 1}`;
+}
+
+const sumUsage = (list: readonly (ProviderUsage | null)[]): ProviderUsage | null => {
+  const got = list.filter((u): u is ProviderUsage => u !== null);
+  if (got.length === 0) return null;
+  return got.reduce((a, b) => ({
+    model: a.model,
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cacheWriteTokens: (a.cacheWriteTokens ?? 0) + (b.cacheWriteTokens ?? 0),
+    cacheReadTokens: (a.cacheReadTokens ?? 0) + (b.cacheReadTokens ?? 0),
+  }));
+};
+
+/**
+ * The copies of the figures, joined to a read that came back (stage 360). The first copy stands as the figures and the second beside
+ * it wherever it differs; with one copy nothing can be called agreed. A deed, or a page that prints no figures, changes nothing, and
+ * figures an earlier read left stay. Nothing here checks a figure: the tested core does that wherever the record is shown.
+ */
+export function withFigures(result: DraftResult, copies: readonly (FiguresOutput | null)[], sent: readonly ReadSource[], at: string, before: SurveyDocument): { document: SurveyDocument; figures: FiguresSaid } {
+  const got = copies.filter((c): c is FiguresOutput => c !== null);
+  const none = (missed: string): { document: SurveyDocument; figures: FiguresSaid } => ({ document: result.document, figures: { reads: got.length === 2 ? 2 : got.length === 1 ? 1 : 0, lots: 0, sides: 0, coordinates: 0, replaces: false, dropped: [], questions: [], missed } });
+  if (got.length === 0) return none("The old plan's bearings and distances couldn't be copied this time, so none are kept. Read it again for them; the details that were read are not affected.");
+  const listed = placeSources(result.document.detailsRead?.sources ?? [], sent);
+  if (listed.place.some((p) => p < 0)) return none(`This plan has been read from ${READ_SOURCES_MAX} scans already, the most it keeps track of, so the figures weren't kept. Start another plan from this old plan.`);
+  const merged = mergeFigures(got[0]!, got[1] ?? null, at, listed.place.map((p) => p + 1));
+  // A page the file doesn't have is its first page, as for a detail.
+  const record = { ...merged.record, lots: merged.record.lots.map((l) => ({ ...l, page: l.page <= (listed.sources[l.file - 1]?.pages ?? 1) ? l.page : 1 })) };
+  const said: FiguresSaid = {
+    reads: got.length === 2 ? 2 : 1,
+    lots: record.lots.length,
+    sides: record.lots.reduce((n, l) => n + l.legs.length, 0),
+    coordinates: record.coordinates.length,
+    replaces: before.detailsRead?.figures !== undefined,
+    dropped: merged.dropped,
+    questions: merged.questions,
+  };
+  if (record.lots.length === 0 && record.coordinates.length === 0) return { document: result.document, figures: { ...said, replaces: false } };
+  const read = result.document.detailsRead;
+  return { document: { ...result.document, detailsRead: { ...(read ?? { toPlace: [], legend: [] }), at, sources: listed.sources, figures: record } }, figures: said };
+}
 
 interface Common {
   orgId: string;
@@ -60,9 +132,9 @@ export function namedPoints(brief: string, points: readonly SurveyPoint[]): Draf
 async function run(
   deps: Deps,
   source: ModelSource<SurveyDrafter>,
-  input: Common & { operation: "survey_draft" | "survey_read"; promptTokens: number; manual: string },
+  input: Common & { operation: "survey_draft" | "survey_read"; promptTokens: number; manual: string; /** How many answers the one reservation pays for: three when the figures are copied too. */ answers?: number },
   call: (drafter: SurveyDrafter) => Promise<SurveyDraftOutcome>,
-  check: (outcome: Extract<SurveyDraftOutcome, { ok: true }>) => DraftResult,
+  check: (outcome: Extract<SurveyDraftOutcome, { ok: true }>) => DraftResult & { figures?: FiguresSaid },
 ): Promise<WriteResult<SurveyDraftValue>> {
   // Free while Survey Studio is tested (ADR 0212): no plan is read, and nothing is drawn from the workspace.
   const metering = await resolveMetering(deps, input.orgId, input.operation);
@@ -71,7 +143,7 @@ async function run(
   // the plan allows, never below the standard tier, as a sketch's read. A typed description stays at the standard model.
   const choice = routeModel({ plan: metering.value.plan, family: source.family, step: "review", effort: input.operation === "survey_read" ? "deep" : "balanced" });
   const drafter = source.create(input.operation === "survey_read" && TIERS.indexOf(choice.tier) < TIERS.indexOf("standard") ? { ...choice, model: tierModels(source.family, platformModels())["standard"] } : choice);
-  const units = reserveUnits(drafter.model, input.promptTokens + 500, drafter.maxOutputTokens);
+  const units = reserveUnits(drafter.model, input.promptTokens + 500, drafter.maxOutputTokens * (input.answers ?? 1));
   const reserved = await reserveMetered(deps, metering.value, { orgId: input.orgId, userId: input.userId, taskId: null, operation: input.operation, units, manual: input.manual });
   if (!reserved.ok) return reserved;
 
@@ -85,7 +157,7 @@ async function run(
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
     return fail(outcome.failure === "PROVIDER_BUSY" ? "AI_BUSY" : outcome.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", FAILURES[outcome.failure]);
   }
-  let result: DraftResult;
+  let result: DraftResult & { figures?: FiguresSaid };
   try {
     result = check(outcome);
   } catch {
@@ -129,8 +201,11 @@ export async function draftSurveyPlan(deps: Deps, source: ModelSource<SurveyDraf
   );
 }
 
-/** "Read an old plan": photos of an earlier plan or deed, read into the title fields only. */
-export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDrafter>, input: Common & { images: ReadRequest["images"] }): Promise<WriteResult<SurveyDraftValue>> {
+/**
+ * "Read an old plan": photos or scans of an earlier plan or deed, read into the plan's details, each with where it was read (stage
+ * 360). With `figures`, the old plan's printed bearings, distances and extents are copied too, twice, and kept as a record.
+ */
+export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDrafter>, input: Common & { images: ReadRequest["images"]; figures?: boolean }): Promise<WriteResult<SurveyDraftValue>> {
   const role = await requireContributor(deps, input.orgId);
   if (!role.ok) return role;
   if (input.images.length < 1 || input.images.length > PHOTO_LIMITS.count) return fail("INVALID_REQUEST", `Choose one to ${PHOTO_LIMITS.count} photos or PDF scans.`);
@@ -140,12 +215,31 @@ export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDra
   // A PDF is charged by its pages: refused past a deed's few, and reserved page by page.
   const pages = input.images.map((i) => (i.mediaType === "application/pdf" ? pdfPages(i.data) : 1));
   if (pages.some((n) => n > PHOTO_LIMITS.pdfPages)) return fail("INVALID_REQUEST", `A PDF scan can have up to ${PHOTO_LIMITS.pdfPages} pages. Send only the pages with the title, the place and the boundaries.`);
+  // What the plan will say each detail was read from: the file's name, the hash of the bytes that were read, its kind and pages.
+  const sent = input.images.map((img, i) => ({ name: scanName(img.name, i), sha256: createHash("sha256").update(img.data).digest("hex"), kind: img.mediaType, pages: Math.min(pages[i]!, 60) }));
+  const scanTokens = SURVEY_READ_TOKENS_PER_IMAGE * pages.reduce((a, b) => a + b, 0);
+  const detailTokens = approxTokens(SURVEY_READ_PROMPT) + approxTokens(surveyReadMessage()) + scanTokens;
+  const figureTokens = input.figures ? 2 * (approxTokens(SURVEY_FIGURES_PROMPT) + approxTokens(surveyFiguresMessage(2)) + scanTokens) : 0;
+  let copies: (FiguresOutput | null)[] = [];
   return run(
     deps,
     source,
-    { ...input, operation: "survey_read", promptTokens: approxTokens(SURVEY_READ_PROMPT) + approxTokens(surveyReadMessage()) + SURVEY_READ_TOKENS_PER_IMAGE * pages.reduce((a, b) => a + b, 0), manual: MANUAL_SURVEY_READ },
-    (d) => d.read({ images: input.images }),
-    (o) => acceptDraft(o.output, { document: input.document, points: input.points, source: "ai_photo", brief: "", now: new Date() }),
+    { ...input, operation: "survey_read", promptTokens: detailTokens + figureTokens, manual: MANUAL_SURVEY_READ, answers: input.figures ? 3 : 1 },
+    async (d) => {
+      if (!input.figures) return d.read({ images: input.images });
+      // The details and the two copies of the figures at once: a copy that fails is left out, never the read with it.
+      const lost = { ok: false as const, failure: "PROVIDER_ERROR" as const, usage: null };
+      const figures = (pass: 1 | 2): Promise<SurveyFiguresOutcome> => Promise.resolve().then(() => d.figures({ images: input.images, pass })).catch(() => lost);
+      const [details, first, second] = await Promise.all([Promise.resolve().then(() => d.read({ images: input.images })).catch((): SurveyDraftOutcome => lost), figures(1), figures(2)]);
+      copies = [first, second].map((f) => (f.ok ? f.output : null));
+      const usage = sumUsage([details.usage, first.usage, second.usage]);
+      return details.ok ? { ...details, usage: usage ?? details.usage } : { ...details, usage };
+    },
+    (o) => {
+      const at = new Date();
+      const result = acceptDraft(o.output, { document: input.document, points: input.points, source: "ai_photo", brief: "", now: at, sources: sent });
+      return input.figures ? { ...result, ...withFigures(result, copies, sent, at.toISOString(), input.document) } : result;
+    },
   );
 }
 

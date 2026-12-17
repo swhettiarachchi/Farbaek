@@ -93,6 +93,11 @@ export const surveyStore = {
   /** One read's sketch photos, kept with the project (v103, ADR 0240). */
   keepSketches: (admin: SupabaseClient, a: Actor, i: { projectId: string; readAt: string; photos: { name: string; mime: string; sha256: string; content: string }[] }) =>
     rpc(admin, "app_survey_keep_sketches", { p_org: a.orgId, p_actor: a.userId, p_project: i.projectId, p_read_at: i.readAt, p_photos: i.photos }, z.number().int()),
+  /** The scans an old plan or deed was read from, kept with the project once each (v113, ADR 0367). */
+  keepSources: (admin: SupabaseClient, a: Actor, i: { projectId: string; sources: { name: string; mime: string; sha256: string; content: string }[] }) =>
+    rpc(admin, "app_survey_keep_sources", { p_org: a.orgId, p_actor: a.userId, p_project: i.projectId, p_sources: i.sources }, z.number().int()),
+  /** Every kept scan of one project, removed: what was read from them stays on the plan. */
+  forgetSources: (admin: SupabaseClient, a: Actor, projectId: string) => rpc(admin, "app_survey_forget_sources", { p_org: a.orgId, p_actor: a.userId, p_project: projectId }, z.number().int()),
   /** A correction to one surveyed point, or back to its field values (v110, stage 345): kept beside the point, never over it. */
   correctPoint: (admin: SupabaseClient, a: Actor, i: { projectId: string; point: string; e: number | null; n: number | null; z: number | null; code: string | null; reason: string; restore: boolean }) =>
     rpc(admin, "app_survey_correct_point", { p_org: a.orgId, p_actor: a.userId, p_project: i.projectId, p_point: i.point, p_e: i.e, p_n: i.n, p_z: i.z, p_code: i.code, p_reason: i.reason, p_restore: i.restore }, z.string().uuid()),

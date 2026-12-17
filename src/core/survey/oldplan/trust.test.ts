@@ -31,7 +31,7 @@ describe("where a detail was read", () => {
       placed: [{ kind: "neighbour", text: "Land claimed by Jayasena", side: "north", order: "1", evidence: "Land claimed by Jayasena", file: "1", page: "1", part: "top_right", clear: "clear" }],
     });
     const d = r.document.detailsRead!;
-    expect(d.sources).toEqual(SOURCES.map((s) => ({ ...s, kept: false })));
+    expect(d.sources).toEqual(SOURCES);
     expect(d.trace!["sheet.village"]).toEqual({ file: 1, page: 2, part: "top", clear: "clear", words: "situated at Udugampola" });
     expect(d.trace!["sheet.district"]).toEqual({ file: 2, page: 1, part: "middle", clear: "partly", words: "Gampaha District" });
     const adjoining = r.document.adjoining[0]!;

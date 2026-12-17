@@ -152,6 +152,9 @@ describe("two reads set side by side", () => {
   it("points each lot at the kept source it was read from", () => {
     const m = mergeFigures(out([{ ...lotOut("X", RECTANGLE), file: "2", page: "3" }]), null, AT, 4);
     expect([m.record.lots[0]!.file, m.record.lots[0]!.page]).toEqual([6, 3]);
+    // A scan the plan already listed keeps its place: this read's second file is the list's first.
+    expect(mergeFigures(out([{ ...lotOut("X", RECTANGLE), file: "2", page: "1" }]), null, AT, [3, 1]).record.lots[0]!.file).toBe(1);
+    expect(mergeFigures(out([{ ...lotOut("X", RECTANGLE), file: "9", page: "1" }]), null, AT, [3, 1]).record.lots[0]!.file).toBe(3);
     // A figure that isn't one is the first file's first page, never a crash.
     expect(mergeFigures(out([{ ...lotOut("X", RECTANGLE), file: "two", page: "" }]), null, AT).record.lots[0]).toMatchObject({ file: 1, page: 1 });
   });

@@ -37,7 +37,22 @@ const SEEN = {
   clear: z.enum(CLARITY).optional().describe("clear: every character is plain to see; partly: a character is faint, smudged or could be another; unclear: you can't be sure of it"),
 } as const;
 
-/** Where an accepted item was read: the source counted from 1 in the plan's kept list, its page, the part of the page, and how clearly. */
+/**
+ * A read's scans joined to the plan's list, once each by the hash of their bytes: the list, and where each scan that was sent sits in
+ * it, counted from 0 (-1 when the list is full and the scan isn't in it).
+ */
+export function placeSources(before: readonly ReadSource[], sent: readonly ReadSource[]): { sources: ReadSource[]; place: number[] } {
+  const sources: ReadSource[] = [...before];
+  const place: number[] = [];
+  for (const s of sent) {
+    let at = sources.findIndex((x) => x.sha256 === s.sha256);
+    if (at < 0 && sources.length < READ_SOURCES_MAX) at = sources.push({ ...s }) - 1;
+    place.push(at);
+  }
+  return { sources, place };
+}
+
+/** Where an accepted item was read: the source counted from 1 in the plan's list of scans, its page, the part of the page, and how clearly. */
 export interface ItemSource {
   file: number;
   page: number;
@@ -417,7 +432,7 @@ export function writtenWhole(brief: string, value: string): boolean {
  * Drafted lots, roads and adjoining lands replace the document's when the
  * draft has any, under new ids; fields are set one by one. Nothing is computed here.
  */
-export function acceptDraft(output: DraftOutput, input: { document: SurveyDocument; points: readonly SurveyPoint[]; source: Extract<ProvenanceSource, "ai_brief" | "ai_photo">; brief: string; now?: Date; /** The scans a photo read was made from, in the order they were sent (stage 360). */ sources?: readonly Omit<ReadSource, "kept">[] }): DraftResult {
+export function acceptDraft(output: DraftOutput, input: { document: SurveyDocument; points: readonly SurveyPoint[]; source: Extract<ProvenanceSource, "ai_brief" | "ai_photo">; brief: string; now?: Date; /** The scans a photo read was made from, in the order they were sent (stage 360). */ sources?: readonly ReadSource[] }): DraftResult {
   const doc: SurveyDocument = structuredClone(input.document);
   const suggestions: NonNullable<DraftResult["suggestions"]> = [];
   const accepted: AcceptedItem[] = [];
@@ -841,13 +856,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
     const more = placed.toPlace.filter((t) => !(before?.toPlace ?? []).some((b) => b.kind === t.kind && fold(b.text) === fold(t.text)));
     // The scans this read was made from join the plan's list once each, by the hash of their bytes (stage 360); a detail's `file`
     // then counts into that list, so a second read (the deed after the old plan) never points at the first read's scan.
-    const sources: ReadSource[] = [...(before?.sources ?? [])];
-    const place: number[] = [];
-    for (const s of input.sources ?? []) {
-      let at = sources.findIndex((x) => x.sha256 === s.sha256);
-      if (at < 0 && sources.length < READ_SOURCES_MAX) at = sources.push({ ...s, kept: false }) - 1;
-      place.push(at);
-    }
+    const { sources, place } = placeSources(before?.sources ?? [], input.sources ?? []);
     const trace = { ...(before?.trace ?? {}) };
     for (const a of accepted) {
       const s = seenAt.get(a.key);
