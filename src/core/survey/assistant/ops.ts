@@ -29,7 +29,7 @@ export const TODAY_FIELDS = ["planDate", "surveyDate", "partitionDate"] as const
  * come from. `changes` and `picked` came with stage 365: what was changed by hand since the plan was saved and what came up with it,
  * and the point or line picked on the sheet.
  */
-export const ANSWER_TOPICS = ["total_area", "lot_area", "perimeter", "checks", "missing", "always_printed", "scale", "old_plan", "print", "points", "dimensions", "changes", "picked"] as const;
+export const ANSWER_TOPICS = ["total_area", "lot_area", "perimeter", "checks", "missing", "always_printed", "scale", "old_plan", "print", "points", "dimensions", "changes", "picked", "code"] as const;
 
 /** Points named in the words ("points 1 to 5"), picked on the sheet ("these points"), or none. */
 const PointQuote = z.object({ from: z.enum(["words", "selection", "none"]), quote: z.string() });
@@ -54,6 +54,7 @@ export const ASSIST_OPS = [
   "answer",
   "divide",
   "enter_measurements",
+  "explain",
   "ask",
   "cannot",
 ] as const;
@@ -78,6 +79,8 @@ export const AssistOpSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("answer"), topic: z.enum(ANSWER_TOPICS), target: z.string() }),
   z.object({ op: z.literal("divide"), lot: z.string(), by: z.enum(["area", "width"]), count: z.string(), values: z.string(), unit: z.enum(["perch", "m2", "m", "ft", ""]), lines: z.enum(["square", "parallel", "through", ""]), side: Side, quote: z.string() }),
   z.object({ op: z.literal("enter_measurements"), mode: z.enum(["bearings", "coordinates"]), quote: z.string() }),
+  // A general question answered in words (stage 366): nothing of this plan, no figure, and checked sentence by sentence (explain.ts).
+  z.object({ op: z.literal("explain"), text: z.string() }),
   z.object({ op: z.literal("ask"), question: z.string(), choices: z.array(z.string()) }),
   z.object({ op: z.literal("cannot"), reason: z.enum(["points", "crs", "approval", "surveyor", "export", "unsupported", "unclear"]) }),
 ]);
@@ -113,7 +116,7 @@ export type PlanOp = { quote: string } & (
   | { kind: "note_add"; text: string }
   | { kind: "remove"; target: "lot" | "road" | "adjoining" | "feature"; id: string }
   | { kind: "remove"; target: "note"; index: number }
-  | { kind: "answer"; topic: AnswerTopic; lotId: string | null; /** What "picked" is about (stage 365): what the words name, or what is picked on the sheet. */ entity?: string }
+  | { kind: "answer"; topic: AnswerTopic; lotId: string | null; /** What "picked" is about (stage 365): what the words name, or what is picked on the sheet. */ entity?: string; /** The short form "code" asks about (stage 366), as the plan's list writes it, or as the surveyor did. */ code?: string }
   | { kind: "divide"; lotId: string; by: "area" | "width"; count: number | null; values: number[]; unit: "perch" | "m2" | "m" | "ft"; lines: "square" | "parallel" | "through" | null; leg: number | null }
   | { kind: "measure"; mode: "bearings"; rows: { from: string; to: string; bearing: string; distance: string; code: string }[] }
   | { kind: "measure"; mode: "coordinates"; rows: { point: string; n: string; e: string; z: string; code: string }[] }
@@ -168,4 +171,6 @@ export interface CheckedTurn {
   dropped: { what: string; why: string }[];
   question: AssistQuestion | null;
   cannot: Extract<AssistOp, { op: "cannot" }>["reason"] | null;
+  /** A general explanation in the AI's own words, as it may be shown, or "" (stage 366). */
+  explain: string;
 }

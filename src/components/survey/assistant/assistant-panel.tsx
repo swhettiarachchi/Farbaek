@@ -350,7 +350,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
       const needsLook = waitsForYou(changes, engine, { doc: bridge.doc, approved: bridge.approved && !bridge.dirty, todaySure });
       const answers = checked.ops.filter((o): o is Extract<PlanOp, { kind: "answer" }> => o.kind === "answer").map((o) => engineAnswer(o, answerInput(bridge)));
       const handoffs = checked.ops.filter((o) => tierOf(o) === "handoff");
-      const base: Turn = { id: newId(), at: Date.now(), words, inputMethod: method, lang, engine, say: checked.say, ops: checked.ops, dropped: checked.dropped, question: checked.question, answers, outcome: "failed", patch: null, serverId, message: "", open: false };
+      const base: Turn = { id: newId(), at: Date.now(), words, inputMethod: method, lang, engine, say: checked.say, ops: checked.ops, dropped: checked.dropped, question: checked.question, answers, ...(checked.explain ? { explain: checked.explain } : {}), outcome: "failed", patch: null, serverId, message: "", open: false };
       const spoken = method === "voice" || settings.mode === "live";
       if (changes.length && (needsLook || bridge.readOnly)) {
         setComparing(false);
@@ -380,7 +380,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         else decide(base, "applied", changes);
         dispatch({ type: "result", phase: answers.length ? "answered" : "applied" });
         if (refused) setNotice(refused);
-        say(["Done.", refused, ...answers.map((x) => x.speak)].filter(Boolean), lang, spoken, resumeLive);
+        say(["Done.", refused, checked.explain, ...answers.map((x) => x.speak)].filter(Boolean), lang, spoken, resumeLive);
         return;
       }
       if (handoffs.length) {
@@ -397,10 +397,12 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         say([checked.question.text], lang, spoken, resumeLive);
         return;
       }
-      if (answers.length) {
-        addTurn({ ...base, outcome: "answered" });
+      if (answers.length || checked.explain) {
+        // A part of it that can't be done is said under the answer, not lost because the rest was answered.
+        const refused = checked.cannot && checked.cannot !== "unclear" ? CANNOT[checked.cannot] : "";
+        addTurn({ ...base, ...(checked.explain ? { say: "" } : {}), ...(refused ? { dropped: [...checked.dropped, { what: "The rest of what you asked", why: refused }] } : {}), outcome: "answered" });
         dispatch({ type: "result", phase: "answered" });
-        say(answers.map((x) => x.speak), lang, spoken, resumeLive);
+        say([checked.explain, ...answers.map((x) => x.speak), refused].filter(Boolean), lang, spoken, resumeLive);
         return;
       }
       if (views.length) {

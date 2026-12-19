@@ -9,6 +9,7 @@
  * common ones (විශාල කරන්න "make larger", සුරකින්න "save") and wait for a
  * review by surveyors who work in Sinhala (docs/survey/ASSISTANT.md).
  */
+import { COMMON_CODES, lookupCode } from "../codes";
 import type { LayerId } from "../document";
 import type { AssistField, AssistOp, AssistOutput } from "./ops";
 import { looseQuestion } from "./questions";
@@ -459,6 +460,9 @@ function readOne(original: string): ReadResult {
   if (/^(?:is (?:it|the plan|this plan) ready (?:to print|for print(?:ing)?)|can i print(?: it| the plan| this)?|what (?:stops|blocks) (?:the )?print(?:ing)?|(?:make|get) (?:it|this plan|the plan|my plan) ready (?:to print|for print(?:ing)?)|ready (?:to print|for print(?:ing)?)|print check)$/.test(t))
     return out([{ op: "answer", topic: "print", target: "" }]);
   // ---- Stage 365: after changes by hand, and the point or line picked on the sheet ----------------------------------------------------
+  // What a short form means (stage 366): "what is WF". Only one of the usual codes is taken here; the answer reads this plan's own list.
+  const codeAsked = /^(?:what(?:'s| is| does| do)?(?: the)?(?: meaning of| code)?|explain(?: the code)?|meaning of|what (?:is )?mean(?:ing)?(?: of| by)?) ([a-z]{2,4})(?: (?:means?|stands? for|code))?$/.exec(t)?.[1];
+  if (codeAsked && lookupCode(COMMON_CODES, codeAsked)) return out([{ op: "answer", topic: "code", target: asSaid(original, codeAsked) }]);
   // One point by its number, or whatever is picked: "check point 12", "what is wrong with this corner", "what are the dimensions of this line".
   const THING = "(?:point|corner|line|side|boundary|wall|building|road|lot|shape|outline|one|item|selection)";
   const PICKED_ONE = `(?:(?:this|that|the (?:selected|picked)|my (?:selected|picked)) (?:(?:new|drawn|surveyed) )?${THING}|the selection|what i(?:'ve| have)? (?:picked|selected))`;

@@ -6,6 +6,7 @@
  * stated extent from the title is shown beside the computed one, never in its
  * place (survey skill, rule 5).
  */
+import { codeBase, codeOf, codesAreCommonList, entryFor } from "../codes";
 import { lotName, unreviewed, usedPointIds, type SurveyDocument } from "../document";
 import { arpClassic, hectares } from "../formats";
 import { withConstructed } from "../construct";
@@ -262,6 +263,21 @@ export function answer(op: Extract<PlanOp, { kind: "answer" }>, input: AnswerInp
         note: "Every bearing, distance and area on the sheet is worked out from its points each time the plan is drawn, so a figure can't drift from its points and there is nothing to correct on the figure itself. If one is wrong, a point under it is: correct a surveyed point on the Points step, with the reason kept, or a drawn one on the sheet, and every figure that uses it follows.",
         speak: "Every figure on the sheet is worked out from its points each time the plan is drawn.",
         go: { step: "points", label: "Open the Points step" },
+      };
+    }
+    // A short form means what this plan's own list says it means (stage 366). One that isn't listed is said to be missing, never guessed.
+    case "code": {
+      const said = op.code ?? "";
+      const entry = entryFor(doc.codes, said);
+      const code = entry?.code ?? said;
+      const used = points.filter((p) => [codeOf(p.code), codeBase(codeOf(p.code))].includes(code)).length;
+      const rows: [string, string][] = [...(entry ? ([[code, entry.meaning]] as [string, string][]) : []), ...(used ? ([["Points with it", String(used)]] as [string, string][]) : [])];
+      if (!entry) return { title: `What ${code} means`, rows, note: `${code} isn't in this plan's list of codes, so Farbaek doesn't say what it means. If you know it, add it with its meaning on the Codes panel.`, speak: `${code} isn't in this plan's list of codes.` };
+      return {
+        title: `What ${code} means`,
+        rows,
+        note: `From this plan's own list of codes, on the Codes panel.${codesAreCommonList(doc.codes) ? " It is still Farbaek's common list: check it before you rely on it." : ""}`,
+        speak: `${code} is ${entry.meaning}.`,
       };
     }
     case "always_printed":

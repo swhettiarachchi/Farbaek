@@ -20,15 +20,21 @@ The decision is [ADR 0374](../adr/0374-an-old-plan-read-in-the-chat-goes-onto-th
 | A last check | A report counted from the plan: missing, different, waiting, brought over. In the chat and the printed report. It never says "verified" |
 | Measurements | Compared side by side with the survey and never carried. A difference holds approval until the surveyor says the survey's figures stand |
 
+### General questions, added after the assistant was tried on the live site
+
+Asked "explane me simple what is bearing and who use it", the live assistant said "I couldn't tell what to change from that." It had no way to explain anything: every reply had to be a change or an answer from the plan. It now explains in words, in a card that says they are the AI's and not read from the plan, with each sentence checked by code. "What is WF" is answered from the plan's own list of codes, without AI. When one half of a request can't be done, the other half is still answered and the first says why ([ADR 0375](../adr/0375-the-assistant-explains-in-words.md)).
+
 ## Verified
 
-- **The whole test suite:** 7,122 tests passed and 20 were skipped, none failed (710 files, 2026-12-19). Type check and lint are clean over the whole repository.
+- **The whole test suite:** 7,135 tests pass and 20 are skipped (711 files, 2026-12-19). In the last whole run 7,134 passed and one new test failed on a wrong example of its own; it was corrected and the assistant's 329 tests were run again, all passing. Type check and lint are clean over the whole repository.
 - **Imports at random:** series of two to four imports from three made-up reads, with the surveyor's own edits between them, taken back in a random order. The plan is always exactly what it was with those edits, and can be saved at every step. 60 series run with the tests; 3,000 were run once.
 - **The twelve situations in the brief** through the real route, the merge, the save, the report and the PDF, with a labelled fake model in place of the AI (`old-plan-chat.test.ts`), with a failed read, a stopped one and refused files.
 - **In a browser, on the Sample** (1440 by 900, 820 and 375 wide): the made-up old plan read, ticked, put on, asked about and taken back; the two plans side by side; a "don't" that puts nothing on; one part put on alone.
 - **The upload itself in a browser,** with a stand-in answer in place of the model: a wrong kind of file, the same scan twice, a stop, a failed read, a lost connection and scans too large together. Each says what happened and leaves the plan alone.
 - **The Survey journey** on the local demo, with a step for the old plan: 10 steps, all passed.
 - **A second reader went through the code** and found 15 faults, all fixed with a test each: among them a second old plan given the first one's surveyor, a first import that couldn't be taken back without the second one's record, checked figures lost to a new read, and "don't import the dates" importing them. Its own failing cases were run again afterwards. Two more were found after that: a value too long for its place stopped the whole import from being saved, and three or more imports taken back out of order could leave part of a scan's record behind.
+- **General questions with the real AI** (Claude Haiku 5.5, the app's own instructions and form, 2026-12-19, on the Sample's plan): twelve questions and instructions, misspelt ones, two at once, and ones that must still change or read the plan. Those came back as the right operation with the surveyor's own words. Four were asked again after their faults were put right, and came back right: a sentence about the Survey Department nobody asked for, a bearing described in another notation, the extent said to be typed in, and a code the AI said it didn't know. About $0.001 a question.
+- **In a browser, on the Sample** (1366 by 900 and 375 wide): the explanation's card with those replies filled in by hand, since the AI is off there; "what is MW" answered from the plan's list; a request whose other half can't be done.
 
 ## Not verified
 

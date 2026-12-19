@@ -12,6 +12,7 @@ import { LocalTime } from "@/components/ui/local-time";
 import { buttonClasses } from "@/components/ui/button";
 import { StatusGlyph, type Status } from "@/components/ui/status-badge";
 import type { Answer } from "@/core/survey/assistant/answer";
+import { EXPLAINED_BY } from "@/core/survey/assistant/explain";
 import type { EarlierTurn } from "@/core/survey/assistant/ops";
 import type { Outcome, Turn } from "./assistant-context";
 import { AnswerBlock } from "./cards";
@@ -174,6 +175,30 @@ function OutcomeLine({ status, label, children }: { status: Status; label: strin
   );
 }
 
+/** What a turn answers, each with who it comes from: the AI's general words, or the plan's own engine. Shown beside a change that still waits too. */
+function Answered({ t, onGo, onAct }: { t: Turn; onGo(go: NonNullable<Answer["go"]>): void; onAct(act: NonNullable<Answer["act"]>): void }) {
+  return (
+    <>
+      {t.explain ? (
+        <div className="rounded-md bg-surface p-3 ring-1 ring-line">
+          {t.explain.split("\n").map((p, i) => (
+            <p key={i} className={`break-words text-sm text-ink ${i ? "mt-2" : ""}`}>
+              {p}
+            </p>
+          ))}
+          <p className="mt-2 text-xs text-ink-3">{EXPLAINED_BY}</p>
+        </div>
+      ) : null}
+      {t.answers.map((a, i) => (
+        <div key={i} className="rounded-md bg-surface p-3 ring-1 ring-line">
+          <AnswerBlock answer={a} narrow onGo={onGo} onAct={onAct} />
+          <p className="mt-2 text-xs text-ink-3">Worked out from the plan by Farbaek&apos;s survey engine, not by the AI.</p>
+        </div>
+      ))}
+    </>
+  );
+}
+
 export function Thread({
   turns,
   earlier,
@@ -259,17 +284,13 @@ export function Thread({
             {card ? (
               <div data-waiting={waitingId === t.id ? "" : undefined} data-import={importId === t.id ? "" : undefined} className="grid gap-1.5">
                 {t.say && importId === t.id ? <p className="break-words text-sm text-ink-2">{t.say}</p> : null}
+                <Answered t={t} onGo={onGo} onAct={onAct} />
                 {card}
               </div>
             ) : (
               <div className="grid gap-2 pr-6">
                 {t.say && t.outcome !== "failed" ? <p className="break-words text-sm text-ink-2">{t.say}</p> : null}
-                {t.answers.map((a, i) => (
-                  <div key={i} className="rounded-md bg-surface p-3 ring-1 ring-line">
-                    <AnswerBlock answer={a} narrow onGo={onGo} onAct={onAct} />
-                    <p className="mt-2 text-xs text-ink-3">Worked out from the plan by Farbaek&apos;s survey engine, not by the AI.</p>
-                  </div>
-                ))}
+                <Answered t={t} onGo={onGo} onAct={onAct} />
                 {t.outcome === "failed" ? (
                   <p className="flex items-start gap-1.5 text-sm text-ink">
                     <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-caution" aria-hidden />

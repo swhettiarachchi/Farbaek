@@ -37,6 +37,7 @@ export const SPEC: { readonly [K in AssistOp["op"]]: Readonly<Record<string, Par
   answer: { topic: { of: ANSWER_TOPICS }, target: "text" },
   divide: { lot: "text", by: { of: ["area", "width"] }, count: "text", values: "text", unit: { of: ["perch", "m2", "m", "ft"], unsaid: "" }, lines: { of: ["square", "parallel", "through"], unsaid: "" }, side: SIDE },
   enter_measurements: { mode: { of: ["bearings", "coordinates"] } },
+  explain: { text: "text" },
   ask: { question: "text", choices: "list" },
   cannot: { reason: { of: ["points", "crs", "approval", "surveyor", "export", "unsupported", "unclear"] } },
 };

@@ -36,6 +36,8 @@ export interface Turn {
   dropped: { what: string; why: string }[];
   question: AssistQuestion | null;
   answers: Answer[];
+  /** A general explanation in the AI's words, already checked (explain.ts), or nothing. */
+  explain?: string;
   outcome: Outcome;
   /** What applying it changed, to take it back later. */
   patch: Patch | null;
