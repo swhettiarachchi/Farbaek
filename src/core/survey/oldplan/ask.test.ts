@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readCommand } from "../assistant/reader";
 import { oldPlanAsk, type AskWhere } from "./ask";
+import { MERGE_GROUPS, type MergeGroup } from "./merge";
 
 const none: AskWhere = { attached: false, read: false, open: false };
 const attached: AskWhere = { attached: true, read: false, open: false };
@@ -35,6 +36,34 @@ describe("what is asked of an old plan", () => {
       expect([words, ask?.do, ask?.groups && [...ask.groups].sort()]).toEqual([words, what, groups && [...groups].sort()]);
     }
     expect(oldPlanAsk("Update the existing plan using the confirmed information.", open)).toEqual({ do: "apply", groups: null });
+  });
+
+  it("never does what it is told not to", () => {
+    for (const words of ["Don't import the old plan", "Do not add the dates from the old plan", "Don’t transfer the old notes", "never put the old plan's title on mine", "No, don't add the missing labels", "Do not put anything from the old plan on mine"])
+      for (const where of [read, open]) expect([words, oldPlanAsk(words, where)]).toEqual([words, expect.objectContaining({ do: "compare", refused: true })]);
+    expect(oldPlanAsk("read this old plan but don't add anything yet", attached)).toMatchObject({ do: "compare", refused: true });
+    expect(oldPlanAsk("Do not use the confirmed ones", open)).toMatchObject({ do: "compare", refused: true });
+  });
+
+  it("leaves out the parts it is told to leave out, and only those", () => {
+    const parts = (words: string, where = read) => {
+      const ask = oldPlanAsk(words, where);
+      return [ask?.do, ask?.groups && [...ask.groups].sort(), ask?.refused];
+    };
+    const but = (...out: MergeGroup[]) => MERGE_GROUPS.filter((g) => !out.includes(g)).sort();
+    expect(parts("Import everything from the old plan except the dates")).toEqual(["bring", but("dates"), undefined]);
+    expect(parts("import all the details but not the notes", attached)).toEqual(["bring", but("notes"), undefined]);
+    expect(parts("Transfer the old plan without the labels")).toEqual(["bring", but("drawing"), undefined]);
+    expect(parts("add the old title and dates, leave out the notes")).toEqual(["bring", ["dates", "title"], undefined]);
+  });
+
+  it("reads a \"not\" that says how things are as no refusal", () => {
+    for (const words of ["Add the missing dates that are not on my plan", "Import the notes that have not been transferred yet", "add what is not included from the old plan"]) expect([words, oldPlanAsk(words, read)?.refused]).toEqual([words, undefined]);
+    expect(oldPlanAsk("Show me which information has not been transferred.", read)).toEqual({ do: "check", groups: null });
+  });
+
+  it("applies one part when one is named", () => {
+    expect(oldPlanAsk("Put the confirmed dates on the plan", open)).toEqual({ do: "apply", groups: ["dates"] });
   });
 
   it("forgives a letter or two", () => {

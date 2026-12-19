@@ -3,12 +3,15 @@
  * confirmed, or look it all over again, and which part of it they mean. Read by tested rules with no model, so it works with the AI off
  * and never turns a sentence into a value: the words choose what is done and what is shown first, and nothing else.
  *
+ * A request that says not to do something is never done the other way round: "everything except the dates" leaves the dates out, and any
+ * other "not" or "don't" opens the list with nothing ticked by it and nothing put on.
+ *
  * With a scan attached every sentence is about that scan, and all of it is read whatever was asked, so nothing on it goes unsaid.
  * Without one, only a sentence that is plainly about the old plan is taken; a figure, a name or a word this doesn't know leaves the
  * whole of it to the assistant, as before.
  */
 import { lettersApart } from "../assistant/questions";
-import type { MergeGroup } from "./merge";
+import { MERGE_GROUPS, type MergeGroup } from "./merge";
 
 export type OldPlanDo = "bring" | "compare" | "apply" | "check";
 export interface OldPlanAsk {
@@ -17,7 +20,12 @@ export interface OldPlanAsk {
   groups: MergeGroup[] | null;
   /** A question about the old plan itself ("did you read the old plan?"): one with none read yet is told so. */
   asked?: true;
+  /** They said not to do something this can't tell the bounds of, so the list is shown and nothing is put on. */
+  refused?: true;
 }
+
+/** Said with the list when the request was one not to do something. */
+export const REFUSED_SAID = "Nothing was put on your plan. Tick what you want on it and leave the rest unticked, then press the button.";
 
 const list = (s: string) => s.split(" ");
 const PARTS: { words: string[]; groups: MergeGroup[] }[] = [
@@ -36,9 +44,10 @@ const COMPARE = list("compare check verify match matches matching same different
 const OLD = list("old older previous earlier original uploaded former attached scanned imported");
 const PAPER = list("plan plans deed deeds scan scans photo photos document documents drawing pdf paper sheet survey image picture");
 const FILLER = list(
-  "a an the is are was were be been do does did have has had can could will would should i we you it its my our your me us this that these those there here of for to from in into on onto at and or with about by now please just all any every each whole everything anything entire full complete completely accurately accurate carefully correctly exactly properly relevant necessary important available information info details detail data contents content words writing which what whether where how not yet missing left out still also so then current existing new generated farbaek made already show tell see find look want need number numbers name names land against between both two using confirmed confirm approved again before printing print after final everything's i've have got get using ones one added brought carried copied taken done",
+  "a an the is are was were be been do does did have has had can could will would should i we you it its my our your mine me us this that these those there here of for to from in into on onto at and or with about by now please just all any every each whole everything anything entire full complete completely accurately accurate carefully correctly exactly properly relevant necessary important available anything information info details detail data contents content words writing which what whether where how not yet missing left out still also so then current existing new generated farbaek made already show tell see find look want need number numbers name names land against between both two using only rest others other no confirmed confirm approved again before printing print after final everything's i've have got get using ones one added brought carried copied taken done",
 );
-const KNOWN = new Set([...PARTS.flatMap((p) => p.words), ...BRING, ...COMPARE, ...OLD, ...PAPER, ...FILLER]);
+const REFUSE = list("dont don't never nothing stop cancel without except excluding but leave skip ignore");
+const KNOWN = new Set([...PARTS.flatMap((p) => p.words), ...BRING, ...COMPARE, ...OLD, ...PAPER, ...FILLER, ...REFUSE]);
 const LONG = [...KNOWN].filter((w) => w.length >= 5);
 
 /** The known word a typed one stands for, with a letter or two wrong in a long one, or null. */
@@ -73,6 +82,31 @@ export function partsNamed(words: readonly string[]): MergeGroup[] | null {
   return groups.length > 0 ? [...new Set(groups)] : null;
 }
 
+/** What "not" is followed by when it says how things are ("has not been transferred"), not what to do. */
+const STATUS = new Set(list("been yet transferred included imported there on in copied carried brought added taken read same matching shown here missing"));
+const LEAVING = new Set(list("except excluding without but"));
+
+/**
+ * What a sentence says not to do: the parts it leaves out ("everything except the dates", "without the notes", "leave out the labels"),
+ * or that it refuses something in a way this can't tell the bounds of ("don't import the old plan", "do not add the dates").
+ */
+function leftOut(typed: readonly string[]): { out: MergeGroup[]; refused: boolean } {
+  const out: MergeGroup[] = [];
+  const words = [...typed];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    const leaves = LEAVING.has(w) || ((w === "skip" || w === "ignore") && i > 0) || (w === "leave" && words.slice(i + 1).includes("out")) || (w === "not" && i > 0 && words[i - 1] === "but");
+    if (!leaves) continue;
+    // Every part named from here on is left out, and nothing more is asked for after it.
+    const groups = partsNamed(words.slice(i + 1));
+    if (!groups) continue;
+    out.push(...groups);
+    words.length = i;
+  }
+  const refused = words.some((w, i) => w === "dont" || w === "never" || w === "nothing" || w === "stop" || w === "cancel" || w === "leave" || w === "skip" || w === "ignore" || (w === "no" && i === 0) || (w === "not" && !STATUS.has(words[i + 1] ?? "")) || (LEAVING.has(w) && w !== "but"));
+  return { out: [...new Set(out)], refused };
+}
+
 export interface AskWhere {
   /** A scan is attached to this message. */
   attached: boolean;
@@ -83,6 +117,19 @@ export interface AskWhere {
 }
 
 export function oldPlanAsk(original: string, where: AskWhere): OldPlanAsk | null {
+  const ask = whatIsAsked(original, where);
+  if (!ask || (ask.do !== "bring" && ask.do !== "apply")) return ask;
+  const loose = wordsOf(original).map((w) => known(w) ?? w);
+  const { out, refused } = leftOut(loose);
+  if (refused) return { do: "compare", groups: ask.groups, refused: true };
+  if (out.length === 0) return ask;
+  // The parts asked for are those named before what is left out, or all of them.
+  const at = loose.findIndex((w) => LEAVING.has(w) || w === "leave" || w === "skip" || w === "ignore");
+  const wanted = partsNamed(loose.slice(0, at)) ?? [...MERGE_GROUPS];
+  return { do: ask.do, groups: wanted.filter((g) => !out.includes(g)) };
+}
+
+function whatIsAsked(original: string, where: AskWhere): OldPlanAsk | null {
   const typed = wordsOf(original);
   const loose = typed.map((w) => known(w) ?? w);
   const has = (group: readonly string[]) => loose.some((w) => group.includes(w));
@@ -99,7 +146,7 @@ export function oldPlanAsk(original: string, where: AskWhere): OldPlanAsk | null
   const again = loose.includes("again") || loose.includes("final") || loose.includes("everything");
   // "Check everything again before printing": the last look, with or without an old plan.
   if (has(list("check verify review")) && again && partsNamed(loose) === null && !names && !both) return { do: "check", groups: null };
-  if ((where.open || where.read) && has(list("confirmed approved")) && has(list("update apply use put add"))) return { do: "apply", groups: null };
+  if ((where.open || where.read) && has(list("confirmed approved")) && has(list("update apply use put add"))) return { do: "apply", groups: partsNamed(loose) };
   const oldSaid = names || both || has(list("original uploaded imported old"));
   if (!oldSaid && !where.read) return null;
   const groups = partsNamed(loose);

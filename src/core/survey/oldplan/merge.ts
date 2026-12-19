@@ -1,15 +1,17 @@
 /**
  * An old plan read into the plan the surveyor already has open (stage 366, ADR 0374). The read is first put, by the same steps as
- * ever (read.ts), on a bare copy of the open plan: its land, its points and its roads, with every word taken off. What comes out is the
- * old plan as this plan would carry it. Set beside the plan as it is, every piece of it is then one of five things: new here, here
- * already, different here, not clear, or not this plan's to carry. Tested code decides which; no model does.
+ * ever (read.ts), on a bare copy of the open plan: its land, its points and its roads, with every word and every earlier read taken off,
+ * so a second old plan is never given the first one's date or surveyor. What comes out is the old plan as this plan would carry it. Set
+ * beside the plan as it is, every piece of it is then one of five things: new here, here already, different here, not clear, or not this
+ * plan's to carry. Tested code decides which; no model does.
  *
  * Nothing on the plan is written over by itself. What is new and was read clearly is ticked for the surveyor to put on in one press;
  * where the two differ the surveyor chooses, item by item, and until they do the plan keeps what it has and its checks say so. The
  * change is made in one piece from the plan as it is at that moment, so it can be undone in one step, and it never touches a point, a
  * lot's corners or a measurement: the figures the old plan prints are set beside the survey's (against-plan.ts) and no more.
  */
-import { DATE_FIELDS, DRAFT_FIELDS, FIELD_KEY, FIELD_LABELS, FIELD_LIMITS, fold, getPath, isoDateOf, lotWordOff, setPath } from "../ai-draft";
+import { canonicalize } from "../../trust/canonical-json";
+import { DATE_FIELDS, DRAFT_FIELDS, FIELD_KEY, FIELD_LABELS, FIELD_LIMITS, TO_PLACE_MAX, fold, getPath, isoDateOf, lotWordOff, placeSources, setPath, type DraftField } from "../ai-draft";
 import { labelSides, sameName, sideWords } from "../autosurvey/details-placement";
 import { LIBRARY_LIMITS } from "../codelib";
 import { COMMON_CODES, DSR_CODES, lookupCode } from "../codes";
@@ -20,10 +22,10 @@ import { readStatedExtent } from "../extent";
 import type { SurveyPoint } from "../parcel";
 import { fmt } from "../units";
 import { againstPlan, shiftSentence, sideSentence, turnSentence, type AgainstPlan } from "./against-plan";
-import type { PagePart } from "./figures";
-import { canChooseAs, hasRun, planAs, planIsAs, tokensOf } from "./inventory";
-import { LINE_KEYS_MAX, type PlanAs, type ReadLine } from "./lines";
-import { joinRead, type JoinedRead, type RawRead } from "./read";
+import type { FiguresRecord, PagePart } from "./figures";
+import { anotherPlan, canChooseAs, hasRun, lineName, planAs, planIsAs, tokensOf } from "./inventory";
+import { LINE_KEYS_MAX, type OwnFacts, type PlanAs, type ReadLine } from "./lines";
+import { joinRead, type RawRead } from "./read";
 import { NOTES_MAX, atPrintedScale, datesIn, printedScale, stoodFor } from "./transfer";
 import { detailTrust, detailsTrust, type Trust } from "./trust";
 
@@ -82,6 +84,8 @@ export interface MergePlan {
   as: PlanAs;
   /** The old plan's own number was read, so the surveyor can say what the new plan is beside it. */
   canChoose: boolean;
+  /** What the plan is beside the old one would change by a press, whatever else is ticked. */
+  asChanged: boolean;
   items: MergeItem[];
   counts: Record<MergeCategory, number>;
   against: AgainstPlan | null;
@@ -106,6 +110,8 @@ export interface MergeChoice {
   /** Items the surveyor compared with the paper. */
   confirmed: ReadonlySet<string>;
   edits: Readonly<Record<string, string>>;
+  /** Items the surveyor took the tick off, so asking for everything again doesn't tick them behind their back. */
+  off?: ReadonlySet<string>;
 }
 
 export interface MergeInput {
@@ -117,15 +123,18 @@ export interface MergeInput {
 }
 
 type Fresh = (prefix: string, name: string) => string;
-/** Puts one item on a copy of the plan and says the plan's key for it, or why it can't be put on. */
-type Put = (d: SurveyDocument, value: string, fresh: Fresh) => string | { no: string };
+/** Puts one item on a copy of the plan and says the plan's key for it, the key it took a value off, or why it can't be done. */
+type Put = (d: SurveyDocument, value: string, fresh: Fresh) => string | { off: string } | { no: string };
 interface Built {
   plan: MergePlan;
   puts: Map<string, Put>;
-  joined: JoinedRead;
-  /** The old plan as this one would carry it, and the plan the merge starts from. */
+  /** The old plan as this one would carry it, read by itself. */
   old: SurveyDocument;
-  base: SurveyDocument;
+  /** The old plan's own facts, and whether they are another plan's than the one this plan was read from before. */
+  own: OwnFacts | undefined;
+  another: boolean;
+  /** The figures a press leaves this plan's record with, unless the surveyor takes this read's in their place. */
+  figures: { mine: FiguresRecord | undefined; fresh: FiguresRecord | undefined };
   /** For each of the old plan's items, by its key there, the item of this list that stands for it. */
   links: Map<string, string[]>;
 }
@@ -139,9 +148,26 @@ const OPERATION_SAID: Record<SurveyDocument["sheet"]["operation"], string> = { r
 const clean = (s: string) => s.replace(/\p{Cc}+/gu, " ").replace(/\s+/g, " ").trim();
 
 /** The open plan with its words taken off: what an old plan is put on to see it as this plan would carry it. */
-function bareOf(doc: SurveyDocument): SurveyDocument {
-  return { ...doc, sheet: emptySheetFields(), adjoining: [], roads: doc.roads.map((r) => ({ ...r, name: "", start: "", end: "" })), texts: [], provenance: {} };
+const bareOf = (doc: SurveyDocument): SurveyDocument => ({ ...doc, sheet: emptySheetFields(), adjoining: [], roads: doc.roads.map((r) => ({ ...r, name: "", start: "", end: "" })), texts: [], provenance: {} });
+
+/**
+ * The same with what earlier old plans said taken off too, so that this read is seen by itself. Two things stay: the list of the plan's
+ * scans, since a detail's scan is told by its place in it, and the figures a plan was drawn from, which no read replaces.
+ */
+function aloneOn(doc: SurveyDocument): SurveyDocument {
+  const bare = bareOf(doc);
+  const had = doc.detailsRead;
+  if (!had) return bare;
+  return { ...bare, detailsRead: { at: had.at, toPlace: [], legend: [], ...(had.sources ? { sources: had.sources } : {}), ...(had.figures?.drawn ? { figures: had.figures } : {}) } };
 }
+
+/** Two copies of an old plan's figures that say the same, whatever was ticked or asked about them. */
+function sameFigures(a: FiguresRecord, b: FiguresRecord): boolean {
+  const said = (r: FiguresRecord) => canonicalize({ unit: r.unit, lots: r.lots.map((l) => ({ label: l.label, sup: l.sup, extent: l.extent, legs: l.legs.map((g) => [g.from, g.to, g.bearing, g.distance]) })), points: r.coordinates.map((c) => [c.point, c.northing, c.easting]) });
+  return said(a) === said(b);
+}
+const many = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`;
+const figuresSize = (r: FiguresRecord) => [r.lots.length > 0 ? `${many(r.lots.length, "lot", "lots")} of ${many(r.lots.reduce((n, l) => n + l.legs.length, 0), "side", "sides")}` : "", r.coordinates.length > 0 ? many(r.coordinates.length, "point with coordinates", "points with coordinates") : ""].filter(Boolean).join(", ");
 
 const textAt = (doc: SurveyDocument, key: string): string => {
   const v = getPath(doc, key);
@@ -170,15 +196,20 @@ function sameField(key: string, a: string, b: string): boolean {
 const alike = (a: string, b: string) => (a === b ? WHY.same : "Both plans say the same, written a little differently.");
 
 function build(input: MergeInput): Built {
-  const { points, raw } = input;
-  const as = input.as ?? planIsAs(input.document);
-  // Saying the plan is something else beside the old one moves what an earlier read put on it, before anything is compared.
-  const base = input.document.detailsRead?.own && as !== planIsAs(input.document) ? planAs(input.document, as).document : input.document;
-  const joined = joinRead(raw, bareOf(base), points);
+  const { points, raw, document: base } = input;
+  const had = base.detailsRead;
+  const joined = joinRead(raw, aloneOn(base), points);
   const own = joined.document.detailsRead?.own;
-  const old = own ? planAs(joined.document, as).document : joined.document;
+  const another = anotherPlan(had?.own, own);
+  // What the plan is beside an old plan is said of one old plan: another one is cited, until the surveyor says otherwise.
+  const as = input.as ?? (another ? "resurvey" : planIsAs(base));
+  const old = structuredClone(own ? planAs(joined.document, as).document : joined.document);
+  const unsaid = as === "same" ? ownDates(raw, old) : [];
   const read = old.detailsRead;
   const lines = read?.inventory ?? [];
+  // Saying the plan is something else beside the old one moves what an earlier read put on it. Each such change is an item of the list,
+  // ticked and said, so the plan's title never changes without a word.
+  const moved = had?.own && !another && as !== planIsAs(base) ? planAs(base, as).document : null;
   const trusted = detailsTrust(old, input.now);
   const items: MergeItem[] = [];
   const puts = new Map<string, Put>();
@@ -216,9 +247,13 @@ function build(input: MergeInput): Built {
     let key = item.key;
     for (let k = 2; items.some((x) => x.key === key); k++) key = `${item.key}#${k}`;
     // What the reader couldn't make out is never among the new things, which can be ticked together: it is one to look at by itself.
-    const category: MergeCategory = item.category === "new" && item.trust?.level === "unclear" ? "unclear" : item.category;
-    items.push({ ...item, key, category, planKey: item.planKey ?? null, ticked: item.take !== null && (item.ticked ?? (item.category === "new" && item.trust?.level === "sure")) });
-    if (put && item.take) puts.set(key, put);
+    // Nor is what its place on the plan can't hold: ticked, it would keep every other thing from being saved.
+    const most = wordsMax(item.key);
+    const long = item.take !== null && item.edit === "words" && item.old.length > most;
+    const category: MergeCategory = item.category === "new" && (long || item.trust?.level === "unclear") ? "unclear" : item.category;
+    const why = long ? `It has ${item.old.length} characters, and its place on the plan holds ${most}. Change its words to what fits, or leave it off.` : item.why;
+    items.push({ ...item, key, category, why, planKey: item.planKey ?? null, ticked: item.take !== null && !long && (item.ticked ?? (item.category === "new" && item.trust?.level === "sure")) });
+    if (put && item.take) puts.set(key, !long ? put : (d, value, fresh) => (value.length > most ? { no: `It is longer than the ${most} characters its place on the plan holds.` } : put(d, value, fresh)));
     if (oldKey) links.set(oldKey, [...(links.get(oldKey) ?? []), key]);
   };
 
@@ -228,9 +263,19 @@ function build(input: MergeInput): Built {
   const fields: { key: string; label: string; plain: boolean }[] = [...DRAFT_FIELDS.map((f) => ({ key: FIELD_KEY[f], label: FIELD_LABELS[f], plain: f !== "operation" && f !== "previousPlanMine" })), { key: "sheet.planDate", label: "Signed on", plain: true }];
   for (const { key, label, plain } of fields) {
     const was = old.provenance[key] ? textAt(old, key) : "";
-    if (!was) continue;
     const now = textAt(base, key);
+    const to = moved ? textAt(moved, key) : now;
     const group: MergeGroup = DATE_KEYS.has(key) ? "dates" : key.startsWith("sheet.boundaries.") ? "bounded" : "title";
+    if (!was) {
+      // Nothing of the old plan's stands here for what the plan is now, and what an earlier read put here goes.
+      if (to === now) continue;
+      const why = as === "same" ? "Your plan cites the old plan here, as a new survey does. The same plan made again doesn't cite itself, so this comes off." : "It is the old plan's own. A new survey has its own, so this comes off.";
+      add({ key, group, label, old: to, now, why, category: "differs", take: "replace", ticked: true, edit: null, planKey: key, words: "", at: null, trust: null }, (d) => {
+        setPath(d, key, to);
+        return { off: key };
+      });
+      continue;
+    }
     const said = (v: string) => (key === "sheet.operation" ? OPERATION_SAID[v as SurveyDocument["sheet"]["operation"]] : v);
     const common = { key, group, label, old: said(was), now: said(now), ...seenAs(key, was) };
     if (now && sameField(key, was, now)) {
@@ -251,7 +296,10 @@ function build(input: MergeInput): Built {
     if (unset) add({ ...common, now: "", category: "new", why: WHY.none, take: "add", edit, planKey: key }, put, key);
     else {
       const usual = !base.provenance[key] && now === textAt({ ...base, sheet: start }, key);
-      add({ ...common, category: "differs", why: `${WHY.other}${usual ? " It is the usual wording a plan starts with." : whose(base, key)}`, take: "replace", edit, planKey: key }, put, key);
+      if (to !== now && sameField(key, was, to)) {
+        const why = as === "same" ? "Your plan cites the old plan here, as a new survey does. The same plan made again cites the plan the old one was made from." : "Your plan cites what the old plan cites. A new survey cites the old plan itself.";
+        add({ ...common, category: "differs", why, take: "replace", ticked: true, edit, planKey: key }, put, key);
+      } else add({ ...common, category: "differs", why: `${WHY.other}${usual ? " It is the usual wording a plan starts with." : whose(base, key)}`, take: "replace", edit, planKey: key }, put, key);
     }
   }
   // The plan's one lot takes the old plan's letter when it is the same plan made again.
@@ -271,12 +319,25 @@ function build(input: MergeInput): Built {
         return k;
       });
   }
+  // A letter the plan's lot took from the old plan while it was the same plan made again goes back with the rest.
+  const only = moved && as === "resurvey" && !had?.figures?.drawn && base.lots.length === 1 ? base.lots[0]! : null;
+  const marked = only ? base.provenance[`lot:${only.id}`] : undefined;
+  if (only && letter && fold(lotName(only)) === fold(letter) && marked?.source === "ai_photo" && !marked.reviewed)
+    add({ key: "own:lot", group: "title", category: "differs", label: "The lot's letter", old: "", now: lotName(only), why: "It is the old plan's letter for it. A new survey letters its own lots, so this comes off.", words: "", at: null, trust: null, take: "replace", ticked: true, edit: null, planKey: `lot:${only.id}` }, (d) => {
+      const l = d.lots.find((x) => x.id === only.id);
+      if (!l) return { no: "The lot is no longer on the plan." };
+      l.label = "";
+      l.sup = "";
+      return { off: `lot:${only.id}` };
+    });
+  for (const u of unsaid) add({ key: `own:${u.field}`, group: u.field === "planNumber" ? "title" : "dates", category: "unclear", label: FIELD_LABELS[u.field], old: u.value, now: textAt(base, FIELD_KEY[u.field]), why: u.why, ...seenAs("own", u.value), take: null, edit: null });
   // What belongs to the old survey alone: shown, so nothing read goes unsaid.
   if (as === "resurvey") {
     const why = "A new survey has its own dates. The old plan's stay in the record of the read.";
     const none = { category: "not_applicable" as const, why, take: null, edit: null, group: "dates" as const };
     if (own?.surveyedOn) add({ ...none, key: "own:surveyedOn", label: "The old plan was surveyed on", old: own.surveyedOn, now: textAt(base, "sheet.surveyDate"), ...seenAs("own", own.surveyedOn, ["date"]) });
     for (const f of raw.details.fields) if ((f.field === "surveyDate" || f.field === "partitionDate") && f.value.trim() && !(f.field === "surveyDate" && own?.surveyedOn)) add({ ...none, key: `own:${f.field}`, label: `The old plan: ${FIELD_LABELS[f.field].toLowerCase()}`, old: clean(f.value), now: textAt(base, FIELD_KEY[f.field]), ...seenAs("own", f.value, ["date"]) });
+    for (const f of raw.details.fields) if (f.field === "planNumber" && f.value.trim() && ![own?.planNumber ?? "", textAt(old, FIELD_KEY.previousPlanNumber)].some((n) => fold(n) === fold(f.value))) add({ ...none, group: "title", key: "own:planNumber", label: "The old plan's own number", old: clean(f.value), now: textAt(base, FIELD_KEY.planNumber), why: "A new survey takes its own number.", ...seenAs("own", f.value, ["plan_number"]) });
   }
   const scale = printedScale(old);
   if (scale !== null) {
@@ -424,10 +485,11 @@ function build(input: MergeInput): Built {
 
   // ---- Notes and what stands on the land ------------------------------------------------------------------------------------------------
 
-  const settled = base.detailsRead?.settled ?? {};
+  // A line the surveyor gave their word on before, by its words: this read counts its own lines afresh.
+  const settled = new Set((had?.inventory ?? []).filter((l) => had?.settled?.[l.id] !== undefined).map(lineName));
   const carried = [base.sheet.remarks, base.sheet.statement, old.sheet.remarks, old.sheet.statement].map(tokensOf);
   for (const l of lines) {
-    if (l.kind !== "note" || settled[l.id] !== undefined) continue;
+    if (l.kind !== "note" || settled.has(lineName(l))) continue;
     const run = tokensOf(l.words);
     if (run.length === 0 || carried.some((c) => hasRun(c, run)) || (l.for ?? []).length > 0) continue;
     const common = { key: `note:${shortMark(run.join(" "))}`, group: "notes" as const, label: "Note", old: l.words, now: "", words: l.words, at: placeOf(l), trust: byHand(detailTrust("note", l.words, { clear: l.clear, words: l.words }, input.now), l.words) };
@@ -443,16 +505,16 @@ function build(input: MergeInput): Built {
       });
   }
   for (const t of read?.toPlace ?? []) {
-    const had = (base.detailsRead?.toPlace ?? []).some((b) => b.kind === t.kind && fold(b.text) === fold(t.text));
+    const waits = (had?.toPlace ?? []).some((b) => b.kind === t.kind && fold(b.text) === fold(t.text));
     const key = `place:${t.kind}:${fold(t.text).slice(0, 60)}`;
     const common = { key, group: "place" as const, label: t.side === "inside" ? "Inside the land" : t.side === "unsure" ? "On the old plan" : `On ${sideWords(t.side)}`, old: t.text, now: "", ...seenAs(key, t.text, ["feature", "note", "other"]), edit: null };
-    if (had) {
+    if (waits) {
       if (!items.some((x) => x.key === key)) add({ ...common, category: "same", now: t.text, why: "It is in your plan's list of things to place already.", take: null });
       continue;
     }
     add({ ...common, category: "unclear", why: "Where it stands isn't measured, so Farbaek can't draw it. It is kept in your plan's list of things to place, and the checks remind you.", take: "list", ticked: true }, (d) => {
       const r = d.detailsRead ?? { at: raw.at, toPlace: [], legend: [] };
-      if (r.toPlace.length >= 20) return { no: "The plan's list of things to place holds 20, and it is full." };
+      if (r.toPlace.length >= TO_PLACE_MAX) return { no: `The plan's list of things to place holds ${TO_PLACE_MAX}, and it is full.` };
       d.detailsRead = { ...r, toPlace: [...r.toPlace, t] };
       return "detailsRead.toPlace";
     });
@@ -460,8 +522,20 @@ function build(input: MergeInput): Built {
 
   // ---- The figures, compared and no more -------------------------------------------------------------------------------------------------
 
-  const against = againstPlan({ ...base, detailsRead: old.detailsRead }, points);
-  const figured = read?.figures;
+  // The figures an earlier read copied, with the sides the surveyor has checked and put right since, are never taken away by another
+  // read: the same read's are those very ones, and another's go in their place only when the surveyor says so.
+  const [mine, fresh] = [had?.figures, read?.figures];
+  const keep = mine !== undefined && (fresh === undefined || Boolean(mine.drawn) || mine.at === fresh.at || sameFigures(mine, fresh));
+  const figured = fresh === undefined ? undefined : keep ? mine : fresh;
+  if (mine && fresh && !keep) {
+    const checked = mine.lots.reduce((n, l) => n + l.legs.filter((g) => g.checked === true).length, 0);
+    const lot = fresh.lots[0];
+    add({ key: "figures", group: "measures", category: "unclear", label: "The bearings and distances your plan keeps of an old plan", old: figuresSize(fresh), now: figuresSize(mine), why: `It keeps the ones an earlier read copied${checked > 0 ? `, with ${many(checked, "side", "sides")} you checked or put right` : ""}. Tick this to keep this read's in their place.`, words: "", at: lot ? { file: lot.file, page: lot.page, part: lot.part } : null, trust: null, take: "replace", ticked: false, edit: null }, (d) => {
+      d.detailsRead = { ...(d.detailsRead ?? { at: raw.at, toPlace: [], legend: [] }), figures: fresh };
+      return "detailsRead.figures";
+    });
+  }
+  const against = figured ? againstPlan(base, points, figured) : null;
   for (const l of against?.lots ?? []) {
     const lot = figured?.lots[l.index];
     const at = lot ? { file: lot.file, page: lot.page, part: lot.part } : null;
@@ -502,15 +576,46 @@ function build(input: MergeInput): Built {
   const order = (x: MergeItem) => MERGE_GROUPS.indexOf(x.group) * 10 + MERGE_CATEGORIES.indexOf(x.category);
   const sorted = items.map((x, i) => ({ x, i })).sort((a, b) => order(a.x) - order(b.x) || a.i - b.i).map((r) => r.x);
   const counts = Object.fromEntries(MERGE_CATEGORIES.map((c) => [c, sorted.filter((x) => x.category === c).length])) as Record<MergeCategory, number>;
-  const before = new Set((input.document.detailsRead?.sources ?? []).map((s) => s.sha256));
+  const before = new Set((had?.sources ?? []).map((s) => s.sha256));
   return {
-    plan: { as, canChoose: canChooseAs(old), items: sorted, counts, against, sources: read?.sources ?? [], again: raw.sources.filter((s) => before.has(s.sha256)), lines: lines.length },
+    plan: { as, canChoose: canChooseAs(old), asChanged: own !== undefined && !another && as !== planIsAs(base), items: sorted, counts, against, sources: read?.sources ?? [], again: raw.sources.filter((s) => before.has(s.sha256)), lines: lines.length },
     puts,
-    joined,
     old,
-    base,
+    own,
+    another,
+    figures: { mine, fresh },
     links,
   };
+}
+
+/**
+ * The old plan's own number and dates where only its details gave them, put on the old plan as the same plan made again carries them: its
+ * list of writing may not have come back, or may hold no such fact. Returns what can't be: a date that isn't whole, or one given two ways.
+ */
+function ownDates(raw: RawRead, old: SurveyDocument): { field: DraftField; value: string; why: string }[] {
+  const out: { field: DraftField; value: string; why: string }[] = [];
+  const { place } = placeSources((old.detailsRead?.sources ?? []).slice(), raw.sources);
+  for (const f of raw.details.fields) {
+    if (f.field !== "planNumber" && f.field !== "surveyDate" && f.field !== "partitionDate") continue;
+    const said = clean(f.value);
+    if (!said) continue;
+    const key = FIELD_KEY[f.field];
+    const value = f.field === "planNumber" ? said : (isoDateOf(said) ?? datesIn(said)[0]?.iso ?? "");
+    const has = textAt(old, key);
+    if (!value || value.length > (FIELD_LIMITS[f.field] ?? 80)) out.push({ field: f.field, value: said, why: f.field === "planNumber" ? "It is too long for its place on the plan." : "The old plan gives no whole date here, so nothing is put on. If you can read it, type it on the Plan step." });
+    else if (has && !sameField(key, has, value)) out.push({ field: f.field, value: said, why: "The read gives this two ways: the other is in a row of its own. Look at the paper." });
+    else if (!has) {
+      setPath(old, key, value);
+      old.provenance[key] = { source: "ai_photo", reviewed: false };
+      const file = Number.parseInt(f.file ?? "", 10);
+      const at = Number.isInteger(file) ? (place[file - 1] ?? -1) : -1;
+      if (at < 0) continue;
+      const page = Number.parseInt(f.page ?? "", 10);
+      const trace = { file: at + 1, page: page >= 1 && page <= (raw.sources[file - 1]?.pages ?? 1) ? page : 1, part: f.part ?? ("whole" as const), clear: f.clear ?? ("partly" as const), words: (f.evidence || said).slice(0, 300) };
+      old.detailsRead = { ...(old.detailsRead ?? { at: raw.at, toPlace: [], legend: [] }), trace: { ...(old.detailsRead?.trace ?? {}), [key]: trace } };
+    }
+  }
+  return out;
 }
 
 /** The old plan set beside the open one, piece by piece. */
@@ -559,12 +664,25 @@ export interface Merged {
 }
 
 /**
+ * One mark stands for several pieces: a road's name and the words at its two ends, or all the notes. A piece checked now settles the mark
+ * only when the others were checked too, so a word nobody has looked at is never marked as checked by its neighbour.
+ */
+function othersChecked(d: SurveyDocument, key: string, item: string): boolean {
+  const mark = d.provenance[key];
+  if (!mark || mark.reviewed) return true;
+  if (key === "notes") return false;
+  const road = key.startsWith("road:") ? d.roads.find((r) => `road:${r.id}` === key) : undefined;
+  return !road || (["name", "start", "end"] as const).every((p) => item === `${key}:${p}` || road[p].trim() === "");
+}
+
+/**
  * The plan with the surveyor's choices made, worked out from the plan as it is now. What was taken is marked as read from a scan, with
  * where, and waits for their check unless they compared it or chose it over the plan's own. The paper's list of writing is joined to
  * what the plan then holds, so the comparison line by line counts this plan as it is.
  */
 export function mergeInto(input: Omit<MergeInput, "as">, choice: MergeChoice): Merged {
-  const { plan, puts, old, base, links } = build({ ...input, ...(choice.as ? { as: choice.as } : {}) });
+  const { plan, puts, old, own, another, figures, links } = build({ ...input, ...(choice.as ? { as: choice.as } : {}) });
+  const base = input.document;
   const next = structuredClone(base);
   const ids = new Set([...next.lots, ...next.roads, ...next.adjoining, ...(next.texts ?? []), ...next.features].map((x) => x.id));
   const fresh: Fresh = (prefix, name) => {
@@ -599,15 +717,25 @@ export function mergeInto(input: Omit<MergeInput, "as">, choice: MergeChoice): M
     }
     // The kind of survey is shown in words and kept by its name.
     const value = edited ?? (item.key === "sheet.operation" ? textAt(old, item.key) : item.old);
-    const key = go(next, value, fresh);
-    if (typeof key !== "string") {
-      undone.push({ label: item.label, why: key.no });
+    const did = go(next, value, fresh);
+    if (typeof did !== "string" && "no" in did) {
+      undone.push({ label: item.label, why: did.no });
       continue;
     }
+    const key = typeof did === "string" ? did : did.off;
     const confirmed = choice.confirmed.has(item.key) || edited !== undefined || (item.category === "differs" && item.trust?.level === "sure");
-    // One mark for several pieces (a road's name and its two ends, the notes): it waits while any of them does.
-    const sharing = [...landed.values()].includes(key);
     landed.set(item.key, key);
+    if (typeof did !== "string") {
+      // Taken off: the field has nothing of the old plan's any more, and no mark to check.
+      put.push({ item: item.key, key, label: item.label, was: item.now, now: "", confirmed: true });
+      // The earlier surveyor's title goes back to the usual one with the name, and has nothing to check either.
+      const title = FIELD_KEY.previousPlanByDesignation;
+      for (const k of key === FIELD_KEY.previousPlanBy && next.sheet.previousPlan.byDesignation === emptySheetFields().previousPlan.byDesignation ? [key, title] : [key]) {
+        delete next.provenance[k];
+        delete trace[k];
+      }
+      continue;
+    }
     put.push({ item: item.key, key, label: item.label, was: item.now, now: item.key === "sheet.operation" ? item.old : value, confirmed });
     if (key === "codes") {
       // A code read off a scan is the surveyor's to check, whoever's list it was added to: their word that they checked the list is
@@ -615,21 +743,24 @@ export function mergeInto(input: Omit<MergeInput, "as">, choice: MergeChoice): M
       next.provenance.codes = { source: "engine", reviewed: false };
       continue;
     }
-    if (key === "settings.scale" || key === "detailsRead.toPlace") continue;
-    next.provenance[key] = { source: "ai_photo", reviewed: confirmed && (!sharing || next.provenance[key]?.reviewed === true) };
-    if (item.at) trace[key] = { ...item.at, clear: item.trust?.level === "sure" ? "clear" : item.trust?.level === "unclear" ? "unclear" : "partly", words: item.words.slice(0, 300) };
+    if (key === "settings.scale" || key.startsWith("detailsRead.")) continue;
+    next.provenance[key] = { source: "ai_photo", reviewed: confirmed && othersChecked(next, key, item.key) };
+    // The plan's one lot keeps no place for its letter, as when its kind is chosen on the Draft step (planAs).
+    if (item.at && item.key !== "own:lot") trace[key] = { ...item.at, clear: item.trust?.level === "sure" ? "clear" : item.trust?.level === "unclear" ? "unclear" : "partly", words: item.words.slice(0, 300) };
     else delete trace[key];
   }
 
-  // The record of the read: the scans, the figures, the facts and every line of writing, joined to what the plan now holds.
-  const read = old.detailsRead;
+  // The record of the read: the scans, the facts and every line of writing beside what earlier reads left, each line this read lists
+  // joined to what the plan now holds of it.
+  const had = base.detailsRead;
+  const read = joinRead(input.raw, { ...bareOf(base), ...(had ? { detailsRead: had } : {}) }, input.points).document.detailsRead;
   if (read) {
-    const had = base.detailsRead;
     const byKey = new Map(plan.items.map((i) => [i.key, i]));
     /** The plan's item an item of the old plan stands for now: what was put on, or what the plan has in its place. */
     const planKeyOf = (k: string): string | null => {
       const family = links.get(k);
-      if (!family) return provenanceLive(next, k) && next.provenance[k] !== undefined ? k : null;
+      // The old plan's own names for its labels mean nothing on this plan, even where the two happen to be alike.
+      if (!family) return !/^(?:adjoining|text):/.test(k) && provenanceLive(next, k) && next.provenance[k] !== undefined ? k : null;
       for (const key of family) {
         if (landed.has(key)) return landed.get(key)!;
         const item = byKey.get(key)!;
@@ -638,9 +769,10 @@ export function mergeInto(input: Omit<MergeInput, "as">, choice: MergeChoice): M
       return null;
     };
     const earlier = new Map((had?.inventory ?? []).map((l) => [l.id, l.for ?? []]));
+    const listed = new Map((old.detailsRead?.inventory ?? []).map((l) => [lineName(l), l.for ?? []]));
     const inventory = (read.inventory ?? []).map((l): ReadLine => {
       const was = earlier.get(l.id) ?? [];
-      const now = (l.for ?? []).filter((k) => !was.includes(k) || links.has(k)).flatMap((k) => planKeyOf(k) ?? []);
+      const now = (listed.get(lineName(l)) ?? []).flatMap((k) => planKeyOf(k) ?? []);
       const line = { ...l };
       delete line.for;
       const all = [...new Set([...was, ...now])].slice(0, LINE_KEYS_MAX);
@@ -650,10 +782,19 @@ export function mergeInto(input: Omit<MergeInput, "as">, choice: MergeChoice): M
     delete record.trace;
     delete record.inventory;
     delete record.as;
+    delete record.own;
+    delete record.figures;
     if (inventory.length > 0) record.inventory = inventory;
     if (Object.keys(trace).length > 0) record.trace = trace;
-    if (read.own) record.as = plan.as;
-    else if (had?.as) record.as = had.as;
+    const kept = landed.has("figures") ? figures.fresh : (figures.mine ?? figures.fresh);
+    if (kept) record.figures = kept;
+    // The facts and the kind are said of one old plan: of another only once this plan carries that one's number, as its own or as the
+    // plan it cites. A plan that is the first one made again stays so, whatever it then cites.
+    const turns = !another || (plan.as === "same" ? landed.has(FIELD_KEY.planNumber) : had?.as !== "same" && landed.has(FIELD_KEY.previousPlanNumber));
+    const facts = another ? (turns ? own : had?.own) : read.own;
+    if (facts) record.own = facts;
+    const kind = turns && own ? plan.as : had?.as;
+    if (kind) record.as = kind;
     next.detailsRead = record;
     // Where the surveyor kept the plan's own, a line that only says the other has their word that the plan is right as it stands.
     const stateOf = (k: string): "mine" | "decided" | "open" => {
@@ -664,7 +805,7 @@ export function mergeInto(input: Omit<MergeInput, "as">, choice: MergeChoice): M
     };
     for (const l of inventory) {
       const states = (l.for ?? []).map(stateOf);
-      if (record.settled?.[l.id] !== undefined || !states.includes("mine") || states.includes("open")) continue;
+      if (!listed.has(lineName(l)) || record.settled?.[l.id] !== undefined || !states.includes("mine") || states.includes("open")) continue;
       record.settled = { ...(record.settled ?? {}), [l.id]: "right" };
       record.stood = { ...(record.stood ?? {}), [l.id]: stoodFor(next, l) };
     }

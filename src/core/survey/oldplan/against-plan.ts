@@ -251,6 +251,12 @@ function sidesOf(sides: readonly OldSide[], fit: Fit): SideBeside[] {
   });
 }
 
+/**
+ * How near two extents are for a letter alone to tie two lots: a tenth. A land divided since has a lot with the old one's letter that is
+ * another piece of it, and its every side would be shown as different.
+ */
+const LETTER_EXTENT_PCT = 10;
+
 /** The old plan's figures beside the plan. Null when the plan keeps none, or when its points came from them: there is nothing to set apart. */
 export function againstPlan(doc: SurveyDocument, points: readonly SurveyPoint[], record: FiguresRecord | undefined = doc.detailsRead?.figures): AgainstPlan | null {
   if (!record || record.drawn) return null;
@@ -259,14 +265,22 @@ export function againstPlan(doc: SurveyDocument, points: readonly SurveyPoint[],
   const rings = lots.flatMap((r) => (r.parcel && r.parcel.vertices.length >= 3 ? [{ id: r.lot.id, name: planLotName(r.lot) || "without a letter", ring: r.parcel.vertices, areaM2: r.parcel.areaM2 }] : []));
   const checks = checkFigures(record);
 
+  const oldName = (lot: FigureLot) => squash(`${lot.label}${lot.sup}`);
+  // A lot of this plan that another lot of the old one has both the letter and the sides of is that one's, whatever else it looks like.
+  const spokenFor = (index: number, r: (typeof rings)[number]) => record.lots.some((l, j) => j !== index && oldName(l) !== "" && oldName(l) === squash(r.name) && bestWay(oldSides(l, record.unit), r.ring) !== null);
   const used = new Set<string>();
   const beside: LotBeside[] = record.lots.map((lot, index) => {
     const check = checks[index]!;
     const sides = oldSides(lot, record.unit);
     const title = oldLotName(record, index);
     const free = rings.filter((r) => !used.has(r.id));
-    const named = `${lot.label}${lot.sup}`.trim();
-    // By its corners' numbers, where the sides then fit; by its letter; the only lot beside the only lot; or the whole land.
+    const named = oldName(lot);
+    const stated = lot.extent ? readStatedExtent(lot.extent) : null;
+    // An area worked out from figures that don't close is no extent to compare with.
+    const oldM2 = stated?.m2 ?? (check.closes === "beyond_rounding" ? null : check.areaM2);
+    const near = (m2: number) => oldM2 !== null && oldM2 > 0 && (Math.abs(m2 - oldM2) / oldM2) * 100 <= LETTER_EXTENT_PCT;
+    // By its corners' numbers or its letter, where the sides then fit; the only lot beside the only lot; the whole land or the one lot
+    // whose sides fit; then, with no sides to go by, its letter where the extent is near, and the whole land where no lot has its letter.
     let found: { id: string; name: string; ring: readonly SurveyPoint[]; areaM2: number } | null = null;
     let how: LotBeside["how"] = null;
     let fit: Fit | null = null;
@@ -278,26 +292,38 @@ export function againstPlan(doc: SurveyDocument, points: readonly SurveyPoint[],
         break;
       }
     }
-    if (!found && named) {
-      const r = free.find((x) => squash(x.name) === squash(named));
-      if (r) [found, how] = [r, "letter"];
-    }
-    if (!found && record.lots.length === 1 && rings.length === 1) [found, how] = [rings[0]!, "only"];
-    if (!found && record.lots.length === 1 && rings.length > 1 && outline) [found, how] = [{ id: "", name: "the whole land", ring: outline, areaM2: area(outline) }, "whole"];
+    const lettered = named ? (free.find((x) => squash(x.name) === named) ?? null) : null;
+    const letterFit = lettered ? bestWay(sides, lettered.ring) : null;
+    if (!found && lettered && letterFit) [found, how, fit] = [lettered, "letter", letterFit];
+    if (!found && record.lots.length === 1 && rings.length === 1) [found, how] = [rings[0]!, lettered ? "letter" : "only"];
+    const whole = record.lots.length === 1 && rings.length > 1 && outline ? { id: "", name: "the whole land", ring: outline, areaM2: area(outline) } : null;
+    const wholeFit = whole ? bestWay(sides, whole.ring) : null;
+    if (!found && whole && wholeFit) [found, how, fit] = [whole, "whole", wholeFit];
     if (!found && sides.length >= 3) {
       // No name ties them: the one lot whose sides fit, and only where no other fits too.
       const fits = free.flatMap((r) => {
-        const f = bestWay(sides, r.ring);
+        const f = spokenFor(index, r) ? null : bestWay(sides, r.ring);
         return f && f.near === f.read ? [{ r, f }] : [];
       });
       if (fits.length === 1) [found, how, fit] = [fits[0]!.r, "shape", fits[0]!.f];
     }
-    if (!found) return { index, old: title, plan: null, how: null, why: rings.length === 0 ? "This plan has no lot yet to set it beside." : "No lot on this plan has its letter, its corner numbers or its shape, so its figures aren't compared.", sides: [], turnDeg: null, extent: null, overlay: null };
+    if (!found && lettered) {
+      const readable = sides.filter((s) => s.metres !== null).length * 2 >= sides.length;
+      const unlike = sides.length >= 3 && sides.length === lettered.ring.length && readable;
+      if (oldM2 === null ? !unlike : near(lettered.areaM2)) [found, how] = [lettered, "letter"];
+    }
+    if (!found && whole && (!lettered || near(whole.areaM2))) [found, how] = [whole, "whole"];
+    if (!found) {
+      const why =
+        rings.length === 0
+          ? "This plan has no lot yet to set it beside."
+          : lettered
+            ? `Lot ${lettered.name} on this plan has its letter, but ${sides.length >= 3 ? (oldM2 === null ? "not its sides" : "neither its sides nor its extent") : "not its extent"}, so its figures aren't compared.`
+            : "No lot on this plan has its letter, its corner numbers or its shape, so its figures aren't compared.";
+      return { index, old: title, plan: null, how: null, why, sides: [], turnDeg: null, extent: null, overlay: null };
+    }
     if (found.id) used.add(found.id);
     fit ??= bestWay(sides, found.ring);
-    const stated = lot.extent ? readStatedExtent(lot.extent) : null;
-    // An area worked out from figures that don't close is no extent to compare with.
-    const oldM2 = stated?.m2 ?? (check.closes === "beyond_rounding" ? null : check.areaM2);
     const pct = oldM2 !== null && oldM2 > 0 ? (Math.abs(found.areaM2 - oldM2) / oldM2) * 100 : null;
     const extent = oldM2 !== null && pct !== null ? { text: stated ? lot.extent : "worked out from its figures", oldM2, nowM2: found.areaM2, pct, differs: pct > EXTENT_AGREES_PCT } : null;
     const who = found.id ? `lot ${found.name} on this plan` : "the whole land on this plan";

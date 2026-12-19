@@ -137,5 +137,9 @@ export function oldPlanReport({ doc, transfer, against, findings }: ReportInput)
 /** The report as lines to print, each section with its rows. */
 export function reportRowText(r: ReportRow): string {
   const sides = [r.old ? `old plan: ${r.old}` : "", r.now ? `this plan: ${r.now}` : ""].filter(Boolean).join("; ");
-  return [`${r.what}${sides ? ` (${sides})` : ""}${r.where ? `, ${r.where}` : ""}.`, r.why ?? ""].filter(Boolean).join(" ").replace(/\.\./g, ".");
+  const stop = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
+  // Words that end in a stop of their own ("09.65 P.") keep it, in quotes, where more follows them.
+  const what = (sides || r.where) && /[.,;:]$/.test(r.what) ? `"${r.what}"` : r.what;
+  const first = stop(`${what}${sides ? ` (${sides})` : ""}${r.where ? `, ${r.where}` : ""}`);
+  return r.why ? `${first} ${stop(`${r.why.slice(0, 1).toUpperCase()}${r.why.slice(1)}`)}` : first;
 }

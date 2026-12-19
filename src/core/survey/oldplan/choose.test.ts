@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cantKeep, choiceFor, choiceNow, importMarks, noChoice, partAnswers } from "./choose";
+import { cantKeep, choiceAs, choiceFor, choiceNow, choose, importMarks, noChoice, partAnswers, partOfChoice } from "./choose";
 import { SAMPLE_POINTS, sampleDocument } from "../fixtures";
 import { sampleRawRead } from "./sample";
 import { ALL_POINTS, landPlan, wholeRead } from "./fixture";
@@ -28,6 +28,46 @@ describe("what a request ticks", () => {
     const first = [...startChoice(plan).taken.keys()][0]!;
     const after = choiceFor(plan, { ...noChoice(), mine: new Set([first]) }, { do: "bring", groups: null })!;
     expect(after.taken.has(first)).toBe(false);
+  });
+});
+
+describe("what the surveyor unticked", () => {
+  const plan = mergePlan(input());
+  const village = plan.items.find((i) => i.key === "sheet.village")!;
+
+  it("stays off when everything is asked for, and is ticked when its part is asked for by name", () => {
+    const had = choose(startChoice(plan), [village], "none");
+    expect(had.taken.has("sheet.village")).toBe(false);
+    const everything = choiceFor(plan, had, { do: "bring", groups: null })!;
+    expect(everything.taken.has("sheet.village")).toBe(false);
+    expect(everything.taken.has("sheet.district")).toBe(true);
+    const title = choiceFor(plan, everything, { do: "bring", groups: ["title"] })!;
+    expect(title.taken.has("sheet.village")).toBe(true);
+    expect(title.off!.has("sheet.village")).toBe(false);
+    // Ticked by hand, it is on again too.
+    expect(choose(had, [village], "take").off!.size).toBe(0);
+  });
+
+  it("goes with them when they say the plan is something else, where the list asks the same thing", () => {
+    const same = mergePlan({ ...input(), as: "same" });
+    const had = { ...choose(choose(startChoice(plan), [village], "none"), [plan.items.find((i) => i.key === "sheet.alias")!], "mine"), confirmed: new Set(["sheet.district", "sheet.previousPlan.number"]), edits: { "sheet.landName": "Kosgahawatta Estate" } };
+    const turned = choiceAs(plan, same, had, null, "same");
+    expect(turned.as).toBe("same");
+    expect(turned.taken.has("sheet.village")).toBe(false);
+    expect(turned.taken.has("sheet.alias")).toBe(false);
+    expect(turned.mine.has("sheet.alias")).toBe(true);
+    expect(turned.edits).toEqual({ "sheet.landName": "Kosgahawatta Estate" });
+    expect([...turned.confirmed]).toEqual(["sheet.district"]);
+    // The old plan's own number is this plan's now, and starts ticked.
+    expect(turned.taken.has("sheet.planNumber")).toBe(true);
+    expect(choiceAs(plan, same, null, null, "same")).toEqual(startChoice(same));
+  });
+
+  it("is kept apart when one part is put on alone", () => {
+    const { now: on, rest } = partOfChoice(plan, startChoice(plan), ["dates"]);
+    expect([...on.taken.keys()].every((k) => plan.items.find((i) => i.key === k)!.group === "dates")).toBe(true);
+    expect(on.taken.size + rest.taken.size).toBe(startChoice(plan).taken.size);
+    expect([...rest.taken.keys()].some((k) => on.taken.has(k))).toBe(false);
   });
 });
 

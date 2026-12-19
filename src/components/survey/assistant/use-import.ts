@@ -8,11 +8,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { aftermath } from "@/core/survey/assistant/proactive";
 import type { SurveyDocument } from "@/core/survey/document";
-import { againstKey } from "@/core/survey/oldplan/against-plan";
+import { againstKey, againstPlan } from "@/core/survey/oldplan/against-plan";
 import { oldPlanAsk, type OldPlanAsk } from "@/core/survey/oldplan/ask";
-import { cantKeep, choiceFor, choiceNow, importMarks } from "@/core/survey/oldplan/choose";
+import { cantKeep, choiceAs, choiceFor, choiceNow, importMarks, partOfChoice } from "@/core/survey/oldplan/choose";
 import { oldPlanReport } from "@/core/survey/oldplan/import-report";
-import { mergeInto, mergePlan, startChoice, type MergeChoice, type MergePlan, type Merged } from "@/core/survey/oldplan/merge";
+import { GROUP_WORDS, mergeInto, mergePlan, startChoice, type MergeChoice, type MergeGroup, type MergePlan, type Merged } from "@/core/survey/oldplan/merge";
 import { importPatch, takeBackImport } from "@/core/survey/oldplan/take-back";
 import { bareTurn, type Turn } from "./assistant-context";
 import type { EditorBridge } from "./assistant-panel";
@@ -81,9 +81,13 @@ export function useImport(bridge: EditorBridge, reads: OldPlanReads | null, { tu
   const as = hand?.choice?.as;
   const plan = useMemo(() => (raw ? mergePlan({ document: bridge.doc, points: bridge.points, raw, ...(as ? { as } : {}) }) : null), [raw, bridge.doc, bridge.points, as]);
   const choice = useMemo(() => (plan && hand ? (hand.choice ? choiceNow(plan, hand.choice) : startChoice(plan, hand.groups)) : null), [plan, hand]);
-  const key = plan?.against && plan.against.mark !== "" ? againstKey(plan.against) : null;
-  const stood = key === null ? false : (stands[key] ?? bridge.doc.kept.includes(key));
   const merged = useMemo(() => (raw && choice ? mergeInto({ document: bridge.doc, points: bridge.points, raw }, choice) : null), [raw, choice, bridge.doc, bridge.points]);
+  // Their word is asked only on the differences the plan would keep: this read's figures may be left for the ones it has already.
+  const key = useMemo(() => {
+    const mark = plan?.against?.mark ?? "";
+    return mark !== "" && merged && againstPlan(merged.document, bridge.points)?.mark === mark ? againstKey({ mark }) : null;
+  }, [plan, merged, bridge.points]);
+  const stood = key === null ? false : (stands[key] ?? bridge.doc.kept.includes(key));
 
   // The sheet shows the plan with them on while the list is open; "Show the plan without them" compares.
   const { setWhole } = bridge;
@@ -97,38 +101,49 @@ export function useImport(bridge: EditorBridge, reads: OldPlanReads | null, { tu
     return report ? { report, reportOf: doc } : null;
   };
 
-  const put = (t: Turn) => {
-    if (!reads || !raw || !choice) return;
+  const put = (t: Turn, only: readonly MergeGroup[] | null = null, asked: Pick<Turn, "words" | "inputMethod"> | null = null) => {
+    if (!reads || !raw || !choice || !plan) return;
+    // "Apply the confirmed dates": the ticks of that part go on, and the others stay in hand.
+    const parts = only ? partOfChoice(plan, choice, only) : { now: choice, rest: { ...choice, taken: new Map<string, string>() } };
+    if (only && parts.now.taken.size === 0) return notice(`Nothing is ticked under ${only.map((g) => GROUP_WORDS[g]).join(", ")}, so nothing was put on.`);
     // Worked out again from the plan as it is at the press, so nothing changed meanwhile is written over.
     const before = bridge.current();
-    const r = mergeInto({ document: before, points: bridge.points, raw }, choice);
+    const r = mergeInto({ document: before, points: bridge.points, raw }, parts.now);
     const kept = key === null || before.kept.includes(key) === stood ? r.document.kept : stood ? [...r.document.kept, key] : r.document.kept.filter((k) => k !== key);
     const after = kept === r.document.kept ? r.document : { ...r.document, kept };
     // Read from these scans before, and nothing chosen: there is nothing to put on, so the plan and its history are left alone.
-    if (r.put.length === 0 && plan!.again.length > 0 && (key === null || before.kept.includes(key) === stood)) return notice(r.undone.length > 0 ? `Nothing was put on. ${r.undone[0]!.label}: ${r.undone[0]!.why}` : "Nothing is ticked, so nothing was put on. Tick what you want, or choose between the two where they differ.");
+    if (r.put.length === 0 && plan.again.length > 0 && !plan.asChanged && (key === null || before.kept.includes(key) === stood)) return notice(r.undone.length > 0 ? `Nothing was put on. ${r.undone[0]!.label}: ${r.undone[0]!.why}` : "Nothing is ticked, so nothing was put on. Tick what you want, or choose between the two where they differ.");
     const no = cantKeep(after);
     const done = no ? ({ ok: false, error: no } as const) : bridge.replace(after);
     if (!done.ok) return notice(done.error);
     // Its ticks are done with: kept, they would stand again in the next list as soon as this import is taken back.
-    reads.change({ open: false, choice: { ...choice, taken: new Map() } });
+    reads.change({ open: false, choice: parts.rest });
     bridge.setWhole(null);
     bridge.setMarks(importMarks(after, r.put));
-    const n = r.put.length;
+    // What an earlier read put on and this plan doesn't carry came off in the same press.
+    const off = r.put.filter((x) => x.now === "").length;
+    const n = r.put.length - off;
+    const offSaid = off > 0 ? `${off === 1 ? "1 that isn't" : `${off} that aren't`} for this kind of plan came off` : "";
+    const left = parts.rest.taken.size;
     const names = namesOf(raw.sources);
     const effect = aftermath(bridge.checksOf(before), bridge.checksOf(after));
-    updateTurn(t.id, {
+    const result: Partial<Turn> = {
       open: false,
       outcome: "applied",
-      imported: importPatch(before, after),
-      message: `${n === 0 ? `Nothing was put on; what ${names} says is kept with your plan to check against` : `${n === 1 ? "1 detail" : `${n} details`} from ${names} put on your plan`}.${r.undecided > 0 ? ` ${r.undecided === 1 ? "1 difference isn't" : `${r.undecided} differences aren't`} settled, so your plan keeps its own there.` : ""}`,
+      imported: importPatch(before, after, raw.sources),
+      message: `${n > 0 ? `${n === 1 ? "1 detail" : `${n} details`} from ${names} put on your plan${offSaid ? `, and ${offSaid}` : ""}` : offSaid || (plan.asChanged ? `Your plan is kept as ${plan.as === "same" ? "the same plan made again" : "a new survey of this land"}; nothing else was changed` : `Nothing was put on; what ${names} says is kept with your plan to check against`)}.${left > 0 ? ` ${left === 1 ? "1 other ticked thing is" : `${left} other ticked things are`} still in the list: open it again to put ${left === 1 ? "it" : "them"} on.` : ""}${r.undecided > 0 ? ` ${r.undecided === 1 ? "1 difference isn't" : `${r.undecided} differences aren't`} settled, so your plan keeps its own there.` : ""}`,
       dropped: r.undone.map((u) => ({ what: u.label, why: u.why })),
       ...(effect ? { after: effect } : {}),
       ...reportOf(after),
-    });
+    };
+    if (!asked) return updateTurn(t.id, result);
+    // Asked for in words: the answer stands under those words, and the list they were said over is put away.
+    updateTurn(t.id, { open: false, outcome: "answered", say: "The list is closed: what came of it is below." });
+    addTurn(bareTurn({ ...stamped(), ...asked, lang: "en", oldPlan: true, ...result }));
   };
 
   const later = (t: Turn) => {
-    reads?.change({ open: false });
+    reads?.change({ open: false, ...(choice ? { choice } : {}) });
     bridge.setWhole(null);
     updateTurn(t.id, { open: false, outcome: "discarded", message: "The list is put away, and nothing was put on your plan. Ask to import from the old plan and the list opens again, with your ticks, without another read." });
   };
@@ -186,15 +201,16 @@ export function useImport(bridge: EditorBridge, reads: OldPlanReads | null, { tu
     const doc = bridge.current();
     const recorded = Boolean(doc.detailsRead?.sources?.length || doc.detailsRead?.inventory?.length || doc.detailsRead?.figures);
     const ask = oldPlanAsk(words, { attached: false, read: hand !== null || recorded, open });
-    if (!ask) return false;
+    // "Don't import the old plan" with none read yet is the assistant's to answer.
+    if (!ask || (ask.refused && (!hand || bridge.readOnly))) return false;
     const base = { ...stamped(), words, inputMethod: method, lang: "en" as const };
     if (ask.do === "apply") {
       if (turn && open && !bridge.readOnly) {
-        put(turn);
+        put(turn, ask.groups, { words, inputMethod: method });
         return true;
       }
       if (hand) {
-        reopen({ do: "bring", groups: null }, words, method);
+        reopen({ do: "bring", groups: ask.groups }, words, method);
         return true;
       }
     }
@@ -221,12 +237,16 @@ export function useImport(bridge: EditorBridge, reads: OldPlanReads | null, { tu
 
   const takeBack = (t: Turn) => {
     if (!t.imported) return;
-    const r = takeBackImport(bridge.current(), t.imported);
+    // The visit's other imports: what came from the same scan in one of them keeps the scan with the plan.
+    const at = turns.findIndex((x) => x.id === t.id);
+    const others = turns.flatMap((x, i) => (x.imported && x.id !== t.id ? [{ id: x.id, patch: x.imported, stands: x.outcome === "applied" || x.outcome === "done", later: i > at }] : []));
+    const r = takeBackImport(bridge.current(), t.imported, others);
     const done = bridge.replace(r.document);
     if (!done.ok) return notice(done.error);
     bridge.setMarks([]);
-    const left = r.left.length > 0 ? ` Left as you have it, because you changed it since: ${r.left.join("; ")}.` : "";
-    updateTurn(t.id, { outcome: "reverted", message: `The old plan's details are off your plan again.${left}`, dropped: [], after: "", report: undefined, reportOf: undefined });
+    others.forEach((o, i) => updateTurn(o.id, { imported: r.others[i]! }));
+    const left = `${r.left.length > 0 ? ` Left as you have it, because you changed it since: ${r.left.join("; ")}.` : ""}${r.said.map((s) => ` ${s}`).join("")}`;
+    updateTurn(t.id, { outcome: "reverted", message: `What this put on your plan is off it again.${left}`, dropped: [], after: "", report: undefined, reportOf: undefined });
   };
 
   return {
@@ -243,8 +263,7 @@ export function useImport(bridge: EditorBridge, reads: OldPlanReads | null, { tu
             // Another kind of plan: its own ticks, with what the surveyor settled kept.
             setAs: (next) => {
               const p = mergePlan({ document: bridge.doc, points: bridge.points, raw: hand!.raw, as: next });
-              const had = hand!.choice;
-              reads.change({ choice: { ...startChoice(p, hand!.groups), as: next, ...(had ? { mine: had.mine, confirmed: had.confirmed, edits: had.edits } : {}) } });
+              reads.change({ choice: choiceAs(plan, p, hand!.choice, hand!.groups, next) });
             },
             showAll: () => reads.change({ groups: null, choice: choice }),
             stand: key === null ? null : { kept: stood, changed: stood !== bridge.doc.kept.includes(key), set: (on) => setStands((all) => ({ ...all, [key]: on })) },

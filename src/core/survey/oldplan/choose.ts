@@ -4,6 +4,7 @@
  */
 import { surveyDocumentSchema, type SurveyDocument } from "../document";
 import type { OldPlanAsk } from "./ask";
+import type { PlanAs } from "./lines";
 import { GROUP_WORDS, startChoice, type MergeChoice, type MergeGroup, type MergedItem, type MergePlan } from "./merge";
 
 /** Looked at side by side, with nothing chosen. */
@@ -11,15 +12,60 @@ export const noChoice = (): MergeChoice => ({ taken: new Map(), mine: new Set(),
 
 /**
  * What a request does to the choices made so far. Comparing ticks nothing. Bringing a part over ticks what is new and plainly read in
- * that part, beside what was ticked before, and never an item the surveyor said to keep as their plan has it. Null: no choice of theirs
- * yet, so the ticks follow the plan as it stands.
+ * that part, beside what was ticked before, and never an item the surveyor said to keep as their plan has it. One they took the tick off
+ * stays off when everything is asked for, and is ticked when its own part is asked for by name. Null: no choice of theirs yet, so the
+ * ticks follow the plan as it stands.
  */
 export function choiceFor(plan: MergePlan, had: MergeChoice | null, ask: Pick<OldPlanAsk, "do" | "groups">): MergeChoice | null {
   if (ask.do === "compare") return had ?? noChoice();
   if (!had) return null;
   const taken = new Map(had.taken);
-  for (const [key, now] of startChoice(plan, ask.groups).taken) if (!had.mine.has(key)) taken.set(key, now);
-  return { ...had, taken };
+  const off = new Set(had.off);
+  for (const [key, now] of startChoice(plan, ask.groups).taken) {
+    if (had.mine.has(key) || (ask.groups === null && off.has(key))) continue;
+    taken.set(key, now);
+    off.delete(key);
+  }
+  return { ...had, taken, off };
+}
+
+/**
+ * The choices once the surveyor says their plan is something else beside the old one. Its own ticks to start with; and what they had
+ * ticked, unticked, kept, checked or put right stands wherever the two lists ask the same thing: the same words from the old plan, over
+ * the same words on theirs.
+ */
+export function choiceAs(from: MergePlan, to: MergePlan, had: MergeChoice | null, groups: readonly MergeGroup[] | null, as: PlanAs): MergeChoice {
+  const start = startChoice(to, groups);
+  if (!had) return { ...start, as };
+  const was = new Map(from.items.map((i) => [i.key, i]));
+  const alike = new Set(to.items.filter((i) => was.get(i.key)?.old === i.old && was.get(i.key)?.now === i.now && was.get(i.key)?.take === i.take).map((i) => i.key));
+  const keep = (s: ReadonlySet<string> | undefined) => new Set([...(s ?? [])].filter((k) => alike.has(k)));
+  const [mine, off] = [keep(had.mine), keep(had.off)];
+  const taken = new Map([...start.taken, ...[...had.taken].filter(([k]) => alike.has(k))].filter(([k]) => !mine.has(k) && !off.has(k)));
+  return { as, taken, mine, off, confirmed: keep(had.confirmed), edits: Object.fromEntries(Object.entries(had.edits).filter(([k]) => alike.has(k))) };
+}
+
+/** The choice with one thing settled: to be put on, to stay as the plan has it, or neither. */
+export function choose(choice: MergeChoice, items: readonly Pick<MergePlan["items"][number], "key" | "now">[], what: "take" | "mine" | "none"): MergeChoice {
+  const next = { ...choice, taken: new Map(choice.taken), mine: new Set(choice.mine), off: new Set(choice.off) };
+  for (const i of items) {
+    next.taken.delete(i.key);
+    next.mine.delete(i.key);
+    next.off.delete(i.key);
+    // What the plan had when it was chosen goes with the choice, so a later edit of the plan is never written over.
+    if (what === "take") next.taken.set(i.key, i.now);
+    else if (what === "mine") next.mine.add(i.key);
+    else next.off.add(i.key);
+  }
+  return next;
+}
+
+/** The ticks of some parts alone, to put on now, and the others, which stay in hand. */
+export function partOfChoice(plan: MergePlan, choice: MergeChoice, groups: readonly MergeGroup[]): { now: MergeChoice; rest: MergeChoice } {
+  const of = new Map(plan.items.map((i) => [i.key, i.group]));
+  const [inside, outside] = [new Map<string, string>(), new Map<string, string>()];
+  for (const [k, v] of choice.taken) (of.has(k) && groups.includes(of.get(k)!) ? inside : outside).set(k, v);
+  return { now: { ...choice, taken: inside }, rest: { ...choice, taken: outside } };
 }
 
 /** The first few by name. One that holds a comma of its own ("side 5 to 6" doesn't, "on the north, beside 4 to 5" does) parts the list with semicolons. */
@@ -69,7 +115,7 @@ export function importMarks(doc: SurveyDocument, put: readonly Pick<MergedItem, 
   const marks = put.flatMap(({ key, now }) => {
     if (key === "notes") return doc.notes.flatMap((n, i) => (n === now ? [`note:${i}`] : []));
     if (key === "settings.scale") return ["scale"];
-    return key === "codes" || key === "detailsRead.toPlace" ? [] : [key];
+    return key === "codes" || key.startsWith("detailsRead.") ? [] : [key];
   });
   return [...new Set(marks)];
 }

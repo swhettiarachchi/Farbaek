@@ -39,6 +39,9 @@ describe("the last look after an import", () => {
     const row = section(next, "transferred").find((x) => x.what === "Land called")!;
     expect(row).toMatchObject({ now: "Kosgahawatta", old: "Kosgahawatta alias Delgahawatta", where: "old plan.jpg, top middle" });
     expect(reportRowText(row)).toBe("Land called (old plan: Kosgahawatta alias Delgahawatta; this plan: Kosgahawatta), old plan.jpg, top middle.");
+    // Each line reads as sentences, with the paper's own words and stops as they are.
+    expect(reportRowText({ what: "0A. 2R. 09.65P.", where: "old plan.jpg, middle", why: "on the drawing" })).toBe('"0A. 2R. 09.65P.", old plan.jpg, middle. On the drawing.');
+    expect(reportRowText({ what: "Side 5 to 6 of lot B", old: "27.10", now: "26.58 m", why: "0.52 m apart" })).toBe("Side 5 to 6 of lot B (old plan: 27.10; this plan: 26.58 m). 0.52 m apart.");
   });
 
   it("lists a side that differs until the surveyor says the survey's figures stand", () => {

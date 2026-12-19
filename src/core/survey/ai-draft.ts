@@ -274,19 +274,22 @@ const MONTH_STARTS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "s
 export const monthOf = (name: string): number => MONTH_STARTS.indexOf(name.slice(0, 3).toLowerCase()) + 1;
 const WORDED_DAY_FIRST = new RegExp(`^(\\d{1,2})(?:st|nd|rd|th)? (?:day of )?${MONTH_PATTERN}\\.?,? (\\d{4})$`, "i");
 const WORDED_MONTH_FIRST = new RegExp(`^${MONTH_PATTERN}\\.? (\\d{1,2})(?:st|nd|rd|th)?,? (\\d{4})$`, "i");
+const WORDED_YEAR_FIRST = new RegExp(`^(\\d{4}),? ${MONTH_PATTERN}\\.?,? (\\d{1,2})(?:st|nd|rd|th)?$`, "i");
 
 /**
- * A whole calendar date, as yyyy-mm-dd: written dd.mm.yyyy, dd/mm/yyyy, dd-mm-yyyy or yyyy-mm-dd, or with its month in words (15th March
- * 1998; March 15, 1998: stage 366). Null for anything else ("January 2020", "31.02.2020").
+ * A whole calendar date, as yyyy-mm-dd: written with the day or the year first and a dot, a slash or a dash between (15.03.1998, 1998/3/15),
+ * or with its month in words (15th March 1998; March 15, 1998; 1998 March 15: stage 366). Null for anything else ("January 2020",
+ * "31.02.2020").
  */
 export function isoDateOf(value: string): string | null {
   const v = value.replace(/\s+/g, " ").trim();
   let y: number, mo: number, d: number;
-  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(v);
+  let m = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(v);
   if (m) [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
   else if ((m = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(v))) [y, mo, d] = [Number(m[3]), Number(m[2]), Number(m[1])];
   else if ((m = WORDED_DAY_FIRST.exec(v))) [y, mo, d] = [Number(m[3]), monthOf(m[2]!), Number(m[1])];
   else if ((m = WORDED_MONTH_FIRST.exec(v))) [y, mo, d] = [Number(m[3]), monthOf(m[1]!), Number(m[2])];
+  else if ((m = WORDED_YEAR_FIRST.exec(v))) [y, mo, d] = [Number(m[1]), monthOf(m[2]!), Number(m[3])];
   else return null;
   const date = new Date(Date.UTC(y, mo - 1, d));
   if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d || y < 1800 || y > 2200) return null;
@@ -387,6 +390,8 @@ export const DATE_FIELDS: ReadonlySet<DraftField> = new Set<DraftField>(["previo
 const WHOLE_FIELDS = new Set<DraftField>(["boundaryNorth", "boundaryEast", "boundarySouth", "boundaryWest", "statedExtent", "previousPlanFiling"]);
 /** Fields about the new survey: an earlier plan's photo can't fill them (its own number and date are the "previous plan"). */
 const NEW_SURVEY_ONLY = new Set<DraftField>(["planNumber", "surveyDate", "partitionDate"]);
+/** How many things a plan keeps waiting to be placed (document.ts). */
+export const TO_PLACE_MAX = 20;
 const MAX = { lots: 60, roads: 20, adjoining: 80, fields: 40, notes: 10, questions: 12, label: 40, sup: 6, note: 80, roadName: 80, direction: 60, adjoiningText: 200, corners: 500, edge: 200, noteText: 300, question: 300, placed: 60, legend: 40 } as const;
 
 /** The words that name each kind of survey; a draft's "operation" stands only if its quote says one. */
@@ -904,6 +909,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
     // their items. The Reference is the latest document's that has one.
     const before = doc.detailsRead;
     const more = placed.toPlace.filter((t) => !(before?.toPlace ?? []).some((b) => b.kind === t.kind && fold(b.text) === fold(t.text)));
+    for (const t of more.slice(Math.max(0, TO_PLACE_MAX - (before?.toPlace ?? []).length))) dropped.push({ what: t.text, why: `The list of things to place holds ${TO_PLACE_MAX}, and it is full.` });
     // The scans this read was made from join the plan's list once each, by the hash of their bytes (stage 360); a detail's `file`
     // then counts into that list, so a second read (the deed after the old plan) never points at the first read's scan.
     const { sources, place } = placeSources(before?.sources ?? [], input.sources ?? []);
@@ -927,7 +933,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
       doc.detailsRead = {
         ...kept,
         at: (input.now ?? new Date()).toISOString(),
-        toPlace: [...(before?.toPlace ?? []), ...more].slice(0, 20),
+        toPlace: [...(before?.toPlace ?? []), ...more].slice(0, TO_PLACE_MAX),
         legend: legend.length > 0 ? legend : (before?.legend ?? []),
         ...(sources.length > 0 ? { sources } : {}),
         ...(traced ? { trace } : {}),

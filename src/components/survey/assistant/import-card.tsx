@@ -6,13 +6,13 @@
  * sheet before anything is put on, and puts it on in one press that one press takes back. The lists, the categories and every reason come
  * from tested code (merge.ts); nothing here decides anything.
  */
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CaretDownIcon, CheckIcon, EyeIcon, EyeSlashIcon, MagnifyingGlassPlusIcon, PencilSimpleIcon, SquareSplitHorizontalIcon } from "@/components/icons";
 import { buttonClasses } from "@/components/ui/button";
 import { inputClasses } from "@/components/ui/field";
 import { StatusBadge, StatusGlyph } from "@/components/ui/status-badge";
 import { editedValue, type MergeCategory, type MergeChoice, type MergeGroup, type MergeItem, type MergePlan, CATEGORY_WORDS, GROUP_WORDS, MERGE_GROUPS, PLAIN_WHY } from "@/core/survey/oldplan/merge";
-import { partAnswers } from "@/core/survey/oldplan/choose";
+import { choose, partAnswers } from "@/core/survey/oldplan/choose";
 import type { PlanAs } from "@/core/survey/oldplan/lines";
 import { whereOf } from "@/core/survey/oldplan/where";
 import { ScanSpot, TrustBadge } from "../old-plan-read";
@@ -76,7 +76,9 @@ export function ImportCard(p: ImportCardProps) {
   const asName = useId();
   const takeable = shown.some((i) => i.take && i.category !== "same" && i.category !== "not_applicable");
   // A plan that was read from these scans before, with nothing ticked, has nothing to be changed by a press.
-  const nothing = p.putting === 0 && p.plan.again.length > 0 && !p.stand?.changed;
+  const nothing = p.putting === 0 && p.plan.again.length > 0 && !p.stand?.changed && !p.plan.asChanged;
+  // Something an earlier read put on comes off with the press, so it isn't only putting on.
+  const takesOff = p.plan.items.some((i) => i.take === "replace" && i.old === "" && p.choice.taken.has(i.key));
   return (
     <CardShell label="The old plan beside yours" live="off">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -188,7 +190,7 @@ export function ImportCard(p: ImportCardProps) {
           {nothing ? null : (
             <button type="button" disabled={Boolean(p.readOnly)} onClick={p.onPut} className={buttonClasses("primary", "sm")}>
               <CheckIcon size={16} weight="bold" aria-hidden />
-              {p.putting > 0 ? (p.putting === 1 ? "Put 1 on my plan" : `Put ${p.putting} on my plan`) : p.plan.again.length > 0 ? "Keep what I said" : "Keep the record only"}
+              {p.putting > 0 ? (takesOff ? (p.putting === 1 ? "Make 1 change" : `Make ${p.putting} changes`) : p.putting === 1 ? "Put 1 on my plan" : `Put ${p.putting} on my plan`) : p.plan.again.length > 0 ? "Keep what I said" : "Keep the record only"}
             </button>
           )}
           <button type="button" onClick={p.onLater} className={buttonClasses(nothing ? "secondary" : "ghost", "sm")}>
@@ -208,12 +210,7 @@ function Part({ category, items, note, ...p }: ImportCardProps & { category: "di
   const takeable = mine.filter((i) => i.take);
   if (mine.length === 0) return null;
   const all = takeable.length > 0 && takeable.every((i) => p.choice.taken.has(i.key));
-  const tickAll = (on: boolean) => {
-    const taken = new Map(p.choice.taken);
-    for (const i of takeable) if (on) taken.set(i.key, i.now);
-    else taken.delete(i.key);
-    p.onChoice({ ...p.choice, taken });
-  };
+  const tickAll = (on: boolean) => p.onChoice(choose(p.choice, takeable, on ? "take" : "none"));
   return (
     <section aria-label={CATEGORY_WORDS[category]} className="mt-4 grid gap-2">
       <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -270,14 +267,18 @@ function Row({ item: i, ...p }: Omit<ImportCardProps, "plan"> & { plan: MergePla
   const edited = p.choice.edits[i.key];
   const value = edited ?? i.old;
   const off = Boolean(p.readOnly);
-  const choose = (what: "take" | "mine" | "none") => {
-    const next = { ...p.choice, taken: new Map(p.choice.taken), mine: new Set(p.choice.mine) };
-    next.taken.delete(i.key);
-    next.mine.delete(i.key);
-    // What the plan had when it was chosen goes with the choice, so a later edit of the plan is never written over.
-    if (what === "take") next.taken.set(i.key, i.now);
-    if (what === "mine") next.mine.add(i.key);
-    p.onChoice(next);
+  const settle = (what: "take" | "mine" | "none") => p.onChoice(choose(p.choice, [i], what));
+  // Back to the button that opened the box of words, so the keyboard is where it was.
+  const change = useRef<HTMLButtonElement>(null);
+  const back = useRef(false);
+  useEffect(() => {
+    if (typing !== null || !back.current) return;
+    back.current = false;
+    change.current?.focus();
+  }, [typing]);
+  const shut = () => {
+    back.current = true;
+    setTyping(null);
   };
   const confirmed = p.choice.confirmed.has(i.key);
   const confirm = () => {
@@ -292,12 +293,9 @@ function Row({ item: i, ...p }: Omit<ImportCardProps, "plan"> & { plan: MergePla
     const edits = { ...p.choice.edits };
     if (good === i.old) delete edits[i.key];
     else edits[i.key] = good;
-    const next = { ...p.choice, edits, taken: new Map(p.choice.taken), mine: new Set(p.choice.mine) };
     // Words put right are meant for the plan.
-    next.taken.set(i.key, i.now);
-    next.mine.delete(i.key);
-    p.onChoice(next);
-    setTyping(null);
+    p.onChoice({ ...choose(p.choice, [i], "take"), edits });
+    shut();
   };
   const where = i.at ? whereOf(p.plan.sources, i.at) : null;
   // With one scan its name would be on every row.
@@ -312,23 +310,29 @@ function Row({ item: i, ...p }: Omit<ImportCardProps, "plan"> & { plan: MergePla
         <fieldset className="grid gap-1">
           <legend className="text-label font-medium text-ink-2">{i.label}</legend>
           <label className="flex min-h-11 cursor-pointer items-start gap-2.5 py-1">
-            <input type="radio" name={name} checked={mine} disabled={off} onChange={() => choose("mine")} className={TICK} />
+            <input type="radio" name={name} checked={mine} disabled={off} onChange={() => settle("mine")} className={TICK} />
             <span className="grid min-w-0">
               <span className="text-label text-ink-3">Keep mine</span>
               <Value>{i.now || "Nothing"}</Value>
             </span>
           </label>
           <label className="flex min-h-11 cursor-pointer items-start gap-2.5 py-1">
-            <input type="radio" name={name} checked={taken} disabled={off} onChange={() => choose("take")} className={TICK} />
+            <input type="radio" name={name} checked={taken} disabled={off} onChange={() => settle("take")} className={TICK} />
             <span className="grid min-w-0">
-              <span className="text-label text-ink-3">Use the old plan&apos;s{edited ? ", as you changed it" : ""}</span>
-              <Value>{value}</Value>
+              {value ? (
+                <>
+                  <span className="text-label text-ink-3">Use the old plan&apos;s{edited ? ", as you changed it" : ""}</span>
+                  <Value>{value}</Value>
+                </>
+              ) : (
+                <Value>Take it off</Value>
+              )}
             </span>
           </label>
         </fieldset>
       ) : ticks ? (
         <label className="flex min-h-11 cursor-pointer items-start gap-2.5">
-          <input type="checkbox" checked={taken} disabled={off} onChange={(e) => choose(e.target.checked ? "take" : "none")} className={TICK} />
+          <input type="checkbox" checked={taken} disabled={off} onChange={(e) => settle(e.target.checked ? "take" : "none")} className={TICK} />
           <span className="grid min-w-0">
             <span className="text-label font-medium text-ink-2">{i.label}</span>
             <Value>{value}</Value>
@@ -373,8 +377,10 @@ function Row({ item: i, ...p }: Omit<ImportCardProps, "plan"> & { plan: MergePla
               onKeyDown={(e) => {
                 if (e.key === "Enter") keepWords();
                 if (e.key === "Escape") {
+                  // Only the box of words: neither the whole-screen view round it nor the editor hears the key.
+                  e.preventDefault();
                   e.stopPropagation();
-                  setTyping(null);
+                  shut();
                 }
               }}
               className={inputClasses()}
@@ -385,7 +391,7 @@ function Row({ item: i, ...p }: Omit<ImportCardProps, "plan"> & { plan: MergePla
             <button type="button" disabled={good === null} onClick={keepWords} className={buttonClasses("secondary", "sm")}>
               Use these words
             </button>
-            <button type="button" onClick={() => setTyping(null)} className={buttonClasses("ghost", "sm")}>
+            <button type="button" onClick={shut} className={buttonClasses("ghost", "sm")}>
               Cancel
             </button>
           </span>
@@ -393,7 +399,7 @@ function Row({ item: i, ...p }: Omit<ImportCardProps, "plan"> & { plan: MergePla
       ) : (
         <span className="-ml-2.5 flex flex-wrap items-start gap-1 empty:hidden">
           {i.edit && i.take && !off ? (
-            <button type="button" aria-label={`Change the words of ${i.label}`} onClick={() => setTyping(value)} className={SMALL}>
+            <button ref={change} type="button" aria-label={`Change the words of ${i.label}`} onClick={() => setTyping(value)} className={SMALL}>
               <PencilSimpleIcon size={14} weight="bold" aria-hidden />
               Change
             </button>

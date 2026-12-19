@@ -15,6 +15,7 @@ import type { AssistQuestion, EarlierTurn, PlanOp } from "@/core/survey/assistan
 import { readKept } from "@/core/survey/assistant/messages";
 import { initialSession, sessionReducer, type SessionEvent, type SessionState, type VoiceMode } from "@/core/survey/assistant/session";
 import type { SurveyDocument } from "@/core/survey/document";
+import { REFUSED_SAID } from "@/core/survey/oldplan/ask";
 import type { OldPlanReport } from "@/core/survey/oldplan/import-report";
 import type { ImportPatch } from "@/core/survey/oldplan/take-back";
 import { useOldPlanReads, type OldPlanReads, type OldPlanSetup, type Reading } from "./use-old-plan";
@@ -204,7 +205,7 @@ export function AssistantProvider({ children, earlier = NONE, serverDay, oldPlan
   /** One old plan waits at a time: a new read takes the place of one still waiting. */
   const addImport = useCallback((t: Turn) => setTurns((all) => [...all.slice(-49).map((x) => (x.open && x.oldPlan ? { ...x, open: false, outcome: "discarded" as const, message: "Its list was opened again below." } : x)), t]), []);
   const oldPlan = useOldPlanReads(oldPlanSetup, {
-    onRead: (r, say) => addImport(bareTurn({ id: r.id, at: r.at, words: r.words, inputMethod: r.method, lang: "en", outcome: "suggested", open: true, oldPlan: true, scans: sentScans(r), ...(say ? { say } : {}) })),
+    onRead: (r, say) => addImport(bareTurn({ id: r.id, at: r.at, words: r.words, inputMethod: r.method, lang: "en", outcome: "suggested", open: true, oldPlan: true, scans: sentScans(r), ...(say || r.ask.refused ? { say: [say, r.ask.refused ? REFUSED_SAID : ""].filter(Boolean).join(" ") } : {}) })),
     onFailed: (r, message) => addTurn(bareTurn({ id: r.id, at: r.at, words: r.words, inputMethod: r.method, lang: "en", outcome: "failed", message: `${message} The scans are back in the box below, ready to send again.`, scans: sentScans(r) })),
     onStopped: (r) => addTurn(bareTurn({ id: r.id, at: r.at, words: r.words, inputMethod: r.method, lang: "en", outcome: "discarded", message: "The reading was stopped. The scans are back in the box below.", scans: sentScans(r) })),
     onBack: (r) => addImport(bareTurn({ id: `back${Date.now().toString(36)}`, at: Date.parse(r.raw.at) || Date.now(), words: r.words, inputMethod: "typed", lang: "en", outcome: "suggested", open: true, oldPlan: true, scans: r.raw.sources.map((s) => ({ name: s.name, url: "" })) })),

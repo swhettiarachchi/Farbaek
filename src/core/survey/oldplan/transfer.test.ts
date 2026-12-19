@@ -628,6 +628,8 @@ describe("what a second look at the comparison found", () => {
     expect(datesIn("Surveyed on 15th March 1998 and 5.3.1998, also March 7, 1998 and the 2nd day of April, 1998").map((d) => d.iso)).toEqual(["1998-03-05", "1998-03-15", "1998-04-02", "1998-03-07"]);
     // Only a whole calendar date.
     expect(datesIn("March 1998, 31.02.1998, 31st February 1998")).toEqual([]);
+    expect(datesIn("Surveyed on 1998 March 15 and signed 1998.04.02").map((d) => d.iso).sort()).toEqual(["1998-03-15", "1998-04-02"]);
+    expect(datesIn("In 1998 March 15, 1999").map((d) => d.iso)).toEqual(["1999-03-15"]);
     // The Sample was surveyed on 2026-11-15, printed 15.11.2026.
     for (const words of ["Surveyed on 15th November 2026", "Surveyed on 15/11/2026", "Surveyed on November 15, 2026", "Surveyed on 15.11.2026"]) {
       const l = line(words, "date", { for: ["sheet.surveyDate"] });

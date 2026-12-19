@@ -362,7 +362,7 @@ describe("the twelve situations of the brief", () => {
     const { raw } = await readOf([jpeg()], wholeRead());
     const before = open();
     const after = put(raw, startChoice(beside(raw))).document;
-    const patch = importPatch(before, after);
+    const patch = importPatch(before, after, raw.sources);
     await save(after);
     const since = structuredClone(open());
     since.sheet.remarks = "Typed after the import";

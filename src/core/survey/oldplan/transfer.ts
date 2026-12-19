@@ -286,10 +286,11 @@ const NOTE_MAX = 300;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MONTH = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)? (?:day of )?${MONTH_PATTERN}\\.?,? (\\d{4})\\b`, "gi");
 const MONTH_DAY = new RegExp(`\\b${MONTH_PATTERN}\\.? (\\d{1,2})(?:st|nd|rd|th)?,? (\\d{4})\\b`, "gi");
+const YEAR_MONTH = new RegExp(`\\b(\\d{4}),? ${MONTH_PATTERN}\\.?,? (\\d{1,2})(?:st|nd|rd|th)?\\b(?!,? \\d{4})`, "gi");
 
 /**
  * Every whole date a piece of writing gives, with the words that give it, however the paper writes it: 15.03.1998, 5/3/1998,
- * 15th March 1998, March 15, 1998. Only a whole calendar date: "March 1998" is none.
+ * 15th March 1998, March 15, 1998, 1998 March 15. Only a whole calendar date: "March 1998" is none.
  */
 export function datesIn(words: string): { text: string; iso: string }[] {
   const out: { text: string; iso: string }[] = [];
@@ -305,6 +306,7 @@ export function datesIn(words: string): { text: string; iso: string }[] {
   }
   for (const m of spaced.matchAll(DAY_MONTH)) put(m[0], m[1]!, m[2]!, m[3]!);
   for (const m of spaced.matchAll(MONTH_DAY)) put(m[0], m[2]!, m[1]!, m[3]!);
+  for (const m of spaced.matchAll(YEAR_MONTH)) put(m[0], m[3]!, m[2]!, m[1]!);
   return out;
 }
 

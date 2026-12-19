@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { bearingFromDeltas, formatDms, toDms } from "../angles";
 import { emptyDocument, type SurveyDocument } from "../document";
+import { area } from "../geometry";
 import { KEEP_KEY } from "../keep-keys";
 import type { SurveyPoint } from "../parcel";
 import { buildPlan } from "../view";
@@ -26,6 +27,7 @@ const lot = (ring: readonly SurveyPoint[], over: Partial<FigureLot> & { names?: 
   return { label: "X", sup: "", extent: "", from: "table", file: 1, page: 1, part: "top_right", legs: ring.map((p, i) => leg(p, ring[(i + 1) % ring.length]!, names ? [p.pointId, ring[(i + 1) % ring.length]!.pointId] : ["", ""], turn ?? 0)), ...rest };
 };
 const record = (lots: FigureLot[], over: Partial<FiguresRecord> = {}): FiguresRecord => ({ at: "2026-12-19T00:00:00.000Z", reads: 2, unit: "metre", unitPrinted: "metres", north: "", scale: "", lots, coordinates: [], ...over });
+const hectares = (ring: readonly SurveyPoint[]) => `${(area(ring) / 10_000).toFixed(4)} ha`;
 const round = <T,>(l: readonly T[], k: number) => [...l.slice(k), ...l.slice(0, k)];
 
 describe("the old plan's sides beside this survey's", () => {
@@ -117,6 +119,40 @@ describe("the old plan's sides beside this survey's", () => {
     expect(a.lots[0]!.plan).toBeNull();
     expect(a.lots[0]!.why).toContain("aren't compared");
     expect(againstFindings(a, [])).toEqual([]);
+  });
+
+  it("a piece of the land that has the old lot's letter now isn't taken for the whole of it", () => {
+    // Lot 1 of the old plan, divided since into 1 and 2: the old figures are the whole land's.
+    const pieces = [
+      { id: "one", label: "1", sup: "", points: [id(1), id(2), id(3)], note: "" },
+      { id: "two", label: "2", sup: "", points: [id(1), id(3), id(4), id(5)], note: "" },
+    ];
+    const whole = againstPlan(plan(LAND, pieces), LAND, record([lot(LAND, { label: "1" })]))!.lots[0]!;
+    expect(whole).toMatchObject({ how: "whole", plan: { id: "", name: "the whole land" } });
+    expect(whole.sides.every((s) => s.state === "agrees")).toBe(true);
+    // With no side read, its extent tells the same.
+    const extentOnly = againstPlan(plan(LAND, pieces), LAND, record([{ ...lot(LAND, { label: "1" }), legs: [], extent: hectares(LAND) }]))!.lots[0]!;
+    expect(extentOnly).toMatchObject({ how: "whole", extent: { differs: false } });
+    // Unlike both, it is set beside neither, and why is said.
+    const other = [P(21, 0, 0), P(22, 0, 200), P(23, 310, 220), P(24, 300, 0)];
+    const none = againstPlan(plan(LAND, pieces), LAND, record([lot(other, { label: "1" })]))!;
+    expect(none.lots[0]!.plan).toBeNull();
+    expect(none.lots[0]!.why).toBe("Lot 1 on this plan has its letter, but neither its sides nor its extent, so its figures aren't compared.");
+    expect(none.mark).toBe("");
+  });
+
+  it("a letter still ties two lots when their corners were counted differently and their extents are near", () => {
+    const pieces = [
+      { id: "x", label: "X", sup: "", points: LAND.map((p) => p.id), note: "" },
+      { id: "y", label: "Y", sup: "", points: [id(4), id(5), id(6)], note: "" },
+    ];
+    const points = [...LAND, P(6, 1070, 980)];
+    const four = { ...lot(LAND.slice(0, 4), { label: "X" }), extent: hectares(LAND) };
+    const y = lot([points[3]!, points[4]!, points[5]!], { label: "Y" });
+    const a = againstPlan(plan(points, pieces), points, record([four, y]))!;
+    expect(a.lots[0]).toMatchObject({ how: "letter", plan: { id: "x" }, sides: [], extent: { differs: false } });
+    expect(a.lots[0]!.why).toContain("4 sides and this plan 5");
+    expect(a.lots[1]).toMatchObject({ how: "letter", plan: { id: "y" } });
   });
 
   it("nothing is compared on a plan drawn from the figures themselves, or on one that keeps none", () => {

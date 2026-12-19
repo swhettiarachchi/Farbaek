@@ -5,7 +5,6 @@
  */
 import { fold, getPath, isoDateOf, lotWordOff, placeSources, type AcceptedItem } from "../ai-draft";
 import { emptySheetFields, READ_SOURCES_MAX, type ReadSource, type SurveyDocument } from "../document";
-import { standing } from "./take-back";
 import { LINES_MAX, LINE_KEYS_MAX, LINE_WORDS_MAX, OWN_FACTS, TIMES_MAX, type InventoryOutput, type LineKind, type OwnFacts, type PlanAs, type ReadLine } from "./lines";
 
 /**
@@ -27,6 +26,15 @@ export function hasRun(hay: readonly string[], run: readonly string[]): boolean 
   }
   return false;
 }
+
+/** What one line of an old plan's writing is told from another by: its kind and its words. */
+export const lineName = (l: { words: string; kind: LineKind }): string => `${l.kind}|${fold(l.words)}`;
+
+/** Whether two old plans' own facts name two different plans: both print a number, and not the same one. */
+export const anotherPlan = (a: OwnFacts | undefined, b: OwnFacts | undefined): boolean => {
+  const [x, y] = [fold(a?.planNumber ?? ""), fold(b?.planNumber ?? "")];
+  return x !== "" && y !== "" && x !== y;
+};
 
 /** A word long enough to be a name rather than a letter or a code: one of those alone joins nothing. */
 const DISTINCT = 4;
@@ -80,7 +88,8 @@ const OWN_LIMITS: Record<keyof OwnFacts, number> = { planNumber: 40, planDate: 4
 /**
  * A read joined to the reader's list of everything on the paper. Each line is kept once (the same words of the same kind read again
  * add nothing), with where it was seen and the details of the new plan it was put into. The old plan's own facts are kept as printed;
- * a later read that prints none (a deed after the plan) leaves the earlier ones.
+ * a later read that prints none (a deed after the plan) leaves the earlier ones. The facts are one plan's: those of another old plan,
+ * by its number, take their place whole and are never mixed with them, unless this plan is the first one made again, whose they stay.
  *
  * A scan whose list didn't come back, or came back with no line while the paper was plainly read, is marked as never listed, beside
  * whatever other papers were: one paper's lines say nothing of another's. The mark goes when that scan is read again and listed.
@@ -104,10 +113,8 @@ export function withInventory(result: { document: SurveyDocument; accepted: read
   }
   const evidences = result.accepted.flatMap((a) => [a.evidence ?? "", ...(a.evidence ?? "").split("; ")].map((e) => ({ key: a.key, words: e.trim() }))).filter((e) => e.words !== "");
   const keysFor = (line: { words: string; kind: LineKind }): string[] => [...new Set(evidences.filter((e) => linksTo(line, e.words, e.key)).map((e) => e.key))].slice(0, LINE_KEYS_MAX);
-  const nameOf = (l: { words: string; kind: LineKind }) => `${l.kind}|${fold(l.words)}`;
-
   const lines: ReadLine[] = had.map((l) => ({ ...l }));
-  const byName = new Map(lines.map((l) => [nameOf(l), l] as const));
+  const byName = new Map(lines.map((l) => [lineName(l), l] as const));
   let next = lines.reduce((m, l) => Math.max(m, Number(l.id.slice(1))), 0) + 1;
   let added = 0;
   let over = 0;
@@ -118,7 +125,7 @@ export function withInventory(result: { document: SurveyDocument; accepted: read
     for (const words of inPieces(clean(raw.words))) {
       if (tokensOf(words).length === 0) continue;
       const keys = keysFor({ words, kind: raw.kind });
-      const name = nameOf({ words, kind: raw.kind });
+      const name = lineName({ words, kind: raw.kind });
       const n = (seen.get(name) ?? 0) + 1;
       seen.set(name, n);
       const known = byName.get(name);
@@ -151,16 +158,17 @@ export function withInventory(result: { document: SurveyDocument; accepted: read
         ...(keys.length > 0 ? { for: keys } : {}),
       };
       lines.push(line);
-      byName.set(nameOf(line), line);
+      byName.set(lineName(line), line);
       added += 1;
     }
   }
 
-  const own: OwnFacts = { ...(before?.own ?? {}) };
+  const printed: OwnFacts = {};
   for (const k of OWN_FACTS) {
     const v = clean(output.own[k]);
-    if (v && v.length <= OWN_LIMITS[k]) own[k] = v;
+    if (v && v.length <= OWN_LIMITS[k]) printed[k] = v;
   }
+  const own: OwnFacts = !anotherPlan(before?.own, printed) ? { ...(before?.own ?? {}), ...printed } : before?.as === "same" ? { ...before.own } : printed;
   // An answer with no line of writing, from a paper this read took details or facts from, is no list of it. A blank page is one.
   const none = seen.size === 0 && (result.accepted.length > 0 || output.cut === "yes" || OWN_FACTS.some((k) => clean(output.own[k]) !== ""));
   const here = new Set(sent.map((s) => s.sha256));
@@ -386,6 +394,23 @@ export function planAsSentence(as: PlanAs, took: readonly string[], held: readon
 type Read = NonNullable<SurveyDocument["detailsRead"]>;
 
 /**
+ * Where each of the stored plan's scans is in the list of the plan being saved, counted from 1, when that plan took others back since
+ * (take-back.ts): each scan it no longer lists must be one it names as taken back. Null when none was, and then every stored line stays.
+ */
+export function scansStanding(stored: Read, sent: Read | undefined): Map<number, number> | null {
+  const named = new Set((sent?.takenBack ?? []).map((t) => t.sha256));
+  const place = new Map<number, number>();
+  let gone = 0;
+  for (const [i, s] of (stored.sources ?? []).entries()) {
+    const at = (sent?.sources ?? []).findIndex((n) => n.sha256 === s.sha256);
+    if (at >= 0) place.set(i + 1, at + 1);
+    else if (named.has(s.sha256)) gone += 1;
+    else return null;
+  }
+  return gone > 0 ? place : null;
+}
+
+/**
  * The old plan's list as a save from the browser may leave it, given what is stored. The list is the paper's own writing, made only
  * by reading it. A save may add to it (a read's list reaches the plan through the browser's save), may say more of where a line
  * went and may count another place for it; it never takes a stored line away or rewords one, and never clears that the paper has
@@ -411,9 +436,13 @@ function linesOnSave(stored: Read | undefined, sent: Read | undefined): Read | u
   const base: Read = sent ?? { at: stored.at, toPlace: [], legend: [] };
   // Scans the surveyor took back, named by the plan that is saved (stage 366): their lines go with them, and only theirs. What an
   // earlier scan's line was linked to by the import that was taken back goes with it too.
-  const stand = standing(stored, sent);
+  const stand = scansStanding(stored, sent);
+  // A line says which scan it is from by its place in the list, so it follows its scan when the list was made anew. A scan a stored line
+  // is from stays in the list while the line stays.
+  const { sources, place } = stand === null ? placeSources(base.sources ?? [], stored.sources ?? []) : { sources: base.sources ?? [], place: [] };
+  const fileNow = (file: number): number => (stand === null ? (place[file - 1] ?? file - 1) + 1 : stand.get(file)!);
   const theirs = new Map((base.inventory ?? []).map((l) => [l.id, l]));
-  const still = stand === null ? had : had.filter((l) => l.file === undefined || l.file <= stand);
+  const still = (stand === null ? had : had.filter((l) => (l.file === undefined ? stand.size > 0 : stand.has(l.file)))).map((l) => (l.file === undefined || fileNow(l.file) < 1 ? l : { ...l, file: fileNow(l.file) }));
   const kept = still.map((line): ReadLine => {
     const now = theirs.get(line.id);
     if (!now) return line;
@@ -429,14 +458,14 @@ function linesOnSave(stored: Read | undefined, sent: Read | undefined): Read | u
   const ids = new Set(still.map((l) => l.id));
   const added = (base.inventory ?? []).filter((l) => !ids.has(l.id));
   const all = [...kept, ...added];
-  const next: Read = { ...base };
+  const next: Read = { ...base, ...(sources.length > 0 ? { sources } : {}) };
   delete next.inventory;
   delete next.unlisted;
   if (all.length > 0) next.inventory = all.slice(0, LINES_MAX);
   if ((stored.cut === true && stand === null) || all.length > LINES_MAX) next.cut = true;
   // Every read stamps the record with its own time, so one sent with the stored time holds no new read.
   const readSince = added.length > 0 || base.at > stored.at;
-  const unlisted = [...new Set([...(base.unlisted ?? []), ...(readSince || stand !== null ? [] : (stored.unlisted ?? []))])].slice(0, READ_SOURCES_MAX);
+  const unlisted = [...new Set([...(base.unlisted ?? []), ...(readSince ? [] : (stored.unlisted ?? []).filter((h) => stand === null || sources.some((s) => s.sha256 === h)))])].slice(0, READ_SOURCES_MAX);
   if (unlisted.length > 0) next.unlisted = unlisted;
   if (!next.own && stored.own && stand === null) next.own = stored.own;
   return next;
