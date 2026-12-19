@@ -4,7 +4,7 @@ import { SITE_ROUTE } from "@/core/publish/site";
 import { olderBuildStart } from "@/core/agent/build-surface";
 import { isAdminEmail } from "@/server/admin/allowlist";
 import { decideRoute } from "@/server/http/hosts";
-import { APP_CSP_PATH, SIGN_IN_CSP_PATH, appCsp, appCspEnforced, appCspHeaders } from "@/server/http/app-headers";
+import { APP_CSP_PATH, SIGN_IN_CSP_PATH, appCsp, appCspEnforced, appCspHeaders, mistypedPlanPdf, saysOwnFramePolicy } from "@/server/http/app-headers";
 import { newNonce, officeCsp, officeResponseHeaders } from "@/server/http/office-headers";
 import { withoutStrayEnd } from "@/server/http/stray-end";
 import { choicesToKeep, opensPage } from "@/server/http/keep-choices";
@@ -104,6 +104,10 @@ async function officeRequest(request: NextRequest, rewrite: string, https: boole
 }
 
 async function appRequest(request: NextRequest) {
+  // A plan's PDF address in other capitals is no page of the app, and must not be given the PDF's frame exception (stage 362).
+  if (mistypedPlanPdf(request.nextUrl.pathname)) {
+    return new NextResponse("There's nothing at this address.", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY", "x-content-type-options": "nosniff", "cache-control": "no-store" } });
+  }
   if (!SESSION_PATH.test(request.nextUrl.pathname)) return NextResponse.next();
 
   // Build starts in one place (stage 286, ADR 0294). Its two older addresses are answered here, before a page is drawn: a
@@ -117,8 +121,9 @@ async function appRequest(request: NextRequest) {
   // The app's nonce CSP (ADR 0107): Next.js reads the nonce from this request header and puts it on its scripts.
   // Sign-in pages only report for now (ADR 0175): a mistake there would stop anyone signing in.
   const signingIn = SIGN_IN_CSP_PATH.test(request.nextUrl.pathname);
+  // A plan's PDF shown in place says its own frame policy (stage 362): a policy from here would replace it.
   const csp =
-    signingIn || APP_CSP_PATH.test(request.nextUrl.pathname)
+    signingIn || (APP_CSP_PATH.test(request.nextUrl.pathname) && !saysOwnFramePolicy(request.nextUrl.pathname, request.nextUrl.searchParams))
       ? appCsp(newNonce(), { dev: process.env.NODE_ENV === "development", https: siteUrl().startsWith("https://"), previewDomain: signingIn ? null : process.env.SANDBOX_PREVIEW_DOMAIN || null, signIn: signingIn })
       : null;
   if (csp) request.headers.set("content-security-policy", csp);

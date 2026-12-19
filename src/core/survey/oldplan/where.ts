@@ -46,7 +46,7 @@ export function whereOf(sources: readonly ReadSource[], at: { file: number; page
   const source = sources[at.file - 1] ?? null;
   const many = (source?.pages ?? 1) > 1 || source?.kind === "application/pdf";
   const place = at.part === "whole" ? "" : PART_WORDS[at.part];
-  const said = [source ? source.name : "A scan no longer listed", many ? `page ${at.page}` : "", place].filter(Boolean).join(", ");
+  const said = [source ? source.name : "a scan no longer listed", many ? `page ${at.page}` : "", place].filter(Boolean).join(", ");
   return { source, page: at.page, part: at.part, said };
 }
 

@@ -9,7 +9,7 @@ import type { AssistRequest, SurveyAssistOutcome, SurveyAssistant } from "@/serv
 import type { AiUsageDeps, FreeUsageDeps } from "@/server/workspace/ai-usage";
 import type { OrgRole } from "@/server/workspace/types";
 import type { WriteDeps } from "@/server/workspace/use-cases";
-import { recordedDropped, recordedOps, runAssistant, type SurveyAssistDeps } from "./assistant";
+import { recordedDropped, recordedOps, runAssistant, todayFrom, type SurveyAssistDeps } from "./assistant";
 
 const usage = { model: "claude-haiku-5-5", inputTokens: 3_100, outputTokens: 180, cacheWriteTokens: 0, cacheReadTokens: 2_800 };
 const WORDS = "add lot B4 from points 1 to 3 and 8, and the land name Ambagahawatta";
@@ -133,5 +133,43 @@ describe("the turn record stays inside the table's size check", () => {
     // Sinhala takes three bytes a character: what was left out is cut to the table's 16 KB check by bytes, not characters.
     const sinhala = Array.from({ length: 40 }, () => ({ what: "අසල්වැසි ඉඩම".repeat(20), why: "ඔබ කී වචනවල නැත".repeat(30) }));
     expect(new TextEncoder().encode(JSON.stringify(recordedDropped(sinhala))).length).toBeLessThanOrEqual(15_000);
+  });
+});
+
+describe("today's date, on the server (stage 363)", () => {
+  const TODAY_OUTPUT: AssistOutput = { say: "I will put today's date on the plan.", ops: [{ op: "set_today", field: "planDate", quote: "add today's date" }] };
+  const asked = { ...input, words: "add today's date", inputMethod: "typed" as const };
+
+  it("takes the surveyor's day only as a real date within two days of the server's clock", () => {
+    const now = new Date("2026-12-18T10:00:00Z");
+    expect(todayFrom("2026-12-18", now)).toBe("2026-12-18");
+    // The far side of the date line.
+    expect(todayFrom("2026-12-19", now)).toBe("2026-12-19");
+    expect(todayFrom("2026-12-17", now)).toBe("2026-12-17");
+    for (const bad of ["2026-12-25", "2025-12-18", "2026-02-30", "18.12.2026", "today", "", null, undefined, 20261218]) expect(todayFrom(bad, now)).toBeUndefined();
+  });
+
+  it("records the day code put there, charges the turn, and tells the model only counts", async () => {
+    const f = fakeDeps();
+    const assistant = fakeAssistant({ ok: true, output: TODAY_OUTPUT, usage });
+    const r = await runAssistant(f.deps, { family: "anthropic", create: () => assistant }, { ...asked, today: "2026-12-18", facts: { oldPlanOpen: 2, stopsPrinting: 0, stopsApproval: 1 } });
+    expect(r.ok).toBe(true);
+    const recorded = f.calls.find((c) => c.name === "record")!.input;
+    expect(recorded.outcome).toBe("suggested");
+    expect(recorded.operations).toEqual([{ kind: "field", field: "planDate", value: "2026-12-18", quote: "add today's date", today: true }]);
+    expect(f.calls.some((c) => c.name === "settle")).toBe(true);
+    const sent = assistant.requests[0]!.plan;
+    expect(sent.oldPlan).toEqual({ linesWaiting: 2 });
+    expect(sent.checksThatStop).toEqual({ printing: 0, approval: 1 });
+    // The model is never told the date.
+    expect(JSON.stringify(assistant.requests[0])).not.toContain("2026-12-18");
+  });
+
+  it("fills nothing in, and charges nothing, when the day isn't known", async () => {
+    const f = fakeDeps();
+    const r = await runAssistant(f.deps, { family: "anthropic", create: () => fakeAssistant({ ok: true, output: TODAY_OUTPUT, usage }) }, asked);
+    expect(r.ok).toBe(true);
+    expect(f.calls.find((c) => c.name === "record")!.input).toMatchObject({ outcome: "failed", operations: [] });
+    expect(f.calls.some((c) => c.name === "refund")).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
 # Survey Studio's drafting assistant
 
-Talk or type to the plan (stage 195, [ADR 0210](../adr/0210-survey-drafting-assistant.md)). The bar sits along the bottom of the Plan step's sheet, or above the tab bar on phones.
+Talk or type to the plan (stage 195, [ADR 0210](../adr/0210-survey-drafting-assistant.md); stage 363, [ADR 0371](../adr/0371-the-assistant-beside-the-sheet-that-acts.md)). Where the Plan step has room for a column beside the sheet, the assistant is a conversation in that column. On a narrower screen it is a bar along the bottom of the sheet, or above the tab bar on phones. Both are the same assistant with the same rules.
 
 ## How an instruction becomes a change
 
@@ -41,10 +41,11 @@ Talk or type to the plan (stage 195, [ADR 0210](../adr/0210-survey-drafting-assi
 | Kind | Operations | What happens |
 | --- | --- | --- |
 | View | zoom, focus, select, undo, redo | At once |
-| Now | layers, labels, paper, orientation, layout, sheet switches | Read by the local reader: at once, one undo step, Undo beside it. From the model, or on a read-only plan: in a card. The model's undo and redo never run |
+| Now | layers, labels, paper, orientation, layout, sheet switches | At once, one undo step, Undo beside it, whoever read the words (stage 363). On an approved or read-only plan: in a card. A layout only when the words name it (classic, panel). The model's undo and redo never run |
+| Today's date | the date the surveyor signs under, surveyed on, partitioned on | The date is the surveyor's own day, put there by code; the operation carries none. Into an empty date, read by the local rules, with the device's day within two days of the server's: at once, and the change says the date. Read by the model, over a date that stands, on an approved version, on a copy of an old plan (made again, or drawn from its figures), or when the clocks don't agree: in a card that says the date and what it replaces |
 | Confirm | lots, roads, adjoining lands, lines, title fields, notes, scale and decimals | A card: the change marked on the sheet, each value large with its role, a tick to leave any out; Apply is one undo step and stays at the card's foot. A new or reshaped lot also shows the engine's computed extent, and a warning when it overlaps another lot or its legs cross; the read-back says so too. Dictated bearings show their marks (45° 30′ 15″) |
 | Caution | removing a lot, road, adjoining land, line or note | As confirm, named in full; a lot goes with the adjoining lands written beside it |
-| Answer | total area, lot areas, perimeters, checks, what's missing, the scale | Computed by the engine ([`answer.ts`](../../src/core/survey/assistant/answer.ts)); the computed area beside, never instead of, a stated extent |
+| Answer | total area, lot areas, perimeters, checks, what's missing, the scale, the old plan's list, ready to print, the points, the dimensions | Computed by the engine ([`answer.ts`](../../src/core/survey/assistant/answer.ts)); the computed area beside, never instead of, a stated extent |
 | Hand-over | divide a lot; dictated legs or coordinates | The divide panel, or the Import step's typed tables, filled in for checking there; the plan is saved first |
 | Never | points, coordinates, the coordinate system, approval, the surveyor, exports | Said so, with where it's done |
 
@@ -107,6 +108,22 @@ Read-backs go the other way: digit by digit, "decimal" for the point, degrees, m
   - live talk's pause;
   - English on this computer, where offered.
 
+## Beside the sheet (stage 363)
+
+- **The conversation.** What the surveyor said and what came of it, oldest first: the last twelve instructions from the project's record, then this visit's. A turn that was done says what changed, change by change, with Take back. A change that waits shows its card in the conversation. The switch at the head of the column ("Assistant", "Plan tools") gives the tools back; the choice is kept in the browser. Picking something and asking for its details shows the tools for that moment.
+- **What is done at once and what waits** is decided by tested rules ([`proactive.ts`](../../src/core/survey/assistant/proactive.ts)): how the sheet looks, at once; what the plan says, after one press. A value that would replace one already there says so on the card, with where the old one came from ("read from the old plan or deed", "typed by you").
+- **Today's date** is never written by the model. The browser gives the surveyor's own day; the server takes it only if it is a real date within two days of its clock (`todayFrom`); the check needs the surveyor's words to say today. A change the local rules make never reaches the server, so the page carries the server's day and the browser checks the device's against it (`dayIsNear`): out by more than two days, the date waits in a card that says so. It is never offered or filled in by itself on an old plan made again ([ADR 0369](../adr/0369-the-same-plan-made-again-or-a-new-survey.md)): that plan's dates are the paper's.
+- **Answers about the whole plan,** from the engine with no model:
+  - **"Is everything from the old plan here?"** The lines the old plan's list still holds open, in the paper's own words, the counts, and the way to the list on the Draft step ([ADR 0368](../adr/0368-an-old-plans-writing-listed-whole-and-set-beside-the-new-plan.md)).
+  - **"Is it ready to print?" / "Make it ready for printing."** What stops printing with what to do, or that nothing does, how the sheet prints, and a Print press that uses the Plan step's own Print control ([ADR 0370](../adr/0370-a-plan-printed-in-one-press.md)).
+  - **"Check the points." / "Some points are wrong."** What the checks find about the points. It never moves one: a point is corrected on the Points step, with a record.
+  - **"Correct the dimensions."** Where the dimensions come from: worked out from the points every time the sheet is drawn, never typed.
+  - **"Check everything."** The checks, with what they can't know.
+  - **"Generate my plan." / "Regenerate it."** The sheet is drawn from the points and details whenever one changes; it lists what the plan still needs.
+- **What a change did** (`aftermath`): after a change, one sentence saying which checks that stop printing or approval it settled or raised, and what still stands.
+- **What it brings up** (`whatNext`): at most three things, each a fact from the plan with a press: no points, no lots, lines of the old plan not settled, checks that stop printing, things waiting before approval, an empty date. One put away comes back only when its count changes.
+- **What the model is told:** the plan as before, the last instructions with their outcomes (this visit's and, while this visit is young, the project's earlier ones: the surveyor's words and an outcome, never a reply), and three counts (lines of the old plan waiting, checks that stop printing, checks that stop approval). Never a finding's words or a line of the old plan.
+
 ## Questions
 
 A question card offers answers to tap. A tapped, typed or spoken answer carries on the instruction that raised the question ("create the boundary using these survey points", then "lot C"), unless the answer is an instruction of its own.
@@ -119,7 +136,7 @@ Shift, Ctrl or Cmd plus a tap, or "Select several" on phones, picks items in ord
 
 - **Applying:** an applied turn is one step in the editor's history, and keeps a patch of the parts it changed. "Take back" restores those parts after a save too, if nothing has changed them since.
 - **The record:** every turn that reaches the model is recorded in `survey_assistant_turns` (migration v96; [DATA_MODEL.md](DATA_MODEL.md)) with the words, the reply, the operations as checked, what was left out, the outcome and, when applied, the SHA-256 of what was applied.
-  - Changes the local rules read and the surveyor applied are recorded too, as model `local` (`recordLocalAssistTurnAction`), so the record has every change the assistant made.
+  - Changes the local rules read and the surveyor applied are recorded too, as model `local` (`recordLocalAssistTurnAction`), so the record has every change the assistant made. A change the model's turn made at once (stage 363) is marked applied on its own record, with the hash of what was applied.
   - Views and answers change nothing and aren't recorded.
 - **The drawer:** "Earlier on this project", the latest 20 instructions from the record, anyone's in the workspace, with what came of them ("No change made" for answers, questions and changes never applied) and "Use again". Then this visit's, with "Use again" and "Take back". It opens at the newest.
 - **The record of a local change** is read again on the server from the words, by the same local rules: the browser sends only the words and the hash of what was applied, never operations, so the record holds only what the words ask for. 20 a minute per person.
@@ -141,7 +158,8 @@ Shift, Ctrl or Cmd plus a tap, or "Select several" on phones, picks items in ord
 - [`review195.test.ts`](../../src/core/survey/assistant/review195.test.ts): what the stage's reviews found, each as a test of its fix.
 - [`fieldwork.test.ts`](../../src/core/survey/assistant/fieldwork.test.ts): the assistant used as a surveyor uses it, from the title block to dictated field books, typed or as recognisers write speech.
 - [`fieldreview.test.ts`](../../src/core/survey/assistant/fieldreview.test.ts): what the field test's review found: values said without commas, notes on lots, refusals that caught too much, legs, layers and scales.
-- [`assistant.test.ts`](../../src/server/survey/assistant.test.ts) (server): metering, refunds, roles and what the model is sent, with a labelled fake model.
+- [`proactive.test.ts`](../../src/core/survey/assistant/proactive.test.ts): today's date, what is done at once, what a change replaces, the owner's example requests read without AI, the answers about the whole plan, what a change did to the checks, what the assistant brings up, and what the model is told.
+- [`assistant.test.ts`](../../src/server/survey/assistant.test.ts) (server): metering, refunds, roles and what the model is sent, with a labelled fake model; the browser's day taken only when it is near the server's.
 - [`survey-studio.test.ts`](../../tests/db/survey-studio.test.ts): v96's constraint, grants, roles, decisions, retention and cascade, and a local change recorded as `local`.
 - [`compare.test.ts`](../../src/core/survey/compare.test.ts): History naming the assistant's changes.
 - [`permissions-policy.test.ts`](../../tests/security/permissions-policy.test.ts): where the microphone is allowed.

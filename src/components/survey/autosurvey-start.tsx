@@ -23,7 +23,7 @@ import { LABEL_CLASSES, inputClasses } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { photoSize, shrink } from "./photo";
 import { sketchesKey, stage, staged, startKey, unstage } from "./staging";
-import { DEED_LIMITS, decodeSurveyText, fromKept, toKept, workbookUploads, type Upload } from "./start-uploads";
+import { DEED_LIMITS, decodeSurveyText, fromKept, toKept, withNewPhotos, workbookUploads, type Upload } from "./start-uploads";
 import { StartPreview } from "./start-preview";
 import { TraverseChoice } from "./traverse-choice";
 
@@ -346,7 +346,8 @@ export function AutoSurveyStart({
       added.push({ key, name: file.name, size: file.size, kind, content, read: null, problem: null, encoding, adjust: null });
     }
     setOver(Math.max(0, uploads.length + added.length - START_LIMITS.files));
-    setUploads((now) => reread(fit([...now, ...added])));
+    // With no survey file here, a photo can only be an earlier plan or a deed (stage 361): taken as one, and said on its card.
+    setUploads((now) => reread(fit(withNewPhotos(now, added))));
   };
 
   const remove = (key: string) => {
@@ -451,7 +452,7 @@ export function AutoSurveyStart({
             : null;
   // A photo is one or the other, chosen on its card.
   const markDeed = (key: string, deed: boolean) =>
-    setUploads((now) => now.map((u) => (u.key === key && u.kind === "sketch" ? (deed ? { ...u, deed: true as const } : { key: u.key, name: u.name, size: u.size, kind: u.kind, photo: u.photo, problem: u.problem }) : u)));
+    setUploads((now) => now.map((u) => (u.key === key && u.kind === "sketch" ? (deed ? { key: u.key, name: u.name, size: u.size, kind: u.kind, photo: u.photo, problem: u.problem, deed: true as const } : { key: u.key, name: u.name, size: u.size, kind: u.kind, photo: u.photo, problem: u.problem }) : u)));
 
   const blocked =
     disabledReason ??
@@ -652,7 +653,7 @@ export function AutoSurveyStart({
         </span>
         <div className="grid gap-1">
           <p className="text-title-4 font-medium tracking-[-0.01em]">Drop your survey files and field sketches here</p>
-          <p className="mx-auto max-w-[52ch] text-sm text-ink-2">Points files and instrument exports (CSV, Excel, TXT, DAT, Sokkia SDR, Leica GSI, LandXML, Trimble JobXML), with photos of your sketches. Farbaek sorts them itself.</p>
+          <p className="mx-auto max-w-[52ch] text-sm text-ink-2">Points files and instrument exports (CSV, Excel, TXT, DAT, Sokkia SDR, Leica GSI, LandXML, Trimble JobXML), with photos of your sketches. Farbaek tells a survey file from a photo itself; a photo of an earlier plan or a deed is read into the new plan when its card says Deed or old plan.</p>
           <p className="mx-auto max-w-[52ch] text-sm text-ink-2">No survey data yet? Add a scan or photos of an earlier plan, and Farbaek starts the new plan from it.</p>
         </div>
         <div className="flex flex-wrap justify-center gap-2">
@@ -750,6 +751,7 @@ export function AutoSurveyStart({
                     ))}
                   </div>
                 ) : null}
+                {u.kind === "sketch" && u.photo && !u.pdf && u.guessed ? <p className="text-sm text-ink-3">Taken as an earlier plan or a deed, since there is no survey file here for a sketch to be read against. Choose Sketch if it is one.</p> : null}
                 {/* The read asked for where the photo is (stage 301): one press, said in a line, the same choice as the box below. */}
                 {u.kind === "sketch" && u.photo && !consent && !sketchOff && !drawn ? (
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">

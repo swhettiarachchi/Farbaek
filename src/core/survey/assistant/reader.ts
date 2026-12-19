@@ -246,6 +246,12 @@ function readOne(original: string): ReadResult {
   const go = /^(?:go to|open|show me) (?:the )?(\w+)(?: step| page)?$/.exec(t);
   if (go && STEP_WORDS[go[1]!] && !["plan", "sheet"].includes(go[1]!)) return { kind: "control", control: "goto", step: STEP_WORDS[go[1]!] };
 
+  // Today's date (stage 363), before the title fields so "the survey date is today" is never read as a date called today. The day itself
+  // is read by code from the surveyor's own clock (check.ts); these rules only say which date they mean.
+  if (/^(?:add|put|use|set|write|insert|fill in) today(?:['’]s)? date(?: (?:to|on|in|for|as) (?:the |this |my )?(?:survey )?(?:plan|sheet)(?:['’]s)?(?: date)?)?$|^(?:date (?:it|the plan|this plan) today|(?:the )?plan(?:['’]s)? date (?:is )?today|today(?:['’]s)? date|use today)$/.test(t))
+    return out([{ op: "set_today", field: "planDate", quote: original }]);
+  if (/^(?:surveyed today|(?:the )?survey date (?:is )?today|(?:it|the land) was surveyed today|i surveyed (?:it |the land )?today)$/.test(t)) return out([{ op: "set_today", field: "surveyDate", quote: original }]);
+
   // History and the view.
   if (/^(?:undo|undo (?:it|that|the last (?:change|step))|take (?:it|that) back)$/.test(t)) return out([{ op: "history", action: "undo", quote: original }]);
   if (/^(?:redo|redo (?:it|that))$/.test(t)) return out([{ op: "history", action: "redo", quote: original }]);
@@ -436,6 +442,31 @@ function readOne(original: string): ReadResult {
   if (lotArea) return out([{ op: "answer", topic: "lot_area", target: lotArea[1]! }]);
   if (/^(?:what(?:'s| are) )?(?:the )?(?:lot areas|lot extents|(?:areas|extents) of (?:the|each|every) lots?)$/.test(t)) return out([{ op: "answer", topic: "lot_area", target: "" }]);
   if (/^(?:what(?:'s| is) )?(?:the )?perimeter$/.test(t)) return out([{ op: "answer", topic: "perimeter", target: "" }]);
+  // ---- Stage 363: today's date, and the questions a surveyor asks of the whole plan ----------------------------------------------------
+  // Everything on the old plan, against the new one.
+  const OLD = "(?:the |my )?(?:old|previous|earlier|original|uploaded) (?:survey )?plan(?: i uploaded)?";
+  const ALL = "(?:everything|every detail|all(?: of)?(?: the)? (?:details|information|writing))";
+  if (
+    new RegExp(`^(?:what(?:'s| is) (?:missing|left out|not (?:included|carried over|transferred)) from ${OLD}|(?:have you|did you|have we) (?:included?|transferr?ed|transfer|carried|carry|copied|copy|got|get)(?: over)? ${ALL} (?:from|on|of) ${OLD}|(?:is|was) ${ALL} (?:from|on|of) ${OLD} (?:on (?:it|the (?:new )?plan|this plan)|included|transferred|carried over)|(?:compare|check)(?: it| the plan| this plan| the new plan)? (?:with|against|to) ${OLD}|what(?:'s| is) different from ${OLD})$`).test(t)
+  )
+    return out([{ op: "answer", topic: "old_plan", target: "" }]);
+  // Whether it can be printed.
+  if (/^(?:is (?:it|the plan|this plan) ready (?:to print|for print(?:ing)?)|can i print(?: it| the plan| this)?|what (?:stops|blocks) (?:the )?print(?:ing)?|(?:make|get) (?:it|this plan|the plan|my plan) ready (?:to print|for print(?:ing)?)|ready (?:to print|for print(?:ing)?)|print check)$/.test(t))
+    return out([{ op: "answer", topic: "print", target: "" }]);
+  // The points. The assistant says what the checks find; it never moves one.
+  if (
+    /^(?:check (?:the |all (?:the )?|my )?points|are (?:the |all (?:the )?|my )?points (?:right|correct|accurate|ok|okay|placed (?:right|correctly|accurately))|(?:any|are there any) (?:problems|errors|issues) with (?:the |my )?points|what(?:'s| is) wrong with (?:the |my )?points|(?:some|the) points are (?:wrong|incorrect)(?: (?:please )?(?:identify|find|fix|correct)(?: and (?:correct|fix))? them)?|i (?:need|want) (?:all )?(?:the |my )?points(?: (?:in|on) (?:my |the )?(?:survey )?plan)? to be (?:placed |plotted |drawn )?(?:accurately|correctly|right|accurate|correct))$/.test(
+      t,
+    )
+  )
+    return out([{ op: "answer", topic: "points", target: "" }]);
+  // The figures on the sheet come from the points, so "correct the dimensions" is answered with where they come from.
+  if (/^(?:correct|fix|recalculate|recompute|redo|update) (?:the |all (?:the )?)?(?:dimensions|measurements|bearings and distances|distances|bearings)(?: and (?:regenerate|redraw|remake|rebuild|update) (?:the |my )?plan)?$/.test(t)) return out([{ op: "answer", topic: "dimensions", target: "" }]);
+  if (/^check (?:whether|if|that) (?:all )?(?:the )?(?:measurements|dimensions|boundaries)(?: and (?:the )?(?:measurements|dimensions|boundaries))? are (?:accurate|correct|right)$/.test(t)) return out([{ op: "answer", topic: "checks", target: "" }]);
+  if (/^(?:what details are missing|(?:find|identify|show)(?: me)? (?:the |any )?missing (?:details|information)|are there (?:any )?missing details|there are missing details(?: in (?:my|the|this) plan)?(?: can you (?:identify|find|show)(?: me)? them)?)$/.test(t)) return out([{ op: "answer", topic: "missing", target: "" }]);
+  // "Generate my plan": the sheet is already drawn from the data, so the answer is what it still needs.
+  if (/^(?:generate|regenerate|make|create|draw|redraw|build)(?: me)? (?:my |the |a |this )?(?:new )?(?:survey )?plan$/.test(t))
+    return out([{ op: "answer", topic: "missing", target: "" }], "The plan on the sheet is drawn from your points and details, and drawn again whenever one of them changes. This is what it still needs.");
   if (/^(?:what(?:'s| is) (?:missing|left|still needed)|what else (?:is needed|do i need)|is (?:it|the plan) (?:finished|complete|ready)(?: for approval| to approve)?|can i approve (?:it|the plan|this)|ready for approval)$/.test(t)) return out([{ op: "answer", topic: "missing", target: "" }]);
   if (/^(?:what (?:stops|blocks) (?:approval|export|it)|any (?:problems|errors|issues)|are there any (?:problems|errors|issues)|what do the checks say|(?:run|show) (?:the )?checks|check (?:the plan|it|this))$/.test(t)) return out([{ op: "answer", topic: "checks", target: "" }]);
   if (/^(?:(?:add|show|put in|draw|insert|where is) )?(?:the |a )?north (?:arrow|point)$/.test(t)) return out([{ op: "answer", topic: "always_printed", target: "" }]);

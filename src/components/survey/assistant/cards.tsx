@@ -5,16 +5,30 @@
  * the engine's answers; a question with answers to tap; a hand-over to a tool; and plain notes. Each card rises from the bar it answers,
  * and stays put under reduced motion.
  */
-import { ArrowSquareOutIcon, CheckIcon, EyeIcon, EyeSlashIcon, PencilSimpleIcon, WarningCircleIcon, XIcon } from "@/components/icons";
-import type { ReactNode } from "react";
+import { ArrowRightIcon, ArrowSquareOutIcon, CheckIcon, EyeIcon, EyeSlashIcon, PencilSimpleIcon, PrinterIcon, WarningCircleIcon, XIcon } from "@/components/icons";
+import { createContext, useContext, type ReactNode } from "react";
+import type { NextChoice, NextPrompt } from "@/core/survey/assistant/proactive";
 import type { Answer } from "@/core/survey/assistant/answer";
 import type { Described } from "@/core/survey/assistant/describe";
 import { tierOf, type AssistQuestion, type PlanOp } from "@/core/survey/assistant/ops";
 import { buttonClasses } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 
+/**
+ * Where the cards are drawn (stage 363): floating over the sheet above the bar, or in the conversation beside it, where a card is one
+ * more entry and the panel does the scrolling.
+ */
+export const CardFrame = createContext<"floating" | "inline">("floating");
+
 /** The surface every card shares: solid (content never sits on glass), a 20px card, and a short rise in. */
 export function CardShell({ children, label, live = "polite" }: { children: ReactNode; label: string; live?: "polite" | "off" }) {
+  const frame = useContext(CardFrame);
+  if (frame === "inline")
+    return (
+      <section aria-label={label} aria-live={live} className="w-full rounded-md bg-surface p-3 ring-1 ring-line motion-safe:animate-[usage-in_220ms_cubic-bezier(0.16,1,0.3,1)_both]">
+        {children}
+      </section>
+    );
   return (
     <section aria-label={label} aria-live={live} className="pointer-events-auto w-full max-w-3xl overflow-y-auto rounded-md bg-surface p-3 shadow-e2 ring-1 ring-line max-h-[min(60vh,34rem)] sm:p-4 lg:ml-auto lg:max-h-[min(46vh,30rem)] lg:max-w-[26rem] motion-safe:animate-[usage-in_220ms_cubic-bezier(0.16,1,0.3,1)_both]">
       {children}
@@ -168,24 +182,76 @@ export function ChangeCard(props: {
   );
 }
 
-export function AnswerCard({ words, answers, onDone }: { words: string; answers: readonly Answer[]; onDone(): void }) {
+/** One answer from the engine: its rows, its sentence, and the way to where the thing is dealt with. */
+export function AnswerBlock({ answer: a, narrow = false, onGo, onAct }: { answer: Answer; narrow?: boolean; onGo?(go: NonNullable<Answer["go"]>): void; onAct?(act: NonNullable<Answer["act"]>): void }) {
+  return (
+    <div className="grid gap-2">
+      <h4 className="text-base font-medium text-ink">{a.title}</h4>
+      {a.rows.length > 0 ? (
+        <dl className="grid gap-2">
+          {a.rows.map(([role, value], i) => (
+            <div key={i} className={narrow ? "grid gap-0.5" : "grid gap-0.5 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] sm:items-baseline sm:gap-4"}>
+              <dt className="text-xs text-ink-3">{role}</dt>
+              <dd className={`break-words font-medium text-ink tabular ${narrow ? "text-sm" : "text-body"}`}>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {a.note ? <p className="text-label text-ink-2">{a.note}</p> : null}
+      {(a.go && onGo) || (a.act && onAct) ? (
+        <div className="flex flex-wrap gap-2">
+          {a.act && onAct ? (
+            <button type="button" onClick={() => onAct(a.act!)} className={buttonClasses("primary", "sm")}>
+              <PrinterIcon size={16} weight="bold" aria-hidden />
+              Print
+            </button>
+          ) : null}
+          {a.go && onGo ? (
+            <button type="button" onClick={() => onGo(a.go!)} className={buttonClasses("secondary", "sm")}>
+              {a.go.label}
+              <ArrowRightIcon size={14} weight="bold" aria-hidden />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Something the assistant brings up without being asked (stage 363): a fact worked out from the plan by tested rules, with one press
+ * to act on it. Quieter than a card that waits for an answer: no badge, the sentence and its buttons.
+ */
+export function PromptCard({ prompt, onChoose, onClose }: { prompt: NextPrompt; onChoose(choice: NextChoice): void; onClose?(): void }) {
+  return (
+    <CardShell label="From the assistant" live="off">
+      <div className="flex items-start gap-2">
+        <p className="min-w-0 flex-1 text-sm text-ink">{prompt.text}</p>
+        {onClose && !prompt.choices.some((c) => "dismiss" in c) ? (
+          <button type="button" aria-label="Put this away" title="Put this away" onClick={onClose} className="inline-flex tap -mr-2 -mt-2 size-10 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 hover:bg-canvas-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+            <XIcon size={14} weight="bold" aria-hidden />
+          </button>
+        ) : null}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {prompt.choices.map((c, i) => (
+          <button key={c.label} type="button" onClick={() => onChoose(c)} className={buttonClasses(i === 0 && !("dismiss" in c) ? "secondary" : "ghost", "sm")}>
+            {c.label}
+            {"go" in c ? <ArrowRightIcon size={14} weight="bold" aria-hidden /> : null}
+          </button>
+        ))}
+      </div>
+    </CardShell>
+  );
+}
+
+export function AnswerCard({ words, answers, onDone, onGo, onAct }: { words: string; answers: readonly Answer[]; onDone(): void; onGo?(go: NonNullable<Answer["go"]>): void; onAct?(act: NonNullable<Answer["act"]>): void }) {
   return (
     <CardShell label="The answer">
       <Words words={words} quotes={[]} />
       {answers.map((a, k) => (
-        <div key={k} className="mt-4 grid gap-2">
-          <h4 className="text-base font-medium text-ink">{a.title}</h4>
-          {a.rows.length > 0 ? (
-            <dl className="grid gap-2">
-              {a.rows.map(([role, value], i) => (
-                <div key={i} className="grid gap-0.5 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] sm:items-baseline sm:gap-4">
-                  <dt className="text-xs text-ink-3">{role}</dt>
-                  <dd className="break-words text-body font-medium text-ink tabular">{value}</dd>
-                </div>
-              ))}
-            </dl>
-          ) : null}
-          {a.note ? <p className="text-label text-ink-2">{a.note}</p> : null}
+        <div key={k} className="mt-4">
+          <AnswerBlock answer={a} onGo={onGo} onAct={onAct} />
         </div>
       ))}
       <p className="mt-3 text-xs text-ink-3">Worked out by Farbaek&apos;s survey engine from the plan, not by the AI.</p>

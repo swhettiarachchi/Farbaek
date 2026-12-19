@@ -20,6 +20,16 @@ export const ASSIST_FIELDS = [...DRAFT_FIELDS, "planDate"] as const;
 export type AssistField = (typeof ASSIST_FIELDS)[number];
 export const ASSIST_FIELD_KEY: Record<AssistField, string> = { ...FIELD_KEY, planDate: "sheet.planDate" };
 
+/** The dates of the new plan itself that "today" can fill. Never the earlier plan's date: that is a fact of another paper. */
+export const TODAY_FIELDS = ["planDate", "surveyDate", "partitionDate"] as const;
+
+/**
+ * What the assistant answers from the plan. `old_plan`, `print`, `points` and `dimensions` came with stage 363: whether everything on
+ * the old plan is on the new one, whether the plan can be printed, what the checks say of the points, and where the sheet's figures
+ * come from.
+ */
+export const ANSWER_TOPICS = ["total_area", "lot_area", "perimeter", "checks", "missing", "always_printed", "scale", "old_plan", "print", "points", "dimensions"] as const;
+
 /** Points named in the words ("points 1 to 5"), picked on the sheet ("these points"), or none. */
 const PointQuote = z.object({ from: z.enum(["words", "selection", "none"]), quote: z.string() });
 const Side = z.enum(["north", "east", "south", "west", ""]);
@@ -37,6 +47,7 @@ export const ASSIST_OPS = [
   "add_adjoining",
   "add_feature",
   "set_field",
+  "set_today",
   "add_note",
   "remove",
   "answer",
@@ -59,9 +70,11 @@ export const AssistOpSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("add_adjoining"), text: z.string(), lot: z.string(), side: Side, leg: PointQuote, quote: z.string() }),
   z.object({ op: z.literal("add_feature"), layer: z.enum(FEATURE_LAYERS as unknown as [DrawingFeature["layer"], ...DrawingFeature["layer"][]]), code: z.string(), closed: z.boolean(), points: PointQuote, quote: z.string() }),
   z.object({ op: z.literal("set_field"), field: z.enum(ASSIST_FIELDS), value: z.string(), quote: z.string() }),
+  // Today's date in a date of the plan (stage 363): the model names the field only. The date itself is the surveyor's own day, read by code.
+  z.object({ op: z.literal("set_today"), field: z.enum(TODAY_FIELDS), quote: z.string() }),
   z.object({ op: z.literal("add_note"), text: z.string(), quote: z.string() }),
   z.object({ op: z.literal("remove"), target: z.string(), quote: z.string() }),
-  z.object({ op: z.literal("answer"), topic: z.enum(["total_area", "lot_area", "perimeter", "checks", "missing", "always_printed", "scale"]), target: z.string() }),
+  z.object({ op: z.literal("answer"), topic: z.enum(ANSWER_TOPICS), target: z.string() }),
   z.object({ op: z.literal("divide"), lot: z.string(), by: z.enum(["area", "width"]), count: z.string(), values: z.string(), unit: z.enum(["perch", "m2", "m", "ft", ""]), lines: z.enum(["square", "parallel", "through", ""]), side: Side, quote: z.string() }),
   z.object({ op: z.literal("enter_measurements"), mode: z.enum(["bearings", "coordinates"]), quote: z.string() }),
   z.object({ op: z.literal("ask"), question: z.string(), choices: z.array(z.string()) }),
@@ -95,7 +108,7 @@ export type PlanOp = { quote: string } & (
   | { kind: "road_add"; road: Road }
   | { kind: "adjoining_add"; adjoining: Adjoining }
   | { kind: "feature_add"; feature: DrawingFeature }
-  | { kind: "field"; field: AssistField; value: string | boolean }
+  | { kind: "field"; field: AssistField; value: string | boolean; /** The value is the surveyor's own day, put there by code because they said "today" (stage 363). */ today?: true }
   | { kind: "note_add"; text: string }
   | { kind: "remove"; target: "lot" | "road" | "adjoining" | "feature"; id: string }
   | { kind: "remove"; target: "note"; index: number }
@@ -137,6 +150,8 @@ export interface EarlierTurn {
   at: string;
   /** Read by the local rules rather than the model. */
   local: boolean;
+  /** What the assistant said back, as the record keeps it (stage 363). Words a model wrote: shown as text, never read as instructions. */
+  reply: string;
 }
 
 /** A question to the surveyor, with choices to tap; choices are words, never figures. */

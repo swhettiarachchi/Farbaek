@@ -30,6 +30,7 @@ import { FIRST_VERSION, finishable, generateStages, type JobStage } from "@/core
 import { SKETCH_LIMITS } from "@/core/survey/autosurvey/sketch";
 import { LOCAL_CRS, crsById } from "@/core/survey/crs";
 import { FIGURE_LIMITS, figuresFieldBook, figuresOnSave } from "@/core/survey/oldplan/figures";
+import { inventoryOnSave } from "@/core/survey/oldplan/inventory";
 import { fromOldPlanFigures } from "@/core/survey/oldplan/findings";
 import { unusedScans } from "@/core/survey/oldplan/where";
 import { loadKeptScans } from "@/server/survey/read-sources";
@@ -762,6 +763,10 @@ export async function saveSurveyDrawingAction(input: { projectId: string; baseVe
   // the stored setting rather than dropping it.
   // The old plan's figures (stage 360): only the server's own drawing says a plan was drawn from them, and once it was they stay as
   // they were then, since the plan's points came from them. A save may still tick a side as compared with the paper.
+  // The old plan's list of writing (stage 361): a save adds to it and never takes a stored line away or rewords one, so no line that
+  // holds approval can vanish with the plan that is saved.
+  const listed = inventoryOnSave(stored?.detailsRead, next.detailsRead);
+  if (listed) next.detailsRead = listed;
   const figures = figuresOnSave(stored?.detailsRead?.figures, next.detailsRead?.figures);
   if (figures) next.detailsRead = { ...(next.detailsRead ?? { at: figures.at, toPlace: [], legend: [] }), figures };
   else if (next.detailsRead?.figures) {

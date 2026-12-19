@@ -20,6 +20,16 @@ const securityHeaders = [
 // Every path but the preview frame (ADR 0169), which the app frames and which sends its own headers.
 const NOT_PREVIEW_FRAME = "/:path((?!preview-frame$).*)";
 
+// A survey plan's PDF (stage 362, ADR 0370). Asked to be shown in place (`inline=1`) on Farbaek's own host, it is loaded in a hidden
+// frame of the app so Print opens the print window at once. Its route says, answer by answer, who may frame it: the app itself for
+// the PDF, nobody for a refusal. A header set here would replace the route's own, so for that one request this file sends no
+// Content-Security-Policy, and "same origin" as the floor under whatever the route says. Asked any other way, or on any other host,
+// the address keeps the headers every other page has.
+const PLAN_PDF = "/app/survey/:project/export/pdf";
+const NOT_FRAMED_BY_THE_APP = "/:path((?!preview-frame$|app/survey/[^/]+/export/pdf$).*)";
+const SHOWN_IN_PLACE = { type: "query" as const, key: "inline", value: "1" };
+const planPdfHeaders = securityHeaders.filter((h) => h.key !== "Content-Security-Policy").map((h) => (h.key === "X-Frame-Options" ? { ...h, value: "SAMEORIGIN" } : h));
+
 // Office Space (ADR 0032) has its own, stricter set; the proxy adds its nonce CSP.
 const OFFICE_HOST = officeHostPattern(process.env.OFFICE_HOST);
 
@@ -53,13 +63,30 @@ const nextConfig: NextConfig = {
     // (ADR 0169): the app frames it, and its route sends its own policy.
     return [
       {
-        source: NOT_PREVIEW_FRAME,
+        // Without the site's address at build time there's no exception for the plan's PDF: it can't be framed, and Print opens a tab.
+        source: APP_HOST ? NOT_FRAMED_BY_THE_APP : NOT_PREVIEW_FRAME,
         missing: [
           { type: "host", value: "p-[a-zA-Z2-7]{26}\\..*" },
           { type: "host", value: OFFICE_HOST },
         ],
         headers: securityHeaders,
       },
+      // The plan's PDF: every header as above unless it's Farbaek's own host and the PDF was asked to be shown in place.
+      ...(APP_HOST
+        ? [
+            {
+              source: PLAN_PDF,
+              missing: [
+                { type: "host" as const, value: "p-[a-zA-Z2-7]{26}\\..*" },
+                { type: "host" as const, value: OFFICE_HOST },
+                { type: "host" as const, value: APP_HOST },
+              ],
+              headers: securityHeaders,
+            },
+            { source: PLAN_PDF, has: [{ type: "host" as const, value: APP_HOST }], missing: [SHOWN_IN_PLACE], headers: securityHeaders },
+            { source: PLAN_PDF, has: [{ type: "host" as const, value: APP_HOST }, SHOWN_IN_PLACE], headers: planPdfHeaders },
+          ]
+        : []),
       // The exception is for Farbaek's own host only: on a published site or a custom domain,
       // a person's own /preview-frame page keeps the same headers as every other page.
       ...(APP_HOST

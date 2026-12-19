@@ -7,7 +7,7 @@ import { readTextCapped } from "@/server/http/body";
 import { sameOrigin } from "@/server/sandbox/wiring";
 import { createSupabaseAdminClient } from "@/server/supabase/admin";
 import { createSupabaseServerClient } from "@/server/supabase/server";
-import { ASSIST_LIMITS, SURVEY_AI_DAILY, runAssistant, type SurveyAssistDeps } from "@/server/survey/assistant";
+import { ASSIST_LIMITS, SURVEY_AI_DAILY, runAssistant, todayFrom, type SurveyAssistDeps } from "@/server/survey/assistant";
 import { loadSurveyProject } from "@/server/survey/read";
 import { loadAppContext } from "@/server/workspace/context";
 import { createSupabaseWriteDeps } from "@/server/workspace/supabase-writer";
@@ -26,6 +26,10 @@ const Body = z.object({
   document: z.unknown(),
   selection: z.array(z.string().max(120)).max(500),
   recent: z.array(z.string().max(300)).max(ASSIST_LIMITS.recent),
+  // The surveyor's own day, for "today's date" (stage 363): checked against the server's clock before it is used.
+  today: z.string().max(10).optional(),
+  // Counts for the model's routing only: lines of the old plan still waiting, checks that stop printing and approval.
+  facts: z.object({ oldPlanOpen: z.number().int().min(0).max(10_000).nullable(), stopsPrinting: z.number().int().min(0).max(10_000), stopsApproval: z.number().int().min(0).max(10_000) }).optional(),
 });
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
@@ -108,7 +112,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
   const r = await runAssistant(
     ai.deps,
     source,
-    { orgId, userId: ctx.user.id, projectId, document: doc.data, points: data.points, selection: body.data.selection, words: body.data.words, lang: body.data.lang, inputMethod: body.data.inputMethod, recent: body.data.recent },
+    { orgId, userId: ctx.user.id, projectId, document: doc.data, points: data.points, selection: body.data.selection, words: body.data.words, lang: body.data.lang, inputMethod: body.data.inputMethod, recent: body.data.recent, ...(todayFrom(body.data.today) ? { today: todayFrom(body.data.today) } : {}), ...(body.data.facts ? { facts: body.data.facts } : {}) },
     request.signal,
   );
   if (!r.ok) {

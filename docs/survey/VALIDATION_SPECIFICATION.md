@@ -128,6 +128,16 @@ Each per-lot boundary check above runs for every lot, its message starting "Lot 
 | `OLD_FIGURES_DONT_CLOSE` | warning | A drawn lot's figures miss closing by more than their rounding explains. The detail names the one figure that alone would explain it, when there is one |
 | `OLD_FIGURES_AREA_DIFFERS` | warning | A drawn lot's figures enclose an area more than 1% from the extent the old plan prints |
 
+## The old plan's writing (stage 361)
+
+[ADR 0368](../adr/0368-an-old-plans-writing-listed-whole-and-set-beside-the-new-plan.md). From [`oldplan/transfer.ts`](../../src/core/survey/oldplan/transfer.ts), on the list kept with the plan and the sheet the plan draws.
+
+| Code | Severity | Blocks | When | Action |
+| --- | --- | --- | --- | --- |
+| `OLD_PLAN_NOT_CARRIED` | professional_review | approval | At least one line of the old plan's writing is not on the new plan, differs from the paper, or was hard to read and nobody has checked it. Also when a scan of the old plan was never listed (even where another was), or the paper has more than the list holds, and the surveyor hasn't said they compared the rest themselves | "Go through the list" on the Draft step: mark each right, leave it off, or put it in the notes. For a list that is short: read the old plan again, or say on the same card that you compared it with the paper |
+
+It never blocks the draft print. The detail names the first lines by kind and words. A line the surveyor settled no longer counts; taking the decision back makes it count again.
+
 ## The responsible surveyor
 
 | Code | Severity | Blocks | When | Message | Action |

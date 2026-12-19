@@ -19,6 +19,7 @@ import { codeEntrySchema, commonCodes, type CodeEntry } from "./codes";
 import { CLITCHES_MAX, clitchSchema, onWell, type Clitch } from "./clitch";
 import { GRAMMARS } from "./grammar";
 import { CLARITY, PAGE_PARTS, SOURCES_MAX, figuresRecordSchema } from "./oldplan/figures";
+import { LINES_MAX, PLAN_AS, SETTLED, ownFactsSchema, readLineSchema } from "./oldplan/lines";
 
 export const LAYER_IDS = [
   "BOUNDARY",
@@ -516,6 +517,38 @@ export const surveyDocumentSchema = z.object({
         .optional(),
       /** The old plan's printed bearings, distances and extents (ADR 0365): a record of what it prints, never the survey's own measurements. */
       figures: figuresRecordSchema.optional(),
+      /**
+       * Everything the old plan writes, line by line as printed (stage 361, ADR 0368): what the comparison of the new plan with the
+       * old one is counted from. Words only: the figures are in `figures`. `cut` says a read had more writing than it listed.
+       */
+      inventory: z
+        .array(readLineSchema)
+        .max(LINES_MAX)
+        .refine((l) => new Set(l.map((x) => x.id)).size === l.length, "Each line has its own id.")
+        .optional(),
+      cut: z.literal(true).optional(),
+      /** The old plan's own number, dates, surveyor, lot and scale as printed, and the earlier plan its title cites. */
+      own: ownFactsSchema.optional(),
+      /** What the new plan is beside the old one (ADR 0369): the same plan made again, or, when absent or resurvey, a new survey that cites it. */
+      as: z.enum(PLAN_AS).optional(),
+      /** The surveyor's own word on a line, by its id: the plan has it right as it stands, or it is left off the new plan. */
+      settled: z
+        .record(z.string().regex(/^t[1-9]\d{0,3}$/), z.enum(SETTLED))
+        .refine((s) => Object.keys(s).length <= LINES_MAX, "Too many settled lines.")
+        .optional(),
+      /** What a line said right was set beside when it was said (transfer.ts): a short mark of the plan's words then. Changed since, the word no longer stands. */
+      stood: z
+        .record(z.string().regex(/^t[1-9]\d{0,3}$/), z.string().regex(/^[0-9a-f]{8}$/))
+        .refine((s) => Object.keys(s).length <= LINES_MAX, "Too many settled lines.")
+        .optional(),
+      /** The scans, by their hash, that were read while the list of their writing couldn't be made, and not listed since: the new plan isn't checked against them. */
+      unlisted: z
+        .array(z.string().regex(/^[0-9a-f]{64}$/))
+        .min(1)
+        .max(READ_SOURCES_MAX)
+        .optional(),
+      /** The surveyor's own word that they compared with the paper what no list holds. */
+      byHand: z.literal(true).optional(),
     })
     .optional(),
   /** How the crew writes line codes (grammar.ts, ADR 0243). Left out of the approval hash while Farbaek's, so earlier approvals stand. */
