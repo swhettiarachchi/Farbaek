@@ -22,6 +22,7 @@ import { roadWidth } from "@/core/survey/roads";
 import { UDA_2020, readDecimal, reviewNote } from "@/core/survey/rules";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { fmt } from "@/core/survey/sheet/compose";
+import { ORIENTATIONS, ORIENTATION_NAMES, PAPER_SETTINGS, paperName, setOrientation, setPaper, type Orientation, type PaperSetting } from "@/core/survey/sheet/print-ready";
 import { BOUNDARY_MM_CHOICES, LINE_MM_CHOICES, TEXT_SCALE_CHOICES, textScaleName } from "@/core/survey/sheet/template";
 import { fromSquareMetres, formatArp, toArp } from "@/core/survey/units";
 import { buildPlan } from "@/core/survey/view";
@@ -242,19 +243,23 @@ export function SheetFields({ doc, update, readOnly, surveyors, suggested, paper
         <div className="grid grid-cols-2 gap-3">
           <label className="grid gap-1.5">
             <span className={LABEL_CLASSES}>Paper</span>
-            <select value={st.paper} disabled={readOnly} onChange={(e) => update((d) => void (d.settings.paper = e.target.value as SurveyDocument["settings"]["paper"]))} className={inputClasses()}>
-              <option value="auto">Automatic ({paper})</option>
-              <option value="A4">A4</option>
-              <option value="A3">A3</option>
-              <option value="A2">A2</option>
-              <option value="A1">A1</option>
+            {/* The same choice, set the same way, as the one beside Print (stage 362): one list of papers, one setter. */}
+            <select value={st.paper} disabled={readOnly} onChange={(e) => update((d) => setPaper(d, e.target.value as PaperSetting))} className={inputClasses()}>
+              {PAPER_SETTINGS.map((p) => (
+                <option key={p} value={p}>
+                  {paperName(p, paper)}
+                </option>
+              ))}
             </select>
           </label>
           <label className="grid gap-1.5">
             <span className={LABEL_CLASSES}>Orientation</span>
-            <select value={st.orientation} disabled={readOnly} onChange={(e) => update((d) => void (d.settings.orientation = e.target.value as SurveyDocument["settings"]["orientation"]))} className={inputClasses()}>
-              <option value="portrait">Portrait</option>
-              <option value="landscape">Landscape</option>
+            <select value={st.orientation} disabled={readOnly} onChange={(e) => update((d) => setOrientation(d, e.target.value as Orientation))} className={inputClasses()}>
+              {ORIENTATIONS.map((o) => (
+                <option key={o} value={o}>
+                  {ORIENTATION_NAMES[o]}
+                </option>
+              ))}
             </select>
           </label>
         </div>

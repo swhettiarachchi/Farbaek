@@ -464,3 +464,33 @@ Not covered: code that is harmful and published in the ordinary way; the Node im
 | Cost | Reads spent with nothing to show: a workspace at its limit of plans, a plan that can't keep the copies | The limit is checked before anything is sent; figure copies aren't asked for where they couldn't be kept; a read that starts no project is still written to the audit log | `old-plan-start.test.ts`, `drafting.test.ts` |
 
 Not covered: a figure both copies misread the same way inside the rounding bound; an old plan that is itself wrong; kept scans in backups until those rotate; a scan kept by a browser that closed before its read was saved or discarded (the Draft step says so and offers the removal).
+
+## The old plan's writing listed and compared, and an assistant that acts (2026-12-18, ADRs 0368, 0369, 0371)
+
+| Boundary | Threats | Enforcement (built) | Tested by |
+| --- | --- | --- | --- |
+| The list as an instruction | Words on the paper written to steer the reader, now kept line by line with the plan | The inventory prompt says everything on a page is writing to copy. A line is text with a kind from a closed list: no line confirms, approves, draws or fills anything. Only a press by the surveyor moves a line's words, and only into the notes, waiting for their check | `inventory.test.ts`, `transfer.test.ts` |
+| A comparison that flatters | A plan reported as carrying everything when it doesn't | The comparison is tested code over the sheet as drawn, with no model. A line that isn't found waits; a line settled by the surveyor is kept as their decision and counted apart. The finding holds approval while any waits | `transfer.test.ts` |
+| The old plan's dates replaced | Today's date put over a date the paper prints | The same plan again carries the paper's dates; the assistant never offers or fills today's date on one; a date that stands is replaced only by the surveyor's press, with what it replaces shown | `inventory.test.ts`, `proactive.test.ts` |
+| A date the model made up | A model writing "today" as a date of its own | `set_today` carries no date. The browser gives the surveyor's day; the server takes it only as a real date within two days of its clock; the check needs the surveyor's own words to say today. A date in a value is still read only from the surveyor's quote | `proactive.test.ts`, `assistant.test.ts` (server) |
+| A change made without a look | The model changing what the plan says at once | Only how the sheet looks, and today's date into an empty date, are done at once; never on an approved version. Everything the plan says waits for a press. Each change at once is recorded and can be taken back | `proactive.test.ts` |
+| An assistant that corrects the survey | "Fix the wrong points", "correct the dimensions" | No operation moves a point or types a dimension. The answer says what the checks found and where a correction is made, by the surveyor, with a record | `proactive.test.ts`, `assistant.test.ts` |
+| What the model is told | Findings' words or the old plan's lines sent to the model beside the plan | It gets three counts as bounded whole numbers, checked by the route's schema. Never a finding's words, never a line | `proactive.test.ts` |
+| What the browser sends | A forged day or counts | The day is refused unless it is near the server's clock, and is used only for a date field the surveyor asked for by saying today. The counts only steer which answer the model picks; every answer is worked out again by the engine from the plan | `assistant.test.ts` (server) |
+
+Not covered: a line the reader never listed; a reader that copies a line wrongly in the same way the plan has it (the card says the paper is the check); a surveyor's device whose clock is a day off, within the two days allowed.
+
+## A plan printed in one press (2026-12-18, ADR 0370)
+
+Print loads a plan's PDF in a frame of the app's own, and finished files are kept in the server's memory. Both touch things that were closed before: no page of the app could be framed, and every export was made and recorded afresh.
+
+| Boundary | Threats | Enforcement (built) | Tested by |
+| --- | --- | --- | --- |
+| The one page that may be framed | Any other page of the app shown inside a frame (clickjacking); the plan's PDF framed by another site | Only `/app/survey/<project>/export/pdf?inline=1`, only on the app's own host, only by the app itself. Three layers must each say so and each fails closed: the site's headers (`next.config.ts`), the proxy (`saysOwnFramePolicy`), and the route, which says `frame-ancestors 'self'` only on a PDF it is sending to be shown in place. Without the site's address at build time there is no exception at all | `tests/security/plan-pdf-frame.test.ts`, `route.pdf.test.ts`, `print-ready.test.ts` |
+| A refusal at the framed address | A refusal page, which carries words, framed or scripted | Every refusal says `frame-ancestors 'none'`, which is what stops it being framed: at that address the header rules have already set `X-Frame-Options: SAMEORIGIN`, and the route's `DENY` doesn't replace it. The page runs no script and loads nothing from outside; every value in it is escaped | `export-refusal.test.ts`, `route.pdf.test.ts` |
+| Files kept in memory | One workspace, project, version or approval state served another's file | The project is read as the person on every request, before the cache is asked. The key is a SHA-256 over everything the file is made from: the workspace, the project, the kind and page, the version and when it was saved, the document, the points and corrections, the coordinate system and its confirmation, the surveyor's details, the approval, and the engine and template versions | `export-cache.test.ts` (each part changed in turn), `route.pdf.test.ts` |
+| A cache hit that skips a check | A suspended workspace or an archived project still getting a file, since a repeat open no longer reaches the database function that refused them | The route refuses both itself, before anything is made or served | `route.pdf.test.ts` |
+| Memory | A caller filling the server's memory with files | At most 64 files and 32 MiB, each at most 8 MiB, least recently used out first. Two requests for the same file make it once | `export-cache.test.ts` |
+| The export record | Exports no longer recorded, so the page can't say an approved version was exported | Recorded the first time a file with that version, kind and fingerprint is made for the project, and once more after an approval | `route.pdf.test.ts` |
+
+Not covered: a server restart empties the files kept, and the next press makes them again; the browser's own print window, which Farbaek can't see or check.

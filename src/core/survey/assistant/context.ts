@@ -25,6 +25,17 @@ export interface AssistContextInput {
   /** One-line summaries of the last turns, newest last. */
   recent: readonly string[];
   step: string;
+  /**
+   * Counts the model may know, so it can route a question (stage 363): how many lines of the old plan wait (null when no old plan was
+   * read), and how many checks stop printing and approval. Counts only: never a figure of the survey, never a finding's words.
+   */
+  facts?: AssistFacts;
+}
+
+export interface AssistFacts {
+  oldPlanOpen: number | null;
+  stopsPrinting: number;
+  stopsApproval: number;
 }
 
 export interface AssistContext {
@@ -101,6 +112,7 @@ export function assistContext(input: AssistContextInput): AssistContext {
       points: coded,
       pointsNotListed: Math.max(0, points.length - MAX_POINTS),
       selection,
+      ...(input.facts ? { oldPlan: input.facts.oldPlanOpen === null ? "none read" : { linesWaiting: input.facts.oldPlanOpen }, checksThatStop: { printing: input.facts.stopsPrinting, approval: input.facts.stopsApproval } } : {}),
       recent: input.recent.slice(-6).map((r) => clip(r, 160)),
     },
   };

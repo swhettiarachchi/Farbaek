@@ -10,6 +10,7 @@ import { itemLabel } from "@/core/survey/compare";
 import { lotName, type SurveyDocument } from "@/core/survey/document";
 import { bringBack, keepReview } from "@/core/survey/kept-review";
 import { figuresSentence } from "@/core/survey/oldplan/start";
+import { inventorySentence } from "@/core/survey/oldplan/inventory";
 import { detailsTrust, trustCounts, waitingSentence, type Trust } from "@/core/survey/oldplan/trust";
 import { figuresCount, whereDetail } from "@/core/survey/oldplan/where";
 import type { SurveyPoint } from "@/core/survey/parcel";
@@ -462,6 +463,15 @@ export function DraftPanel(props: DraftPanelProps) {
                 <span>
                   {figuresSaid}
                   {newFigures ? " Once you save, they wait on this step for you to check against the paper. Nothing is drawn from them until you say so." : ""}
+                </span>
+              </p>
+            ) : null}
+            {result.inventory ? (
+              <p className="flex items-start gap-2 text-sm text-ink-2">
+                <InfoIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-info" aria-hidden />
+                <span>
+                  {inventorySentence(result.inventory)}
+                  {result.inventory.missed ? "" : " Once you save, this step shows each line with whether the new plan has it."}
                 </span>
               </p>
             ) : null}

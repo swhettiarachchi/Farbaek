@@ -11,6 +11,11 @@
  * (stage 360, ADR 0365): two more calls beside the first, all three at once,
  * under the one reservation. The copies are set side by side by tested code;
  * a read whose details came back stands even when the figures didn't.
+ *
+ * Every read of a photo or scan also lists the paper's writing line by line
+ * (stage 361, ADR 0368), one more call beside the others under the same
+ * reservation: the list the new plan is checked against. A read stands
+ * without it, and says the list wasn't made.
  */
 import { createHash } from "node:crypto";
 import { approxTokens, reserveUnits } from "@/core/billing/rate-card";
@@ -18,6 +23,8 @@ import { acceptDraft, placeSources, rawTokens, type DraftResult } from "@/core/s
 import { READ_SOURCES_MAX, surveyDocumentSchema, type ReadSource, type SurveyDocument } from "@/core/survey/document";
 import { INVISIBLE } from "@/core/survey/import/delimited";
 import { mergeFigures, type FiguresOutput } from "@/core/survey/oldplan/figures";
+import { withInventory, type InventorySaid } from "@/core/survey/oldplan/inventory";
+import type { InventoryOutput } from "@/core/survey/oldplan/lines";
 import type { FiguresRead } from "@/core/survey/oldplan/start";
 import type { ProviderUsage } from "@/server/ai/contract-drafter";
 import type { SurveyPoint } from "@/core/survey/parcel";
@@ -27,16 +34,19 @@ import { platformModels } from "@/server/platform/state";
 import {
   SURVEY_DRAFT_PROMPT,
   SURVEY_FIGURES_PROMPT,
+  SURVEY_INVENTORY_PROMPT,
   SURVEY_READ_PROMPT,
   SURVEY_READ_TOKENS_PER_IMAGE,
   surveyDraftMessage,
   surveyFiguresMessage,
+  surveyInventoryMessage,
   surveyReadMessage,
   type DraftRequest,
   type ReadRequest,
   type SurveyDraftOutcome,
   type SurveyDrafter,
   type SurveyFiguresOutcome,
+  type SurveyInventoryOutcome,
 } from "@/server/ai/survey-drafter";
 import { refundUsage, reserveMetered, resolveMetering, settleUsage, type AiUsageDeps, type FreeUsageDeps, type ModelSource } from "@/server/workspace/ai-usage";
 import { fail, requireContributor, type RpcResult, type WriteDeps, type WriteResult } from "@/server/workspace/use-cases";
@@ -67,7 +77,7 @@ const FAILURES = {
 /** What a read says of an old plan's figures (stage 360): counts of what was copied, never the figures themselves. */
 export type FiguresSaid = FiguresRead;
 
-export type SurveyDraftValue = DraftResult & { model: string; figures?: FiguresSaid };
+export type SurveyDraftValue = DraftResult & { model: string; figures?: FiguresSaid; /** What the list of the paper's writing came to (stage 361): present on every read of a photo or scan. */ inventory?: InventorySaid };
 
 /** A scan as the plan's list names it: the surveyor's file name without anything unseen in it, or its place in the read. */
 export function scanName(name: string | undefined, index: number): string {
@@ -139,7 +149,7 @@ async function run(
   source: ModelSource<SurveyDrafter>,
   input: Common & { operation: "survey_draft" | "survey_read"; promptTokens: number; manual: string; /** How many answers the one reservation pays for: three when the figures are copied too. */ answers?: number },
   call: (drafter: SurveyDrafter) => Promise<SurveyDraftOutcome>,
-  check: (outcome: Extract<SurveyDraftOutcome, { ok: true }>) => DraftResult & { figures?: FiguresSaid },
+  check: (outcome: Extract<SurveyDraftOutcome, { ok: true }>) => DraftResult & { figures?: FiguresSaid; inventory?: InventorySaid },
 ): Promise<WriteResult<SurveyDraftValue>> {
   // Free while Survey Studio is tested (ADR 0212): no plan is read, and nothing is drawn from the workspace.
   const metering = await resolveMetering(deps, input.orgId, input.operation);
@@ -230,27 +240,40 @@ export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDra
   const notCopied = !input.figures ? null : kept?.figures?.drawn ? FIGURES_DRAWN_SAID : placeSources(kept?.sources ?? [], sent).place.some((p) => p < 0) ? SCANS_FULL_SAID : null;
   const copy = input.figures === true && notCopied === null;
   const figureTokens = copy ? 2 * (approxTokens(SURVEY_FIGURES_PROMPT) + approxTokens(surveyFiguresMessage(2)) + scanTokens) : 0;
+  const listTokens = approxTokens(SURVEY_INVENTORY_PROMPT) + approxTokens(surveyInventoryMessage()) + scanTokens;
   let copies: (FiguresOutput | null)[] = [];
+  let list: InventoryOutput | null = null;
   return run(
     deps,
     source,
-    { ...input, operation: "survey_read", promptTokens: detailTokens + figureTokens, manual: MANUAL_SURVEY_READ, answers: copy ? 3 : 1 },
+    { ...input, operation: "survey_read", promptTokens: detailTokens + listTokens + figureTokens, manual: MANUAL_SURVEY_READ, answers: copy ? 4 : 2 },
     async (d) => {
-      if (!copy) return d.read({ images: input.images });
-      // The details and the two copies of the figures at once: a copy that fails is left out, never the read with it.
+      // The details, the list of the paper's writing and the two copies of the figures at once: one of the others that fails is left
+      // out, never the read with it.
       const lost = { ok: false as const, failure: "PROVIDER_ERROR" as const, usage: null };
-      const figures = (pass: 1 | 2): Promise<SurveyFiguresOutcome> => Promise.resolve().then(() => d.figures({ images: input.images, pass })).catch(() => lost);
-      const [details, first, second] = await Promise.all([Promise.resolve().then(() => d.read({ images: input.images })).catch((): SurveyDraftOutcome => lost), figures(1), figures(2)]);
-      copies = [first, second].map((f) => (f.ok ? f.output : null));
-      const usage = sumUsage([details.usage, first.usage, second.usage]);
+      const figures = (pass: 1 | 2): Promise<SurveyFiguresOutcome | null> => (copy ? Promise.resolve().then(() => d.figures({ images: input.images, pass })).catch(() => lost) : Promise.resolve(null));
+      const [details, listed, first, second] = await Promise.all([
+        Promise.resolve().then(() => d.read({ images: input.images })).catch((): SurveyDraftOutcome => lost),
+        Promise.resolve().then(() => d.inventory({ images: input.images })).catch((): SurveyInventoryOutcome => lost),
+        figures(1),
+        figures(2),
+      ]);
+      copies = [first, second].map((f) => (f?.ok ? f.output : null));
+      list = listed.ok ? listed.output : null;
+      const usage = sumUsage([details.usage, listed.usage, first?.usage ?? null, second?.usage ?? null]);
       return details.ok ? { ...details, usage: usage ?? details.usage } : { ...details, usage };
     },
     (o) => {
       const at = new Date();
       const result = acceptDraft(o.output, { document: input.document, points: input.points, source: "ai_photo", brief: "", now: at, sources: sent });
-      if (!input.figures) return result;
-      if (notCopied !== null) return { ...result, figures: { reads: 0, lots: 0, sides: 0, coordinates: 0, replaces: false, dropped: [], questions: [], missed: notCopied } };
-      return { ...result, ...withFigures(result, copies, sent, at.toISOString(), input.document) };
+      const figured = !input.figures
+        ? { document: result.document }
+        : notCopied !== null
+          ? { document: result.document, figures: { reads: 0 as const, lots: 0, sides: 0, coordinates: 0, replaces: false, dropped: [], questions: [], missed: notCopied } }
+          : withFigures(result, copies, sent, at.toISOString(), input.document);
+      // The list last, so each line can be joined to the details this read put on the plan.
+      const listedDoc = withInventory({ document: figured.document, accepted: result.accepted }, list, sent, at.toISOString());
+      return { ...result, ...figured, document: listedDoc.document, inventory: listedDoc.inventory };
     },
   );
 }

@@ -23,6 +23,7 @@ import { newPlanDocument, pruneProvenance, surveyDocumentSchema, type SurveyDocu
 import { LOCAL_CRS } from "@/core/survey/crs";
 import { withDefaults } from "@/core/survey/autosurvey/defaults";
 import { oldPlanProjectName, startedSentence } from "@/core/survey/oldplan/start";
+import { canChooseAs, inventorySentence, planAs, type InventorySaid } from "@/core/survey/oldplan/inventory";
 import { hasSurveyorDetails, loadStartingDefaults } from "@/server/survey/defaults";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { applySketch, withoutWaitingSketchItems } from "@/core/survey/sketchintel/apply";
@@ -55,7 +56,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export type SurveyDraftState =
   | { status: "idle" }
   | { status: "error"; message: string }
-  | ({ status: "done"; source: "ai_brief" | "ai_photo"; baseVersion: number; model: string; /** What the read says of the old plan's printed figures (stage 360). */ figures?: FiguresSaid; /** Whether the scans were kept with the project. */ scansKept?: boolean } & Pick<DraftResult, "document" | "accepted" | "dropped" | "questions" | "suggestions" | "roadEdits" | "redraw">);
+  | ({ status: "done"; source: "ai_brief" | "ai_photo"; baseVersion: number; model: string; /** What the read says of the old plan's printed figures (stage 360). */ figures?: FiguresSaid; /** Whether the scans were kept with the project. */ scansKept?: boolean; /** What the list of the paper's writing came to (stage 361). */ inventory?: InventorySaid } & Pick<DraftResult, "document" | "accepted" | "dropped" | "questions" | "suggestions" | "roadEdits" | "redraw">);
 
 const uuid = z.string().uuid();
 
@@ -228,8 +229,12 @@ export async function readTitleIntoPlanAction(form: FormData): Promise<TitleRead
   // Only differences from what the surveyor typed, or only things to place (stage 350 review), still count: the list is kept, and the
   // differences are said, to be taken on the Draft step's review.
   const differs = r.value.suggestions?.length ?? 0;
-  // Something to place, or a Reference: the list of scans alone, which every read now adds to, is not something read.
-  const listOf = (d: SurveyDocument) => JSON.stringify([d.detailsRead?.toPlace ?? [], d.detailsRead?.legend ?? []]);
+  // Something to place, a Reference, or the paper's writing listed (or marked as not listed), which the plan is checked against: the
+  // list of scans alone, which every read now adds to, is not something read.
+  const listOf = (d: SurveyDocument) => {
+    const k = d.detailsRead;
+    return JSON.stringify([k?.toPlace ?? [], k?.legend ?? [], k?.inventory ?? [], k?.own ?? {}, k?.unlisted ?? [], k?.cut === true]);
+  };
   const listed = listOf(r.value.document) !== listOf(p.data.drawing.document);
   // An old plan that was itself a resurvey (stage 350 production check): what it cites is said, to be taken on the Draft step's review.
   const citedSaid = r.value.redraw ? ` ${r.value.redraw.said} If your plan redraws that same survey, read the old plan on the Draft step to use it.` : "";
@@ -243,7 +248,9 @@ export async function readTitleIntoPlanAction(form: FormData): Promise<TitleRead
   // Kept with the project when the surveyor chose that (stage 360), so each detail can show the page it was read from: only once
   // the plan's record names them, never for a read that wasn't saved.
   if (form.get("keep") === "yes") await keepScans(p.admin, p.common, projectId, images, reviewed);
-  return { status: "done", message: `${n} ${n === 1 ? "detail" : "details"} read from the deed or old plan and put on the plan, each waiting for you to confirm it.${differSaid}`, version: saved.version, filled: n };
+  const listSaid = inventorySentence(r.value.inventory);
+  const put = n === 0 ? "Nothing new was put on the plan from the deed or old plan." : `${n} ${n === 1 ? "detail" : "details"} read from the deed or old plan and put on the plan, each waiting for you to confirm it.`;
+  return { status: "done", message: `${put}${listSaid ? ` ${listSaid}` : ""}${differSaid}`, version: saved.version, filled: n };
 }
 
 /** The most open plans a workspace holds: the database's own limit (v93), asked here only to refuse before a read is paid for. */
@@ -321,19 +328,24 @@ export async function startFromOldPlanAction(form: FormData): Promise<OldPlanSta
   }
   const projectId = created.value;
   if (held.audit) await ready.ai.deps.recordAiDraft({ ...held.audit, projectId }).catch(() => null);
+  // With nothing surveyed afresh, the new plan is the old plan made again (stage 361, ADR 0369): it keeps the old plan's own number
+  // and dates, never today's, each waiting for the surveyor like everything read. They can make it a new survey on the Draft step.
+  const again = canChooseAs(reviewed.data) ? surveyDocumentSchema.safeParse(planAs(reviewed.data, "same").document) : null;
+  const plan = again?.success ? again.data : reviewed.data;
   const first = await loadSurveyProject(g.user, g.orgId, projectId);
   const n = r.value.accepted.length;
   const lots = figures?.lots.length ?? 0;
   const saved = first
-    ? await saveSurveyDrawingAction({ projectId, baseVersion: first.drawing.version, document: reviewed.data, note: `Read from an old plan: ${n} ${n === 1 ? "detail" : "details"}${lots > 0 ? `, and the printed figures of ${lots} ${lots === 1 ? "lot" : "lots"}` : ""}` })
+    ? await saveSurveyDrawingAction({ projectId, baseVersion: first.drawing.version, document: plan, note: `Read from an old plan: ${n} ${n === 1 ? "detail" : "details"}${lots > 0 ? `, and the printed figures of ${lots} ${lots === 1 ? "lot" : "lots"}` : ""}` })
     : null;
   revalidatePath("/app/survey");
   if (!saved || saved.status !== "done") {
     return { status: "error", projectId, message: `The plan was started, but what was read couldn't be saved on it${saved?.status === "error" ? `: ${saved.message}` : "."} Open it and read the old plan again from its Draft step. No scan was kept.` };
   }
   // Kept only once the plan's record names them: a scan is never kept for a read that wasn't saved.
-  if (form.get("keep") === "yes") await keepScans(g.admin, actor, projectId, images, reviewed.data);
-  return { status: "done", projectId, message: startedSentence(n, r.value.figures) };
+  if (form.get("keep") === "yes") await keepScans(g.admin, actor, projectId, images, plan);
+  const listed = inventorySentence(r.value.inventory);
+  return { status: "done", projectId, message: `${startedSentence(n, r.value.figures)}${listed ? ` ${listed}` : ""}${again?.success ? " It is set up as the same plan made again, with the old plan's own number and dates." : ""}` };
 }
 
 export type SketchReadState = { status: "idle" } | { status: "error"; message: string } | { status: "done"; message: string; version: number; readings: number; unreadable: number; drawn?: number; questions?: number };

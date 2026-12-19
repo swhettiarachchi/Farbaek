@@ -19,18 +19,23 @@ import { checkTurn } from "@/core/survey/assistant/check";
 import { assistContext } from "@/core/survey/assistant/context";
 import { describeOp, describeTurn, readBack } from "@/core/survey/assistant/describe";
 import { LANGUAGES, SURVEY_PHRASES, browserFamily, languageOf, scriptOf, voiceAvailability, type AssistLanguage } from "@/core/survey/assistant/languages";
-import { tierOf, type AssistOutput, type CheckedTurn, type PlanOp } from "@/core/survey/assistant/ops";
+import { tierOf, type AssistOutput, type CheckedTurn, type EarlierTurn, type PlanOp } from "@/core/survey/assistant/ops";
+import { NEXT_WORDS, aftermath, dayIsNear, waitsForYou, whatNext, type NextChoice, type NextPrompt } from "@/core/survey/assistant/proactive";
 import { readCommand, type StepId } from "@/core/survey/assistant/reader";
 import { ambiguousNumbers } from "@/core/survey/assistant/session";
 import type { SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
+import type { Finding } from "@/core/survey/qc";
+import { sheetNow } from "@/core/survey/sheet/print-ready";
 import type { buildPlan } from "@/core/survey/view";
 import { canonicalHash } from "@/core/trust/canonical-json";
 import { decideAssistTurnAction, recordLocalAssistTurnAction } from "@/app/app/survey/assistant-actions";
+import { startPrint } from "@/components/survey/print-plan";
 import { buttonClasses } from "@/components/ui/button";
 import { useAssistant, type Turn } from "./assistant-context";
-import { AnswerCard, ChangeCard, HandoffCard, NoteCard, QuestionCard } from "./cards";
+import { AnswerCard, CardFrame, ChangeCard, HandoffCard, NoteCard, PromptCard, QuestionCard } from "./cards";
 import { SettingsPanel } from "./settings-panel";
+import { Thread } from "./thread";
 import { TurnsDrawer } from "./turns-drawer";
 import { speechErrorMessage, useSpeech } from "./use-speech";
 import { useMicLevel, useVoiceReply } from "./use-voice-io";
@@ -66,7 +71,10 @@ export interface EditorBridge {
   save(): void;
   openDivide(op: DivideOp): void;
   openEntry(op: MeasureOp): void;
-  goto(step: StepId): void;
+  /** Saves, then goes to a step, and to a part of its page when one is named. */
+  goto(step: StepId, hash?: string): void;
+  /** The checks as they stand for a plan document, with nothing previewed: the plan as it is, or as a change leaves it. */
+  checksOf(doc: SurveyDocument): Finding[];
 }
 
 const CANNOT: Record<NonNullable<CheckedTurn["cannot"]>, string> = {
@@ -87,7 +95,43 @@ const MODES = [
 /** When the last bar went away: a save starts the editor afresh, and a live conversation carries on only across that. */
 let leftAt = 0;
 const newId = () => `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-const recent = (turns: readonly Turn[]) => turns.slice(-6).map((t) => `${t.words.slice(0, 120)} (${t.outcome})`);
+/**
+ * The last instructions and what came of each, for the model: this visit's, and before them the project's record of earlier visits
+ * (stage 363), so a surveyor who comes back doesn't explain again. The surveyor's own words and an outcome only, never a model's reply.
+ */
+const recent = (turns: readonly Turn[], earlier: readonly EarlierTurn[] = []) => [...earlier.slice(-6).map((e) => `${e.words.slice(0, 120)} (${e.outcome}, on an earlier visit)`), ...turns.map((t) => `${t.words.slice(0, 120)} (${t.outcome})`)].slice(-6);
+
+/** The surveyor's own day, as their device has it: what "today" means on a plan they are making. Read by code, never by a model. */
+function localToday(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** Counts the model is told so it can route a question; never a finding's words or a line of the old plan. */
+const factsOf = (b: EditorBridge) => ({
+  oldPlanOpen: b.plan.transfer ? b.plan.transfer.open : null,
+  stopsPrinting: b.plan.findings.filter((f) => f.blocks.includes("export")).length,
+  stopsApproval: b.plan.findings.filter((f) => f.blocks.includes("approval") && !f.blocks.includes("export")).length,
+});
+
+/** What the engine's answers are worked out from: the plan, its checks, the old plan's lines, and how the sheet prints. */
+const answerInput = (b: EditorBridge) => ({
+  doc: b.doc,
+  points: b.points,
+  findings: b.plan.findings,
+  scale: b.plan.sheet.scale,
+  suggestedScale: b.plan.sheet.suggestedScale,
+  transfer: b.plan.transfer ?? null,
+  prints: b.plan.sheet.pages.length > 0 ? sheetNow(b.plan.sheet) : null,
+  approved: b.approved && !b.dirty,
+});
+
+/** What the empty conversation offers to start with; each is read by the local rules, so it works with the AI off. */
+const STARTERS: [string, string][] = [
+  ["What's still needed", NEXT_WORDS.approval],
+  ["Ready to print?", NEXT_WORDS.ready],
+  ["Check the points", NEXT_WORDS.points],
+];
 
 /** Tells the server what became of a model turn; a record only, so a failure here never stops the work. */
 function decide(t: Turn, outcome: "applied" | "discarded" | "reverted", ops: readonly PlanOp[] = []) {
@@ -112,14 +156,18 @@ function recordLocal(projectId: string, t: Pick<Turn, "id" | "words" | "lang" | 
     .catch(() => null);
 }
 
-export function AssistantDock({ bridge }: { bridge: EditorBridge }) {
+/**
+ * The assistant, drawn one of two ways (stage 363): a bar over the foot of the sheet with its cards above it, or, where the editor has
+ * room for a column beside the sheet, the conversation in that column with the same line to type or talk into at its foot.
+ */
+export function AssistantDock({ bridge, layout = "bar" }: { bridge: EditorBridge; layout?: "bar" | "panel" }) {
   const a = useAssistant();
   if (!a) return null;
-  return <Dock bridge={bridge} a={a} />;
+  return <Dock bridge={bridge} a={a} layout={layout} />;
 }
 
-function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<typeof useAssistant>> }) {
-  const { earlier, settings, setSettings, session, dispatch, turns, addTurn, updateTurn } = a;
+function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<ReturnType<typeof useAssistant>>; layout: "bar" | "panel" }) {
+  const { earlier, serverDay, settings, setSettings, session, dispatch, turns, addTurn, updateTurn } = a;
   const speech = useSpeech();
   const voice = useVoiceReply();
   const level = useMicLevel(session.phase === "listening");
@@ -147,18 +195,22 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
   const runRef = useRef<(words: string, method: "voice" | "typed") => void>(() => {});
   // The latest plan, settings and conversation, for work that finishes later (a model reply, a spoken reply ending): it acts on the
   // plan as it is then, never as it was when the instruction was sent.
-  const latest = useRef({ bridge, settings, session, listening: speech.listening });
+  const latest = useRef({ bridge, settings, session, layout, listening: speech.listening });
   useLayoutEffect(() => {
-    latest.current = { bridge, settings, session, listening: speech.listening };
+    latest.current = { bridge, settings, session, layout, listening: speech.listening };
   });
 
-  const active = useMemo(() => [...turns].reverse().find((t) => t.open) ?? null, [turns]);
+  // The turn the surveyor is being shown. Beside the sheet an answer and a failure are entries in the conversation and hold nothing
+  // open, so a change that still waits behind one keeps its card.
+  const active = useMemo(() => [...turns].reverse().find((t) => t.open && (layout === "bar" || t.outcome === "suggested" || t.outcome === "asked")) ?? null, [turns, layout]);
   const pending = active && active.outcome === "suggested" && active.ops.some((o) => tierOf(o) === "confirm" || tierOf(o) === "caution" || tierOf(o) === "now") ? active : null;
   // The ticks live on the turn, so a save (which starts the editor afresh) keeps the items left out, out.
   const ticked = useMemo(() => pending?.ticked ?? [], [pending]);
   const setTicked = (next: boolean[]) => pending && updateTurn(pending.id, { ticked: next });
   const lastUndoable = useMemo(() => [...turns].reverse().find((t) => (t.outcome === "applied" || t.outcome === "done") && t.patch) ?? null, [turns]);
-  const ctx = useMemo(() => ({ doc: bridge.doc, points: bridge.points }), [bridge.doc, bridge.points]);
+  // A waiting today's date that this device's clock couldn't vouch for says so on its card.
+  const unsure = pending?.todayUnsure === true;
+  const ctx = useMemo(() => ({ doc: bridge.doc, points: bridge.points, ...(unsure ? { todaySure: false as const } : {}) }), [bridge.doc, bridge.points, unsure]);
   const changeOps = useMemo(() => (pending ? pending.ops.filter((o) => ["now", "confirm", "caution"].includes(tierOf(o))) : []), [pending]);
 
   // The sheet shows the change while it waits, with what it adds marked; "show the plan without it" compares.
@@ -228,24 +280,32 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
         }
       }
       const changes = checked.ops.filter((o) => ["now", "confirm", "caution"].includes(tierOf(o)));
-      // Changes from the model always wait in a card, even layers and paper: only the surveyor's own words, read by the local rules,
-      // change the plan at once.
-      const needsLook = engine === "model" || changes.some((o) => tierOf(o) !== "now");
-      const answers = checked.ops.filter((o): o is Extract<PlanOp, { kind: "answer" }> => o.kind === "answer").map((o) => engineAnswer(o, { doc: bridge.doc, points: bridge.points, findings: bridge.plan.findings, scale: bridge.plan.sheet.scale, suggestedScale: bridge.plan.sheet.suggestedScale }));
+      // An answer or a failure opens a card over the sheet; in the conversation beside it, it is an entry and opens nothing. Where
+      // it is shown is where the assistant is when it arrives: the person may have turned to the plan's tools while it was worked out.
+      const card = latest.current.layout === "bar";
+      // What waits is decided by tested rules (stage 363, proactive.ts): how the sheet looks changes at once, whoever read the
+      // words; what the plan says waits for a press, but for today's date in a date nobody has filled in.
+      // Today is this device's day: it goes in at once only when it is within two days of the server's, and waits with the date
+      // shown when it isn't.
+      const asksToday = changes.some((o) => o.kind === "field" && o.today === true);
+      const todaySure = asksToday ? dayIsNear(localToday(), serverDay) : true;
+      const needsLook = waitsForYou(changes, engine, { doc: bridge.doc, approved: bridge.approved && !bridge.dirty, todaySure });
+      const answers = checked.ops.filter((o): o is Extract<PlanOp, { kind: "answer" }> => o.kind === "answer").map((o) => engineAnswer(o, answerInput(bridge)));
       const handoffs = checked.ops.filter((o) => tierOf(o) === "handoff");
       const base: Turn = { id: newId(), at: Date.now(), words, inputMethod: method, lang, engine, say: checked.say, ops: checked.ops, dropped: checked.dropped, question: checked.question, answers, outcome: "failed", patch: null, serverId, message: "", open: false };
       const spoken = method === "voice" || settings.mode === "live";
       if (changes.length && (needsLook || bridge.readOnly)) {
         setComparing(false);
-        addTurn({ ...base, outcome: "suggested", open: true, ticked: changes.map(() => true) });
+        addTurn({ ...base, outcome: "suggested", open: true, ticked: changes.map(() => true), ...(asksToday && !todaySure ? { todayUnsure: true as const } : {}) });
         dispatch({ type: "result", phase: "suggested" });
-        say([checked.say || `${changes.length === 1 ? "One change" : `${changes.length} changes`} to check.`, ...readBack(changes, { doc: bridge.doc, points: bridge.points })].filter(Boolean), lang, spoken, resumeLive);
+        say([checked.say || `${changes.length === 1 ? "One change" : `${changes.length} changes`} to check.`, ...readBack(changes, { doc: bridge.doc, points: bridge.points, ...(asksToday && !todaySure ? { todaySure: false as const } : {}) })].filter(Boolean), lang, spoken, resumeLive);
         return;
       }
       if (changes.length) {
+        const before = bridge.checksOf(bridge.doc);
         const r = bridge.apply(changes);
         if (!r.ok) {
-          addTurn({ ...base, outcome: "failed", message: r.error, open: true });
+          addTurn({ ...base, outcome: "failed", message: r.error, open: card });
           dispatch({ type: "failed", message: r.error });
           say([r.error], lang, spoken, resumeLive);
           return;
@@ -254,10 +314,13 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
         const did = changes.map((o) => describeOp(o, ctx).text).join(". ");
         // What came with the change is said too: a refusal ("approve it and hide the walls") or the engine's answer in its card.
         const refused = checked.cannot ? CANNOT[checked.cannot] : "";
-        addTurn({ ...base, outcome: "done", patch: r.patch, message: did, open: answers.length > 0 });
+        // What it did to the checks, said by code from the plan as the change leaves it.
+        const after = aftermath(before, bridge.checksOf(r.doc));
+        addTurn({ ...base, outcome: "done", patch: r.patch, message: did, changed: changes.map((o) => describeOp(o, ctx).text), open: card && answers.length > 0, ...(after ? { after } : {}) });
         if (engine === "reader") recordLocal(bridge.projectId, base, changes, updateTurn);
+        else decide(base, "applied", changes);
         dispatch({ type: "result", phase: answers.length ? "answered" : "applied" });
-        setNotice(`${did}.${refused ? ` ${refused}` : ""}`);
+        setNotice(`${did}.${after ? ` ${after}` : ""}${refused ? ` ${refused}` : ""}`);
         say(["Done.", refused, ...answers.map((x) => x.speak)].filter(Boolean), lang, spoken, resumeLive);
         return;
       }
@@ -274,7 +337,7 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
         return;
       }
       if (answers.length) {
-        addTurn({ ...base, outcome: "answered", open: true });
+        addTurn({ ...base, outcome: "answered", open: card });
         dispatch({ type: "result", phase: "answered" });
         say(answers.map((x) => x.speak), lang, spoken, resumeLive);
         return;
@@ -290,12 +353,12 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
         return;
       }
       const why = checked.cannot ? CANNOT[checked.cannot] : checked.dropped.length ? `${checked.dropped[0]!.what}: ${checked.dropped[0]!.why}` : CANNOT.unclear;
-      addTurn({ ...base, outcome: "failed", message: why, open: true });
+      addTurn({ ...base, outcome: "failed", message: why, open: card });
       const ended = endLiveAfterFailures();
       dispatch({ type: "failed", message: why });
       say([why], lang, spoken, ended ? undefined : resumeLive);
     },
-    [addTurn, ctx, dispatch, resumeLive, say, updateTurn],
+    [addTurn, ctx, dispatch, resumeLive, say, serverDay, updateTurn],
   );
 
   const control = useCallback(
@@ -380,15 +443,16 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
         decide(pending, "discarded");
         updateTurn(pending.id, { open: false, outcome: "discarded", message: "Replaced by the next instruction." });
       }
-      const context = assistContext({ doc: bridge.doc, points: bridge.points, selection: bridge.selection, recent: recent(turns), step: "plan" });
-      const check = (output: AssistOutput) => checkTurn({ instruction, output, doc: bridge.doc, points: bridge.points, selection: bridge.selection, refs: context.refs, inputMethod: method });
+      const context = assistContext({ doc: bridge.doc, points: bridge.points, selection: bridge.selection, recent: recent(turns, earlier), step: "plan" });
+      const today = localToday();
+      const check = (output: AssistOutput) => checkTurn({ instruction, output, doc: bridge.doc, points: bridge.points, selection: bridge.selection, refs: context.refs, inputMethod: method, today });
       setText("");
       if (read?.kind === "output") {
         finish(instruction, method, "reader", check(read.output), null);
         return;
       }
       const failed = (why: string, engine: Turn["engine"]) => {
-        addTurn({ id: newId(), at: Date.now(), words: instruction, inputMethod: method, lang: settings.lang, engine, say: "", ops: [], dropped: [], question: null, answers: [], outcome: "failed", patch: null, serverId: null, message: why, open: true });
+        addTurn({ id: newId(), at: Date.now(), words: instruction, inputMethod: method, lang: settings.lang, engine, say: "", ops: [], dropped: [], question: null, answers: [], outcome: "failed", patch: null, serverId: null, message: why, open: latest.current.layout === "bar" });
         const ended = endLiveAfterFailures();
         dispatch({ type: "failed", message: why });
         say([why], settings.lang, method === "voice" || latest.current.settings.mode === "live", ended ? undefined : resumeLive);
@@ -404,7 +468,7 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
         const res = await fetch(`/app/survey/${bridge.projectId}/assist`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ words: instruction, lang: method === "voice" ? settings.lang : scriptOf(instruction), inputMethod: method, document: bridge.doc, selection: bridge.selection, recent: recent(turns) }),
+          body: JSON.stringify({ words: instruction, lang: method === "voice" ? settings.lang : scriptOf(instruction), inputMethod: method, document: bridge.doc, selection: bridge.selection, recent: recent(turns, earlier), today, facts: factsOf(bridge) }),
           signal: ac.signal,
         });
         const body = (await res.json().catch(() => null)) as { ok: true; turnId: string; output: AssistOutput } | { ok: false; message: string } | null;
@@ -421,7 +485,7 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
         // when it was said.
         // The model's refs (L1, P:12) are the ones it was sent; they name items by id, so an item removed meanwhile is left out.
         const now = latest.current.bridge;
-        finish(instruction, method, "model", checkTurn({ instruction, output: body.output, doc: now.doc, points: now.points, selection: bridge.selection, refs: context.refs, inputMethod: method }), body.turnId);
+        finish(instruction, method, "model", checkTurn({ instruction, output: body.output, doc: now.doc, points: now.points, selection: bridge.selection, refs: context.refs, inputMethod: method, today }), body.turnId);
       } catch {
         if (ac.signal.reason === "timeout") failed("The assistant took too long, so it was stopped and nothing was charged. Try again, or say it more simply.", "model");
         else if (!ac.signal.aborted) failed("The answer didn't arrive: the connection may have dropped. Try again.", "model");
@@ -431,7 +495,7 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
         if (inFlight.current === ac) inFlight.current = null;
       }
     },
-    [active, addTurn, bridge, control, dispatch, finish, pending, resumeLive, say, settings.lang, speech, turns, updateTurn, voice],
+    [active, addTurn, bridge, control, dispatch, earlier, finish, pending, resumeLive, say, settings.lang, speech, turns, updateTurn, voice],
   );
   useEffect(() => {
     runRef.current = (w, m) => void run(w, m);
@@ -440,6 +504,7 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
   function applyTurn(t: Turn) {
     const b = latest.current.bridge;
     const ops = changeOps.filter((_, i) => ticked[i] !== false);
+    const before = b.checksOf(b.doc);
     const r = b.apply(ops);
     b.setPreview(null);
     if (!r.ok) {
@@ -452,8 +517,9 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
     decide(t, "applied", ops);
     if (t.engine === "reader") recordLocal(b.projectId, t, ops, updateTurn);
     const skipped = r.skipped.length ? ` ${r.skipped.map((s) => `${s.what}: ${s.why}`).join(" ")}` : "";
-    updateTurn(t.id, { open: false, outcome: "applied", patch: r.patch, message: `${ops.length === 1 ? "One change" : `${ops.length} changes`} applied.${skipped}` });
-    setNotice(`${ops.length === 1 ? "One change" : `${ops.length} changes`} applied.${skipped}`);
+    const after = aftermath(before, b.checksOf(r.doc));
+    updateTurn(t.id, { open: false, outcome: "applied", patch: r.patch, message: `${ops.length === 1 ? "One change" : `${ops.length} changes`} applied.${skipped}`, changed: ops.map((o) => describeOp(o, ctx).text), ...(after ? { after } : {}) });
+    setNotice(`${ops.length === 1 ? "One change" : `${ops.length} changes`} applied.${skipped}${after ? ` ${after}` : ""}`);
     decided(false);
     // The reply is spoken with the microphone closed, then live talk listens again.
     say(["Applied."], t.lang, t.inputMethod === "voice" || settings.mode === "live", resumeLive);
@@ -738,7 +804,8 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
   const newestAt = turns.length ? turns[turns.length - 1]!.at : 0;
   const showDrawer = drawer && drawerAt >= newestAt;
 
-  // The bar's height, for the page's padding below the side panels on phones, so nothing ends up under it.
+  // The bar's height, for the page's padding below the side panels on phones, so nothing ends up under it. The bar over the sheet and
+  // the one in the conversation are two elements: the one drawn now is the one measured.
   const barRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = barRef.current;
@@ -750,7 +817,7 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
       ro.disconnect();
       root.style.removeProperty("--assist-bar");
     };
-  }, []);
+  }, [layout]);
 
   // ---- What it shows -------------------------------------------------------------------------------------------------------------
   const phase = session.phase;
@@ -785,17 +852,62 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
                     : "Hold the microphone to talk, or type, such as “lot B4 from points 1 to 4”. Enter sends.";
   const describedChanges = useMemo(() => describeTurn(changeOps, ctx), [changeOps, ctx]);
   const handoff = active && active.outcome === "suggested" && !pending ? (active.ops.find((o) => tierOf(o) === "handoff") as DivideOp | MeasureOp | undefined) : undefined;
-  const failCard = !pending && !handoff && !showDrawer && active?.outcome === "failed";
+  // In the conversation beside the sheet an answer and a failure are entries of their own, so they get no card there.
+  const failCard = layout === "bar" && !pending && !handoff && !showDrawer && active?.outcome === "failed";
+  // What the assistant brings up by itself (stage 363): worked out from the plan by tested rules, and put away for the visit by a press.
+  const prompts = useMemo(
+    () => whatNext({ doc: bridge.doc, points: bridge.points, findings: bridge.plan.findings, transfer: bridge.plan.transfer ?? null, approved: bridge.approved && !bridge.dirty, readOnly: Boolean(bridge.readOnly) }).filter((p) => !a.dismissed.includes(p.id)),
+    [bridge.doc, bridge.points, bridge.plan, bridge.approved, bridge.dirty, bridge.readOnly, a.dismissed],
+  );
+  // Nothing is being heard, worked out or waited for, so there is room to bring something up.
+  const quiet = !pending && !handoff && !privacy && !settingsOpen && !showDrawer && !listening && phase !== "working" && phase !== "countdown" && phase !== "heard" && !(active?.open && active.outcome === "asked");
+  // Print from an answer presses the Plan step's own Print control (stage 362), which saves first and lists what stops the print. It
+  // is called straight from the press: a browser opens a print window only while it is handling the person's own press.
+  const act = (what: "print") => {
+    if (what === "print" && !startPrint()) setNotice("Print is on the Plan step's toolbar, above the sheet.");
+  };
+  const choose = (p: NextPrompt, c: NextChoice) => {
+    if ("go" in c) return bridge.goto(c.go, c.hash);
+    a.dismiss(p.id);
+    // A press on an answer is the surveyor's own instruction: it goes through the same rules and checks as typed words.
+    if ("send" in c) void run(c.send, "typed");
+  };
+  // The conversation keeps its newest entry in sight.
+  const threadRef = useRef<HTMLDivElement>(null);
+  const newest = turns.length ? turns[turns.length - 1]!.id : "";
+  useEffect(() => {
+    const el = threadRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [layout, newest, active?.id, active?.outcome, quiet, phase, prompts.length]);
   // What the bar shows in its quiet row: something happening (listening, working, a result, a reason), or nothing, and then the voice
   // mode instead. A card already says what it's waiting for, or why it wasn't done, so then its line is for screen readers only.
-  const statusShown = listening || phase === "countdown" || phase === "working" || phase === "heard" || Boolean(notice) || (phase === "failed" && Boolean(session.message) && !failCard) || !availability.ok;
+  const statusShown = listening || phase === "countdown" || phase === "working" || phase === "heard" || Boolean(notice) || (phase === "failed" && Boolean(session.message) && !failCard && layout === "bar") || !availability.ok;
   const micLabel = listening ? (session.live ? "Stop live talk" : "Stop and send") : settings.mode === "live" ? "Start live talk" : "Hold to talk";
-  return (
-    <div data-hide-for-keyboard className="pointer-events-none fixed inset-x-0 bottom-[var(--tab-bar)] z-30 flex max-h-[calc(100dvh-var(--tab-bar)-4.5rem)] flex-col items-center gap-2 px-3 pb-3 lg:absolute lg:bottom-0 lg:max-h-full lg:px-4 lg:pb-4">
-      {/* Cards stack above the bar and scroll as one when the screen is short; they never reach the page's header. A card is
-          something the person asked for and puts away, so it is marked as an overlay: the audit's limit on what stays pinned
-          over a phone's page (a third of it) is for the bar underneath, which is always there (stage 355). */}
-      <div data-overlay className="pointer-events-none flex min-h-0 w-full flex-col items-center gap-2 overflow-y-auto overscroll-contain">
+  // ---- The pieces, drawn as a bar over the sheet or as a conversation beside it (stage 363) ----------------------------------------
+  const settingsNode = settingsOpen ? (
+        <SettingsPanel
+          costNote={bridge.aiCost}
+          settings={settings}
+          setSettings={(change) => {
+            if (change.speak === false) voice.cancel();
+            // Changing how it hears drops what was being heard, so the next listen uses the new choice.
+            if ("onDeviceTag" in change && latest.current.listening) cancelAll();
+            setSettings(change);
+          }}
+          lang={settings.lang}
+          family={family}
+          languageNote={(id) => {
+            const l = LANGUAGES.find((x) => x.id === id)!;
+            const ok = voiceAvailability(id, family, speech.supported === true, id === "en" ? settings.onDeviceTag : null);
+            return !l.enabled ? "Later" : ok.ok ? (ok.where === "device" ? "Heard on this device" : `Heard by ${ok.company ?? "the browser"}`) : "Type only here";
+          }}
+          speakUnavailable={voice.unavailable(settings.lang)}
+          panelRef={settingsRef}
+          onClose={closeSettings}
+        />
+  ) : null;
+  const stack = (
+    <>
       {privacy ? (
         <NoteCard
           tone="info"
@@ -889,10 +1001,12 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
         />
       ) : null}
 
-      {!pending && !handoff && !showDrawer && (active?.outcome === "answered" || (active?.outcome === "done" && active.answers.length > 0)) ? (
+      {layout === "bar" && !pending && !handoff && !showDrawer && (active?.outcome === "answered" || (active?.outcome === "done" && active.answers.length > 0)) ? (
         <AnswerCard
           words={active.words}
           answers={active.answers}
+          onGo={(go) => bridge.goto(go.step, go.hash)}
+          onAct={act}
           onDone={() => {
             updateTurn(active.id, { open: false });
             decided(true);
@@ -946,31 +1060,10 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
         />
       ) : null}
 
-      {settingsOpen ? (
-        <SettingsPanel
-          costNote={bridge.aiCost}
-          settings={settings}
-          setSettings={(change) => {
-            if (change.speak === false) voice.cancel();
-            // Changing how it hears drops what was being heard, so the next listen uses the new choice.
-            if ("onDeviceTag" in change && latest.current.listening) cancelAll();
-            setSettings(change);
-          }}
-          lang={settings.lang}
-          family={family}
-          languageNote={(id) => {
-            const l = LANGUAGES.find((x) => x.id === id)!;
-            const ok = voiceAvailability(id, family, speech.supported === true, id === "en" ? settings.onDeviceTag : null);
-            return !l.enabled ? "Later" : ok.ok ? (ok.where === "device" ? "Heard on this device" : `Heard by ${ok.company ?? "the browser"}`) : "Type only here";
-          }}
-          speakUnavailable={voice.unavailable(settings.lang)}
-          panelRef={settingsRef}
-          onClose={closeSettings}
-        />
-      ) : null}
-      </div>
-
-      <div ref={barRef} className="pointer-events-auto w-full max-w-2xl shrink-0 max-[18em]:!shrink-0 overflow-hidden rounded-[1.375rem] bg-surface/85 shadow-e2 ring-1 ring-line/80 backdrop-blur-xl">
+    </>
+  );
+  const bar = (
+      <div ref={barRef} className={layout === "panel" ? "w-full shrink-0 border-t border-line bg-surface" : "pointer-events-auto w-full max-w-2xl shrink-0 max-[18em]:!shrink-0 overflow-hidden rounded-[1.375rem] bg-surface/85 shadow-e2 ring-1 ring-line/80 backdrop-blur-xl"}>
         {/* The command line: the mark, the words, then talk or send. */}
         <div className="flex items-center gap-1 py-1 pl-2.5 pr-1 max-[18em]:!flex-nowrap">
           {/* At the largest text sizes the words need the room; the quiet row still says what's happening. */}
@@ -1078,6 +1171,8 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
           >
             <SlidersHorizontalIcon size={16} weight="bold" aria-hidden />
           </button>
+          {/* Beside the sheet the conversation itself is the list of earlier instructions. */}
+          {layout === "bar" ? (
           <button
             type="button"
             aria-expanded={showDrawer}
@@ -1091,8 +1186,58 @@ function Dock({ bridge, a }: { bridge: EditorBridge; a: NonNullable<ReturnType<t
           >
             <ClockCounterClockwiseIcon size={16} weight="bold" aria-hidden />
           </button>
+          ) : null}
         </div>
       </div>
+  );
+  // One thing the assistant brings up, above the bar, when nothing else is there.
+  const first = prompts[0];
+  const promptNode = layout === "bar" && quiet && !active?.open && first ? <PromptCard prompt={first} onChoose={(c) => choose(first, c)} onClose={() => a.dismiss(first.id)} /> : null;
+
+  if (layout === "panel") {
+    const waitingId = active?.open && (pending || handoff || active.outcome === "asked") ? active.id : null;
+    return (
+      <section aria-label="Assistant" className="flex h-[min(46rem,calc(100dvh-10.5rem))] min-h-[24rem] flex-col overflow-hidden rounded-md bg-canvas-2 ring-1 ring-line">
+        <div ref={threadRef} role="log" aria-label="The conversation" tabIndex={0} className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto overscroll-contain p-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent">
+          {turns.length === 0 ? (
+            <div className="grid gap-2 text-sm text-ink-2">
+              <p className="font-medium text-ink">Ask about this plan, or say what to change.</p>
+              <p>A change to how the sheet looks is made at once and can be undone. Anything the plan says is shown to you first. Every figure comes from the survey engine: the assistant never writes a measurement of its own and never moves a surveyed point.</p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {[...STARTERS, ...(bridge.plan.transfer ? ([["Against the old plan", NEXT_WORDS.oldPlan]] as [string, string][]) : [])].map(([label, words]) => (
+                  <button key={label} type="button" onClick={() => void run(words, "typed")} className={buttonClasses("secondary", "sm")}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          <CardFrame.Provider value="inline">
+            <Thread turns={turns} earlier={earlier} waitingId={waitingId} readOnly={Boolean(bridge.readOnly)} onUseAgain={toTyping} onTakeBack={takeBack} onGo={(go) => bridge.goto(go.step, go.hash)} onAct={act} />
+            {stack}
+            {quiet ? prompts.map((p) => <PromptCard key={p.id} prompt={p} onChoose={(c) => choose(p, c)} onClose={() => a.dismiss(p.id)} />) : null}
+          </CardFrame.Provider>
+        </div>
+        <div className="relative shrink-0">
+          {settingsNode ? <div className="absolute inset-x-2 bottom-full z-10 mb-2 max-h-[60vh] overflow-y-auto rounded-md">{settingsNode}</div> : null}
+          {bar}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <div data-hide-for-keyboard className="pointer-events-none fixed inset-x-0 bottom-[var(--tab-bar)] z-30 flex max-h-[calc(100dvh-var(--tab-bar)-4.5rem)] flex-col items-center gap-2 px-3 pb-3 lg:absolute lg:bottom-0 lg:max-h-full lg:px-4 lg:pb-4">
+      {/* Cards stack above the bar and scroll as one when the screen is short; they never reach the page's header. A card is
+          something the person asked for and puts away, so it is marked as an overlay: the audit's limit on what stays pinned
+          over a phone's page (a third of it) is for the bar underneath, which is always there (stage 355). */}
+      <div data-overlay className="pointer-events-none flex min-h-0 w-full flex-col items-center gap-2 overflow-y-auto overscroll-contain">
+        {stack}
+        {promptNode}
+        {settingsNode}
+      </div>
+
+      {bar}
     </div>
   );
 }

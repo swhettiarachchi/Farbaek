@@ -27,10 +27,28 @@ export async function decodeSurveyText(file: Blob): Promise<{ content: string; e
 export type Upload =
   | { key: string; name: string; size: number; kind: "survey-data"; content: string; read: FileRead | null; problem: string | null; encoding: string | null; adjust: AdjustMethod | null }
   /** A field sketch, shrunk as it's added so a photo this device can't open is said at once, not after the plan exists. */
-  | { key: string; name: string; size: number; kind: "sketch"; photo: Blob | null; problem: string | null; deed?: true; pdf?: true }
+  | { key: string; name: string; size: number; kind: "sketch"; photo: Blob | null; problem: string | null; deed?: true; pdf?: true; /** Taken as an old plan or deed by `sortPhotos`, not by the surveyor's own press (stage 361). */ guessed?: true }
   | { key: string; name: string; size: number; kind: "document"; reason: string }
   /** An office code library (ADR 0237): read here to show, and again on the server. */
   | { key: string; name: string; size: number; kind: "code-library"; content: string; read: LibraryRead };
+
+/**
+ * What a photo is taken as before the surveyor says (stage 361). A field sketch is read against the survey's points, so with no
+ * survey file on the screen a photo can only be an earlier plan or a deed: it is taken as one, and its card says so. Once a survey
+ * file is there, a photo taken that way goes back to being a sketch, as every photo added beside survey data is. A photo the
+ * surveyor marked themselves is never changed. No picture is looked at here: this is only which of the two reads a photo gets.
+ */
+export function sortPhotos(list: readonly Upload[]): Upload[] {
+  if (!list.some((u) => u.kind === "survey-data")) return [...list];
+  return list.map((u) => (u.kind === "sketch" && !u.pdf && u.guessed ? { key: u.key, name: u.name, size: u.size, kind: u.kind, photo: u.photo, problem: u.problem } : u));
+}
+
+/** Photos just added, each taken as an old plan or deed when the screen holds no survey file (see `sortPhotos`). */
+export function withNewPhotos(now: readonly Upload[], added: readonly Upload[]): Upload[] {
+  const hasData = [...now, ...added].some((u) => u.kind === "survey-data");
+  const fresh = added.map((u): Upload => (u.kind === "sketch" && !u.pdf && !u.deed && u.photo && !hasData ? { ...u, deed: true, guessed: true } : u));
+  return sortPhotos([...now, ...fresh]);
+}
 
 /**
  * An Excel workbook as the start screen's files (stage 359, ADR 0361): each sheet that could hold points is its own survey file, its

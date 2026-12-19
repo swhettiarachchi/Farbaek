@@ -72,6 +72,27 @@ export function appCspEnforced(setting: string | undefined): boolean {
 export const APP_CSP_PATH = /^\/(?:app|admin|shared)(?:\/|$)/;
 
 /**
+ * The one request under the app whose answer says its own frame policy (stage 362, ADR 0370): a survey plan's PDF, asked once and
+ * plainly to be shown in place. The app loads it in a hidden frame of its own so Print opens the print window at once, and the route
+ * answers "the app itself may frame this" for the PDF and "nobody may" for a refusal. A policy set by the proxy would replace the
+ * route's, so the proxy sets none there. It is a PDF or a page that runs no script, so the rest of the app's policy has nothing to
+ * guard on it. Anything else, the same address asked as a download included, keeps the app's policy.
+ */
+export function saysOwnFramePolicy(pathname: string, search: URLSearchParams): boolean {
+  const inline = search.getAll("inline");
+  return /^\/app\/survey\/[^/]+\/export\/pdf$/.test(pathname) && inline.length === 1 && inline[0] === "1";
+}
+
+/**
+ * The plan's PDF address written in other capitals (/APP/Survey/x/Export/PDF). No route answers it, but the header rules in
+ * next.config.ts match without regard to capitals and would give whatever page is found there the PDF's exception: framed by the
+ * app's own origin, with no site policy. The proxy answers it itself, as not found and framed by nobody.
+ */
+export function mistypedPlanPdf(pathname: string): boolean {
+  return /^\/app\/survey\/[^/]+\/export\/pdf$/i.test(pathname) && !/^\/app\/survey\/[^/]+\/export\/pdf$/.test(pathname);
+}
+
+/**
  * Pages where people sign in or consent, which render per request so they can carry a nonce too (ADR 0175). Report-only for now,
  * because a mistake here would stop anyone signing in.
  */

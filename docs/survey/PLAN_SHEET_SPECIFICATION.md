@@ -10,7 +10,7 @@ A drawing's `settings.template` picks one: `classic` (the default since stage 19
 
 `id: "lk-classic"`, `version: 1`. Laid out as six plans by a practising licensed surveyor are ([REFERENCE_PLANS_ANALYSIS.md](REFERENCE_PLANS_ANALYSIS.md), structure only). This is observed practice, not an official specification ([STANDARDS_RESEARCH.md](STANDARDS_RESEARCH.md)); every caption is template data.
 
-**Sizes are shares of the frame height**, so one layout serves A4 to A2: region lines 2%, heading 1.8%, plan number 1.5%, lot labels 1.3%, title sentence 0.95%, body 0.88%, labels 0.75%, small text 0.68%. Line weights in mm: frame 0.35, boundary 0.45, feature 0.25, thin 0.18. Lettering leans 15° when `slant` is on (an SVG `skewX`, a PDF shear), except the region lines, PLAN and the DRAFT notice, which stay upright.
+**Sizes are shares of the frame height**, so one layout serves A4 to A1 (a larger sheet is the same layout enlarged: a line too wide for A4 is as wide on A3, and only turning the sheet gives it room, ADR 0370): region lines 2%, heading 1.8%, plan number 1.5%, lot labels 1.3%, title sentence 0.95%, body 0.88%, labels 0.75%, small text 0.68%. Line weights in mm: frame 0.35, boundary 0.45, feature 0.25, thin 0.18. Lettering leans 15° when `slant` is on (an SVG `skewX`, a PDF shear), except the region lines, PLAN and the DRAFT notice, which stay upright.
 
 **The lettering on the drawing can be sized** (stage 359, ADR 0363): `settings.textScale`, 0.7 to 1.6, offered on the Sheet tab as Smaller (85%), Standard, Larger (115%) and Larger (130%). `drawingText` in `template.ts` multiplies the sizes of the drawing's own words (lot labels, dimensions, bearings, point names, adjoining owners, road names, placed words) on both layouts. The title, notes, schedule, signature block, frame, north point, scale bar and 100 mm check line keep the template's sizes, and no line or point moves. A clitch's S is a symbol and keeps its size. Standard removes the setting.
 
@@ -25,7 +25,7 @@ A drawing's `settings.template` picks one: `classic` (the default since stage 19
 
 **Bearings and distances** go overleaf unless `faceDimensions` is on. The overleaf **boundaries schedule** lists each lot's legs (from, to, bearing, distance) and area, the corner coordinates, the entire extent, the grid and the notes, with headers repeated across pages.
 
-**Paper and scale.** With `paper: "auto"` and no fixed scale, the composer tries 1:500 then the next standard scale (1:1000, 1:1250 …) in the outer loop and A4 then A3 in the inner loop, and A2 only when nothing smaller fits. A fixed scale that doesn't fit is a finding that blocks export; the drawing is never shrunk.
+**Paper and scale.** With `paper: "auto"` and no fixed scale, the composer tries 1:500 then the next standard scale (1:1000, 1:1250 …) in the outer loop and A4 then A3 in the inner loop, and A2 only when nothing smaller fits. A1 is never chosen automatically: it is a paper the person picks (stage 352). Each paper is laid out once however many scales are tried on it (stage 362). A fixed scale that doesn't fit is a finding that blocks export; the drawing is never shrunk. The automatic choice does not go on to a larger sheet for text: `TEXT_OVERFLOW` is as true on the next size, and `TEXT_OFF_SHEET` is known only once the whole sheet is drawn and may be a label the surveyor moved (ADR 0370). The paper is one press away beside Print on the Plan step, the same setting as the Sheet tab's.
 
 **Labels** are placed greedily against everything already drawn (`Placer`, a separating-axis overlap test that also handles segments), with the north arrow and the check line reserved first. A lot's label is always inside its lot, clear of its legs (`LOT_LABEL_CRAMPED` when it can't fit). An adjoining land's label goes beside its leg, or along it when there's no room, reading up the page on side legs; text past the frame stops the export (`TEXT_OFF_SHEET`), and drawing text over the Reference or title is a warning (`LABELS_ON_TITLE`). Geometry never moves; what still overlaps is reported.
 
@@ -35,7 +35,7 @@ A drawing's `settings.template` picks one: `classic` (the default since stage 19
 
 | Setting | Value (mm) |
 | --- | --- |
-| Margin, paper edge to frame | A4 8, A3 10, A2 12 |
+| Margin, paper edge to frame | A4 8, A3 10, A2 12, A1 15 |
 | Text sizes | title 5, heading 2.6, body 2.4, small 1.9, label 2.2, table body 2.2 |
 | Line weights | frame 0.6, boundary 0.5, feature 0.3, panel 0.25, thin 0.18 |
 | Landscape side panel width | 30% of the page width, kept between 96 and 140 |
@@ -47,7 +47,7 @@ The drawing records which layout it uses (`settings.template`), not yet the temp
 
 ## Paper
 
-`PAPER_SIZES`: A4 210 × 297, A3 297 × 420, A2 420 × 594 mm, in landscape or portrait. A new project starts on the classic layout, portrait, with the paper chosen automatically.
+`PAPER_SIZES`: A4 210 × 297, A3 297 × 420, A2 420 × 594 and A1 594 × 841 mm, in landscape or portrait. A new project starts on the classic layout, portrait, with the paper chosen automatically.
 
 ## The sheet scene
 
@@ -135,7 +135,8 @@ Rows are 1.55 × the table text size apart. A table that reaches the bottom cont
 | --- | --- | --- | --- |
 | `SCALE_TOO_LARGE_AREA` | error | export | No standard scale fits and none is chosen |
 | `DRAWING_OFF_SHEET` | error | export | The drawing at the chosen scale is wider or taller than the drawing area |
-| `TEXT_OVERFLOW` | error | export | A panel's text doesn't fit its column, or one word too long to wrap is wider than the column |
+| `TEXT_OVERFLOW` | error | export | A panel's text doesn't fit its column, or one word too long to wrap is wider than the column. On the classic sheet: a line wider than the sheet (the advice is to shorten it or turn the sheet to landscape, never a larger sheet), or a title block that leaves the drawing under a fifth of the sheet's height |
+| `TEXT_OFF_SHEET` | error | export | Text on the face runs past the frame, or a label in the drawing found no place inside it |
 | `TEXT_SCRIPT_NOT_SUPPORTED` | error | export | Text on any page has a character from U+0900 to U+0DFF, which the embedded fonts can't draw |
 | `LABELS_OVERLAP` | warning | nothing | Two drawing labels, or a label and a boundary point, cover each other |
 | `LABEL_LONGER_THAN_LEG` | information | nothing | A leg's label is longer than 1.05 × the leg on paper |

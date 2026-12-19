@@ -72,3 +72,24 @@ Not yet verified: a real call with the production model on a synthetic descripti
 - **Not asked for where it couldn't be kept:** a plan already drawn from its figures, or one read from 24 scans already, is read for its details only.
 
 Tests: [`figures.test.ts`](../../src/core/survey/oldplan/figures.test.ts), [`trust.test.ts`](../../src/core/survey/oldplan/trust.test.ts), [`findings.test.ts`](../../src/core/survey/oldplan/findings.test.ts), [`where.test.ts`](../../src/core/survey/oldplan/where.test.ts), [`old-plan-figures.test.ts`](../../src/app/app/survey/old-plan-figures.test.ts), [`old-plan-start.test.ts`](../../src/app/app/survey/old-plan-start.test.ts), the stage 360 parts of [`drafting.test.ts`](../../src/server/survey/drafting.test.ts), and [`survey-read-sources.test.ts`](../../tests/db/survey-read-sources.test.ts) for the database.
+
+## Everything the old plan writes, and the new plan set beside it (stage 361)
+
+[ADR 0368](../adr/0368-an-old-plans-writing-listed-whole-and-set-beside-the-new-plan.md), [ADR 0369](../adr/0369-the-same-plan-made-again-or-a-new-survey.md). Stage 360's reads take what the new plan's fields need and the figures. Anything else the paper writes was never asked for, so nothing could say it was missing. A third read now lists all of it, and tested code compares.
+
+| | What | Who works it out |
+| --- | --- | --- |
+| The list | Every piece of writing on the paper, word for word, with its kind, how clearly it was seen, whether it is printed, handwritten or a stamp, and where on which page | The reader copies (`SURVEY_INVENTORY_PROMPT`); [`inventory.ts`](../../src/core/survey/oldplan/inventory.ts) keeps the words as they came |
+| The comparison | For each line: on the new plan, changed on purpose with the reason, differs from the paper, not on the new plan, hard to read, or left off by the surveyor | [`transferReport`](../../src/core/survey/oldplan/transfer.ts), from the sheet the plan really draws. No model |
+| What the plan is | The same plan made again, or a new survey that cites the old plan | The surveyor chooses; `planAs` moves the old plan's own number and dates only into fields nobody typed |
+
+- **Words, never figures.** Bearings, distances and coordinates stay with the two figure reads and their checks. An abbreviation stays as printed.
+- **Nothing is put on the plan by the comparison.** The surveyor settles each line that waits on the Draft step ("Checked against the old plan"): right as it is, left off, into the notes exactly as printed, the sheet drawn at the scale the old plan prints, or the extent line made to give the old plan's extent as stated. Several at once, each kept with its line, each undoable.
+- **Four kinds of line have their own rule:** a surveyor's name or address is looked for in the surveyor's own block, an extent is set beside the plan's extent line figure for figure, a row of the Reference says why it is absent (the code isn't used, isn't in the list, or means something else there), and what the old plan draws must be on the new drawing, not only named in the title block. The reasons are in ADR 0368.
+- **A line that waits holds approval** (`OLD_PLAN_NOT_CARRIED`), never the draft print.
+- **A plan started from old-plan scans alone starts as the same plan again:** its number and dates are the paper's, and today's date is never offered for it.
+- **On the start screen a photo is taken as a deed or old plan** unless a survey file is chosen with it, when it is offered as a field sketch as before. The surveyor can change it either way.
+- **The reservation counts the third call.**
+- **What the list can't do:** a line the reader never saw isn't in it. The card says the surveyor's own look at the paper is still the check, and says when the list was cut short.
+
+Tests: [`inventory.test.ts`](../../src/core/survey/oldplan/inventory.test.ts), [`transfer.test.ts`](../../src/core/survey/oldplan/transfer.test.ts), [`drafting.test.ts`](../../src/server/survey/drafting.test.ts), [`start-uploads.test.ts`](../../src/components/survey/start-uploads.test.ts).

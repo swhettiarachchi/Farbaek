@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { sketchFileNames } from "@/core/survey/autosurvey/sketch";
-import { fromKept, keptSketches, readAlready, toKept, type Upload } from "./start-uploads";
+import { fromKept, keptSketches, readAlready, sortPhotos, toKept, withNewPhotos, type Upload } from "./start-uploads";
 
 const photo = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], { type: "image/jpeg" });
 const UPLOADS: Upload[] = [
@@ -97,5 +97,45 @@ describe("sketch photos kept until their read is saved", () => {
     expect(readAlready({ before, names }, { readAt: before, files })).toBe(false);
     expect(readAlready({ before, names }, { readAt: "2026-11-24T10:01:00Z", files: ["other.jpg"] })).toBe(false);
     expect(readAlready({ before, names }, null)).toBe(false);
+  });
+});
+
+describe("what a photo is taken as before the surveyor says (stage 361)", () => {
+  const shot = (key: string, more: Partial<Extract<Upload, { kind: "sketch" }>> = {}): Upload => ({ key, name: `${key}.jpg`, size: 4, kind: "sketch", photo, problem: null, ...more });
+  const data: Upload = UPLOADS[0]!;
+  const isDeed = (u: Upload) => u.kind === "sketch" && u.deed === true;
+
+  it("takes a photo as an earlier plan or a deed when the screen holds no survey file, and says it guessed", () => {
+    const got = withNewPhotos([], [shot("a"), shot("b")]);
+    expect(got.map(isDeed)).toEqual([true, true]);
+    expect(got.every((u) => u.kind === "sketch" && u.guessed === true)).toBe(true);
+    // A photo that couldn't be opened is nothing yet.
+    expect(isDeed(withNewPhotos([], [shot("x", { photo: null, problem: "This photo couldn't be opened here." })])[0]!)).toBe(false);
+  });
+
+  it("leaves a photo a field sketch when a survey file is on the screen or comes with it", () => {
+    expect(withNewPhotos([data], [shot("a")]).map(isDeed)).toEqual([false, false]);
+    expect(withNewPhotos([], [shot("a"), data]).map(isDeed)).toEqual([false, false]);
+  });
+
+  it("puts a guessed photo back to a sketch once a survey file arrives, and never one the surveyor marked", () => {
+    const first = withNewPhotos([], [shot("guess")]);
+    const marked = shot("mine", { deed: true });
+    const after = withNewPhotos([...first, marked], [data]);
+    expect(after.map(isDeed)).toEqual([false, true, false]);
+    expect(after[0]!.kind === "sketch" && after[0]!.guessed).toBeUndefined();
+    // Sorting again changes nothing, and with no survey file nothing is put back.
+    expect(sortPhotos(after)).toEqual(after);
+    expect(sortPhotos(first)).toEqual(first);
+  });
+
+  it("never touches a scanned PDF, which is only ever the deed or an old plan", () => {
+    const pdf = shot("scan", { deed: true, pdf: true });
+    expect(withNewPhotos([pdf], [data])[0]).toEqual(pdf);
+  });
+
+  it("doesn't keep the guess in the browser's store: a photo that comes back is as the surveyor left it", () => {
+    const kept = toKept(withNewPhotos([], [shot("a")]), "", "LOCAL");
+    expect(kept.uploads[0]).toEqual({ name: "a.jpg", size: 4, kind: "sketch", photo, deed: true });
   });
 });

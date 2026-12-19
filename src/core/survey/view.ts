@@ -13,6 +13,7 @@ import { placedFindings } from "./symbols/placed";
 import { drawnPointIds, usedPointIds, type SurveyDocument } from "./document";
 import { fieldPointsFinding, onPlanIds, planPartOf, printsFieldPoints } from "./field-points";
 import { computeLots, type PlanLots } from "./lots";
+import { listGap, transferFinding, transferReport, type TransferReport } from "./oldplan/transfer";
 import type { ParcelResult, SurveyPoint } from "./parcel";
 import { blocked, checkSurvey, SEVERITY_ORDER, type Finding } from "./qc";
 import { composeSheet, type ComposedSheet, type SurveyorDetails } from "./sheet/compose";
@@ -53,6 +54,8 @@ export interface PlanView {
   blocksApproval: Finding[];
   /** What the field points drew (stage 344): how many marked, and whether there were too many to mark or to number. Absent without the setting. */
   fieldPoints?: { drawn: number; tooMany: boolean; labelsLeftOff: boolean };
+  /** The sheet set beside the old plan it was read from, line by line (stage 361): absent when the plan keeps no list of an old plan's writing. */
+  transfer?: TransferReport;
 }
 
 export function buildPlan(input: PlanInput): PlanView {
@@ -73,12 +76,15 @@ export function buildPlan(input: PlanInput): PlanView {
   const field = shown.fieldPoints ? withFieldPoints(composed, shown, input.points, onPlanIds(doc, input.points)) : null;
   const sheet = field ? field.sheet : composed;
   const said = field ? fieldPointsFinding(shown, field.drawn, field.tooMany) : null;
-  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null, pointsFromOldPlan: input.pointsFromOldPlan === true }), ...composed.findings, ...(said ? [said] : []), ...correctionFindings(input.points, input.corrections ?? []), ...placedFindings(doc, input.points, drawnSymbols(composed))].sort(
+  // The sheet as it will print, set beside the old plan's own writing (stage 361, ADR 0368): what isn't carried is one of the checks.
+  const transfer = transferReport(doc, sheet.pages);
+  const notCarried = transferFinding(transfer, listGap(doc));
+  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null, pointsFromOldPlan: input.pointsFromOldPlan === true }), ...composed.findings, ...(said ? [said] : []), ...correctionFindings(input.points, input.corrections ?? []), ...placedFindings(doc, input.points, drawnSymbols(composed)), ...(notCarried ? [notCarried] : [])].sort(
     (x, y) => SEVERITY_ORDER.indexOf(x.severity) - SEVERITY_ORDER.indexOf(y.severity),
   );
   const blocksExport = blocked(findings, "export");
   const blocksData = blocksExport.filter((f) => f.target.kind !== "sheet" && f.target.kind !== "field" && f.code !== "BOUNDARY_NOT_SET");
-  return { crs, lots, parcel, findings, sheet, blocksExport, blocksData, blocksApproval: blocked(findings, "approval"), ...(field ? { fieldPoints: { drawn: field.drawn, tooMany: field.tooMany, labelsLeftOff: field.labelsLeftOff } } : {}) };
+  return { crs, lots, parcel, findings, sheet, blocksExport, blocksData, blocksApproval: blocked(findings, "approval"), ...(field ? { fieldPoints: { drawn: field.drawn, tooMany: field.tooMany, labelsLeftOff: field.labelsLeftOff } } : {}), ...(transfer ? { transfer } : {}) };
 }
 
 /** The placed symbols a composed sheet drew, on any of its pages (stage 346): the others are outside every drawing. */

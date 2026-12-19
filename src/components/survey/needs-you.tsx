@@ -128,8 +128,8 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
         ) : null}
         {/* A point's own finding is shown at the point on the drawing; one about a sketch keeps its link to the sketch too (review of stage 344). */}
         {e.step && e.step !== "plan" && !(e.point && e.step === "points") ? (
-          <Link href={`${base}?step=${e.step}`} className="inline-flex min-h-10 items-center text-sm font-medium text-accent underline-offset-2 hover:underline">
-            {e.code.startsWith("SKETCH_") ? "See the sketch" : e.group === "fix" ? "Fix it" : e.confirm ? "Correct it" : "Open"} on the {STEP_NAMES[e.step]} step
+          <Link href={`${base}?step=${e.step}${e.code === "OLD_PLAN_NOT_CARRIED" ? "#old-plan-transfer" : ""}`} className="inline-flex min-h-10 items-center text-sm font-medium text-accent underline-offset-2 hover:underline">
+            {e.code.startsWith("SKETCH_") ? "See the sketch" : e.code === "OLD_PLAN_NOT_CARRIED" ? "Go through the list" : e.group === "fix" ? "Fix it" : e.confirm ? "Correct it" : "Open"} on the {STEP_NAMES[e.step]} step
           </Link>
         ) : null}
       </div>

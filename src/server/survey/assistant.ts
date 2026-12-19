@@ -9,7 +9,7 @@
  */
 import { approxTokens, reserveUnits } from "@/core/billing/rate-card";
 import { checkTurn } from "@/core/survey/assistant/check";
-import { assistContext } from "@/core/survey/assistant/context";
+import { assistContext, type AssistFacts } from "@/core/survey/assistant/context";
 import type { AssistLanguage } from "@/core/survey/assistant/languages";
 import type { AssistOutput, PlanOp } from "@/core/survey/assistant/ops";
 import type { SurveyDocument } from "@/core/survey/document";
@@ -76,6 +76,21 @@ export interface AssistInput {
   lang: AssistLanguage;
   inputMethod: "voice" | "typed";
   recent: readonly string[];
+  /** The surveyor's own day (2026-12-18), for "today's date" (stage 363); absent when the browser's isn't near the server's. */
+  today?: string;
+  /** Counts the model may know, to route a question. Never trusted for anything else. */
+  facts?: AssistFacts;
+}
+
+/**
+ * The surveyor's day as their browser says it, if it is a real date within two days of the server's clock: the world's time zones
+ * are never further apart than that. Anything else is no day at all, so today's date is then asked for as a date.
+ */
+export function todayFrom(browser: unknown, now: Date = new Date()): string | undefined {
+  if (typeof browser !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(browser)) return undefined;
+  const at = Date.parse(`${browser}T12:00:00Z`);
+  if (Number.isNaN(at) || new Date(at).toISOString().slice(0, 10) !== browser) return undefined;
+  return Math.abs(at - now.getTime()) <= 2 * 86_400_000 ? browser : undefined;
 }
 
 export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssistant>, input: AssistInput, signal?: AbortSignal): Promise<WriteResult<{ turnId: string | null; output: AssistOutput; model: string }>> {
@@ -84,7 +99,7 @@ export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssista
   const words = input.words.trim();
   if (!words) return fail("INVALID_REQUEST", "Say or type an instruction first.");
   if (words.length > ASSIST_LIMITS.words) return fail("INVALID_REQUEST", `Keep one instruction under ${ASSIST_LIMITS.words.toLocaleString("en-US")} characters.`);
-  const context = assistContext({ doc: input.document, points: input.points, selection: input.selection, recent: input.recent.slice(-ASSIST_LIMITS.recent), step: "plan" });
+  const context = assistContext({ doc: input.document, points: input.points, selection: input.selection, recent: input.recent.slice(-ASSIST_LIMITS.recent), step: "plan", ...(input.facts ? { facts: input.facts } : {}) });
   const request = { words, lang: input.lang, plan: context.plan };
 
   // Free while Survey Studio is tested (ADR 0212): no plan is read, and nothing is drawn from the workspace.
@@ -110,7 +125,7 @@ export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssista
   let usable: boolean;
   let checked: ReturnType<typeof checkTurn>;
   try {
-    checked = checkTurn({ instruction: words, output: outcome.output, doc: input.document, points: input.points, selection: input.selection, refs: context.refs, inputMethod: input.inputMethod });
+    checked = checkTurn({ instruction: words, output: outcome.output, doc: input.document, points: input.points, selection: input.selection, refs: context.refs, inputMethod: input.inputMethod, ...(input.today ? { today: input.today } : {}) });
     usable = checked.ops.length > 0 || checked.question !== null;
   } catch {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });

@@ -51,7 +51,8 @@ describe("where on a scan a detail was read", () => {
     // A place in a scan the plan's list doesn't hold is said as that, never as another scan.
     const lost = whereOf([PHOTO], { file: 4, page: 1, part: "left" });
     expect(lost.source).toBeNull();
-    expect(lost.said).toBe("A scan no longer listed, middle left");
+    // Said in the middle of a sentence ("From a scan no longer listed.").
+    expect(lost.said).toBe("a scan no longer listed, middle left");
   });
 
   it("reads a detail's place from the plan's own record, and nothing where none was kept", () => {

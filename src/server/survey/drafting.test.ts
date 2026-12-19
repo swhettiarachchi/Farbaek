@@ -8,7 +8,8 @@ import { emptyDocument } from "@/core/survey/document";
 import { SAMPLE_POINTS } from "@/core/survey/fixtures";
 import { createHash } from "node:crypto";
 import type { FiguresOutput } from "@/core/survey/oldplan/figures";
-import type { DraftRequest, FiguresRequest, SurveyDraftOutcome, SurveyDrafter, SurveyFiguresOutcome } from "@/server/ai/survey-drafter";
+import type { InventoryOutput } from "@/core/survey/oldplan/lines";
+import type { DraftRequest, FiguresRequest, SurveyDraftOutcome, SurveyDrafter, SurveyFiguresOutcome, SurveyInventoryOutcome } from "@/server/ai/survey-drafter";
 import type { AiUsageDeps, FreeUsageDeps } from "@/server/workspace/ai-usage";
 import type { OrgRole } from "@/server/workspace/types";
 import type { WriteDeps } from "@/server/workspace/use-cases";
@@ -29,12 +30,18 @@ const OUTPUT: DraftOutput = {
 };
 
 /** A labelled fake drafter: it never calls a model. */
-function fakeDrafter(result: SurveyDraftOutcome, copies: (SurveyFiguresOutcome | "throws")[] = []) {
+function fakeDrafter(result: SurveyDraftOutcome, copies: (SurveyFiguresOutcome | "throws")[] = [], list: SurveyInventoryOutcome | "throws" = { ok: false, failure: "PROVIDER_ERROR", usage: null }) {
   const d = {
     model: "claude-sonnet-5-5",
     maxOutputTokens: 12_000,
     requests: [] as unknown[],
     passes: [] as number[],
+    listed: 0,
+    async inventory(): Promise<SurveyInventoryOutcome> {
+      d.listed += 1;
+      if (list === "throws") throw new Error("fake failure");
+      return list;
+    },
     async figures(r: FiguresRequest): Promise<SurveyFiguresOutcome> {
       d.passes.push(r.pass);
       const copy = copies[r.pass - 1] ?? { ok: false, failure: "PROVIDER_ERROR", usage: null };
@@ -50,7 +57,7 @@ function fakeDrafter(result: SurveyDraftOutcome, copies: (SurveyFiguresOutcome |
       return result;
     },
   };
-  return d satisfies SurveyDrafter & { requests: unknown[]; passes: number[] };
+  return d satisfies SurveyDrafter & { requests: unknown[]; passes: number[]; listed: number };
 }
 
 function fakeDeps(role: OrgRole = "member") {
@@ -227,7 +234,8 @@ describe("copying an old plan's figures beside its details (stage 360)", () => {
     expect(f.calls.map((c) => c.name)).toEqual(["reserve", "settle", "record"]);
     const alone = fakeDeps();
     await readSurveyPhotos(alone.deps, { family: "anthropic", create: () => fakeDrafter({ ok: true, output: DETAILS, usage }) }, { ...common, images });
-    expect(reserved(f.calls)).toBeGreaterThan(2 * reserved(alone.calls));
+    // Four answers are reserved for in place of two: the details and the list of the paper's writing are asked for either way.
+    expect(reserved(f.calls)).toBeGreaterThan(1.8 * reserved(alone.calls));
     expect(JSON.stringify(f.calls[1]!.input)).not.toBe(JSON.stringify(alone.calls[1]!.input));
     expect(r.value.figures).toEqual({ reads: 2, lots: 1, sides: 4, coordinates: 0, replaces: false, dropped: [], questions: [] });
     const read = r.value.document.detailsRead!;
@@ -294,6 +302,66 @@ describe("copying an old plan's figures beside its details (stage 360)", () => {
     expect(r.value.figures).toBeUndefined();
     // Where each detail was read is kept all the same.
     expect(r.value.document.detailsRead!.trace!["sheet.village"]).toMatchObject({ file: 1 });
+  });
+
+  // SYNTHETIC writing: the list of everything on the paper, asked for beside the details (stage 361).
+  const NO_OWN = { planNumber: "", planDate: "", surveyedOn: "", by: "", byDesignation: "", lot: "", scale: "", citedNumber: "", citedDate: "", citedBy: "", citedByDesignation: "", citedLots: "" };
+  const row = (words: string, kind: InventoryOutput["lines"][number]["kind"]): InventoryOutput["lines"][number] => ({ words, kind, hand: "printed", file: "1", page: "1", part: "top", clear: "clear" });
+  const LIST: InventoryOutput = { lines: [row("PLAN No. S-12", "plan_number"), row("situated at Samplegama in Sample Pattu", "title"), row("B.F.Dn", "feature")], own: { ...NO_OWN, planNumber: "S-12", scale: "1:500" }, cut: "no" };
+
+  it("lists every piece of writing on the paper beside the details, under the same reservation, and joins each line to what it filled", async () => {
+    const f = fakeDeps();
+    const drafter = fakeDrafter({ ok: true, output: DETAILS, usage }, [], { ok: true, output: LIST, usage });
+    const r = await readSurveyPhotos(f.deps, { family: "anthropic", create: () => drafter }, { ...common, images });
+    if (!r.ok) throw new Error("the read failed");
+    expect(drafter.listed).toBe(1);
+    expect(drafter.passes).toEqual([]);
+    expect(f.calls.map((c) => c.name)).toEqual(["reserve", "settle", "record"]);
+    expect(r.value.inventory).toEqual({ lines: 3, total: 3, cut: false });
+    const read = r.value.document.detailsRead!;
+    expect(read.inventory!.map((l) => l.words)).toEqual(["PLAN No. S-12", "situated at Samplegama in Sample Pattu", "B.F.Dn"]);
+    // The title's line is joined to the village it filled; the code is kept exactly as written.
+    expect(read.inventory![1]).toMatchObject({ id: "t2", kind: "title", file: 1, page: 1, part: "top", for: ["sheet.village"] });
+    expect(read.own).toEqual({ planNumber: "S-12", scale: "1:500" });
+    expect(read.sources).toEqual([{ name: "old plan.jpg", sha256: sha, kind: "image/jpeg", pages: 1 }]);
+    // Both answers are paid for: the settlement isn't the one a read whose list failed makes.
+    const without = fakeDeps();
+    await readSurveyPhotos(without.deps, { family: "anthropic", create: () => fakeDrafter({ ok: true, output: DETAILS, usage }) }, { ...common, images });
+    expect(JSON.stringify(f.calls[1]!.input)).not.toBe(JSON.stringify(without.calls[1]!.input));
+    // The list changes nothing the surveyor measures or types.
+    expect(r.value.document.lots).toEqual([]);
+    expect(r.value.document.sheet.planNumber).toBe("");
+  });
+
+  it("keeps the read when the list fails or throws, and says the list wasn't made", async () => {
+    for (const list of ["throws", { ok: false, failure: "PROVIDER_BUSY", usage: null }] as const) {
+      const f = fakeDeps();
+      const r = await readSurveyPhotos(f.deps, { family: "anthropic", create: () => fakeDrafter({ ok: true, output: DETAILS, usage }, [], list) }, { ...common, images });
+      if (!r.ok) throw new Error("the read failed");
+      expect(r.value.document.sheet.village).toBe("Samplegama");
+      expect(r.value.inventory!.missed).toMatch(/wasn't made this time/);
+      expect(r.value.document.detailsRead?.inventory).toBeUndefined();
+      expect(f.calls.map((c) => c.name)).toEqual(["reserve", "settle", "record"]);
+    }
+  });
+
+  it("refunds the whole reservation when the details fail, whatever the list did", async () => {
+    const f = fakeDeps();
+    const r = await readSurveyPhotos(f.deps, { family: "anthropic", create: () => fakeDrafter({ ok: false, failure: "REFUSED", usage: null }, [], { ok: true, output: LIST, usage }) }, { ...common, images });
+    expect(r.ok).toBe(false);
+    expect(f.calls.map((c) => c.name)).toEqual(["reserve", "settle"]);
+  });
+
+  it("adds a second read's writing to the list an earlier read left", async () => {
+    const first = await readSurveyPhotos(fakeDeps().deps, { family: "anthropic", create: () => fakeDrafter({ ok: true, output: DETAILS, usage }, [], { ok: true, output: LIST, usage }) }, { ...common, images });
+    if (!first.ok) throw new Error("the read failed");
+    const more: InventoryOutput = { lines: [row("B.F.Dn", "feature"), row("Proposed Drain", "feature")], own: NO_OWN, cut: "no" };
+    const other = [{ mediaType: "image/jpeg" as const, data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 2]), name: "corner.jpg" }];
+    const second = await readSurveyPhotos(fakeDeps().deps, { family: "anthropic", create: () => fakeDrafter({ ok: true, output: { ...DETAILS, fields: [] }, usage }, [], { ok: true, output: more, usage }) }, { ...common, document: first.value.document, images: other });
+    if (!second.ok) throw new Error("the read failed");
+    expect(second.value.inventory).toEqual({ lines: 1, total: 4, cut: false });
+    expect(second.value.document.detailsRead!.inventory!.at(-1)).toMatchObject({ id: "t4", words: "Proposed Drain", file: 2 });
+    expect(second.value.document.detailsRead!.own).toEqual({ planNumber: "S-12", scale: "1:500" });
   });
 
   it("names a scan by its file name without anything unseen in it", () => {

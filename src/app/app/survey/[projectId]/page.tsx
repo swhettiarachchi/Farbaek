@@ -33,6 +33,8 @@ import { FindingsList } from "@/components/survey/findings";
 import { DraftPanel } from "@/components/survey/draft-panel";
 import { OldPlanFigures } from "@/components/survey/old-plan-figures";
 import { KeptScans, OldPlanDetails } from "@/components/survey/old-plan-read";
+import { OldPlanGap, OldPlanTransfer } from "@/components/survey/old-plan-transfer";
+import { listGap } from "@/core/survey/oldplan/transfer";
 import { DraftNext } from "@/components/survey/draft-next";
 import { Disclosure } from "@/components/ui/disclosure";
 import { ResumeSketches } from "@/components/survey/resume-sketches";
@@ -60,6 +62,8 @@ import { autoDoubt, doubtContext, drawnWithoutDoubt, exceptionsFor, planStatus, 
 import { readModelKey } from "@/server/ai/workspace-ai";
 import { fmt } from "@/core/survey/sheet/compose";
 import { printGuide } from "@/core/survey/sheet/print";
+import { printBlockers } from "@/core/survey/sheet/print-ready";
+import { PrintPlan } from "@/components/survey/print-plan";
 import { pageName } from "@/core/survey/export/svg";
 import { compareDocuments, type ChangeArea } from "@/core/survey/compare";
 import { withConstructed } from "@/core/survey/construct";
@@ -400,9 +404,21 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
           </div>
         </Card>
       ) : null}
+      {/* An old plan read with nothing surveyed and no figures printed on it (stage 361): said plainly, with what can be done. */}
+      {step === "draft" && !sample && doc.detailsRead?.inventory && !doc.detailsRead.figures && data.points.length === 0 ? (
+        <Notice tone="info">
+          This old plan gives nothing to draw the land from. No bearings, distances or coordinates were found printed on it, and a shape taken off a picture is not a measurement. Everything written on it is listed below and carried to the new plan. To draw the land, add the survey&apos;s points on the Points step, or read a page of the old plan that prints its schedule of bearings and distances.
+        </Notice>
+      ) : null}
       {step === "draft" && !sample && doc.detailsRead ? (
         <OldPlanDetails key={`details-${data.drawing.version}`} projectId={projectId} baseVersion={data.drawing.version} document={doc} kept={keptScans.scans} off={readOnly} />
       ) : null}
+      {/* The sheet the new plan prints, set beside every line of writing listed from the old plan (stage 361). */}
+      {step === "draft" && !sample && view.transfer ? (
+        <OldPlanTransfer key={`transfer-${data.drawing.version}`} projectId={projectId} baseVersion={data.drawing.version} document={doc} report={view.transfer} kept={keptScans.scans} off={readOnly} />
+      ) : null}
+      {/* An old plan whose writing was never listed has no report: the card says so, and takes the surveyor's word that they compared it. */}
+      {step === "draft" && !sample && !view.transfer && (listGap(doc) !== null || doc.detailsRead?.byHand) ? <OldPlanGap key={`gap-${data.drawing.version}`} projectId={projectId} baseVersion={data.drawing.version} document={doc} off={readOnly} /> : null}
 
       {step === "draft" ? (
         <Disclosure summary="Other ways to draw the plan" hint="From the points' field codes, from a description of the job, or from an old plan.">
@@ -475,7 +491,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
       {step === "plan" && anything ? <NeedsYou doc={doc} points={data.points} findings={view.findings} base={base} projectId={projectId} baseVersion={data.drawing.version} readOnly={readOnly} approved={Boolean(approval)} /> : null}
 
       {step === "plan" ? (
-        <AssistantProvider earlier={assistHistory}>
+        <AssistantProvider earlier={assistHistory} serverDay={now.toISOString().slice(0, 10)}>
         <PlanEditor
           key={focusPoint ? `${data.drawing.version}@${focusPoint}` : data.drawing.version}
           focusPoint={focusPoint}
@@ -512,25 +528,15 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
         <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
           <Card>
             <CardTitle icon={DownloadSimpleIcon}>Files</CardTitle>
+            {/* Print and Download PDF, one press each (stage 362). A plan that can't be exported keeps both: each check is listed with
+                what to do and a link to where it's fixed, in the words of the mode this person works in. */}
+            <div className="mt-4">
+              <PrintPlan base={base} version={data.drawing.version} blockers={printBlockers(view.blocksExport, { base, mode })} />
+            </div>
             {view.blocksExport.length > 0 ? (
-              <div className="mt-4 grid gap-2">
-                <p className="text-sm text-ink-2">{view.blocksData.length > 0 ? "The PDF, SVG, DXF and GeoJSON" : "The PDF, SVG and DXF"} can&apos;t be made until these are fixed:</p>
-                <ul className="grid list-disc gap-1 pl-5 text-sm text-ink">
-                  {view.blocksExport.map((f, i) => (
-                    <li key={i}>{f.message}</li>
-                  ))}
-                </ul>
-              </div>
+              <p className="mt-3 text-sm text-ink-2">{view.blocksData.length > 0 ? "The SVG, DXF and GeoJSON wait" : "The SVG and DXF wait"} for the same fixes.</p>
             ) : (
-              <div className="mt-4 grid gap-2">
-                <a href={`${base}/export/pdf?version=${data.drawing.version}&inline=1`} target="_blank" rel="noopener" className={buttonClasses("primary", "md", "justify-start")}>
-                  <PrinterIcon size={16} weight="bold" aria-hidden />
-                  Open the PDF to print
-                </a>
-                <a href={`${base}/export/pdf?version=${data.drawing.version}`} className={buttonClasses("secondary", "md", "justify-start")}>
-                  <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
-                  Download the PDF
-                </a>
+              <div className="mt-2 grid gap-2">
                 <a href={`${base}/export/dxf?version=${data.drawing.version}`} className={buttonClasses("secondary", "md", "justify-start")}>
                   <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
                   DXF for CAD (R12, metres)
@@ -593,7 +599,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                   <li key={s}>{s}</li>
                 ))}
               </ol>
-              <Link href={`${base}?step=plan`} className="mt-2 inline-flex min-h-10 items-center font-medium text-sm text-accent underline-offset-2 hover:underline pointer-coarse:min-h-11">
+              <Link href={`${base}?step=plan&tab=sheet`} className="mt-2 inline-flex min-h-10 items-center font-medium text-sm text-accent underline-offset-2 hover:underline pointer-coarse:min-h-11">
                 Change the paper or scale on the Sheet tab
               </Link>
             </Card>

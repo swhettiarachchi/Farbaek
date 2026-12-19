@@ -27,7 +27,9 @@ describe("GET /app/survey/<project>/export/svg", () => {
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toBe("image/svg+xml; charset=utf-8");
     expect(r.headers.get("content-disposition")).toMatch(/^attachment; filename="[A-Za-z0-9-]+-plan\.svg"$/);
-    expect(r.headers.get("content-security-policy")).toBe("default-src 'none'; style-src 'unsafe-inline'; font-src data:; sandbox");
+    expect(r.headers.get("content-security-policy")).toBe("default-src 'none'; style-src 'unsafe-inline'; font-src data:; sandbox; frame-ancestors 'none'");
+    // Nothing but the plan's own PDF, shown in place, is ever framed (stage 362).
+    expect(r.headers.get("x-frame-options")).toBe("DENY");
     expect(r.headers.get("x-content-type-options")).toBe("nosniff");
     expect(r.headers.get("cache-control")).toBe("private, no-store");
     const body = Buffer.from(await r.arrayBuffer());

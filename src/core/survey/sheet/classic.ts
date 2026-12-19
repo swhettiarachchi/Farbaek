@@ -328,10 +328,22 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   let chosen: { lay: ReturnType<typeof plan>; scale: number | null } | null = null;
   let suggested: number | null = null;
   const tryScales = doc.settings.scale ? [doc.settings.scale] : [...PREFERRED_SCALES];
+  // A paper's layout is the same at every scale, so it's laid out once however many scales are tried on it.
+  const laid = new Map<PaperSize, ReturnType<typeof plan>>();
+  const layOn = (p: PaperSize) => {
+    const known = laid.get(p);
+    if (known) return known;
+    const lay = plan(frameFor(p, landscape));
+    laid.set(p, lay);
+    return lay;
+  };
+  // The first paper and scale the drawing fits is the choice. It is not passed over for a sheet whose own text doesn't fit (stage 362,
+  // ADR 0370): every text size here is a share of the sheet's height, so a larger sheet is the same layout enlarged, and a line too wide
+  // for A4 is too wide for A3 (auto-paper.test.ts). Turning the sheet is what gives a wide line room, and that is the person's choice.
   for (const pass of doc.settings.paper === "auto" ? [papers, ["A2" as PaperSize]] : [papers]) {
     for (const scale of tryScales) {
       for (const p of pass) {
-        const lay = plan(frameFor(p, landscape));
+        const lay = layOn(p);
         if (fits(lay, scale)) {
           chosen = { lay, scale };
           break;
@@ -343,7 +355,7 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   }
   if (b && !doc.settings.scale) {
     for (const scale of PREFERRED_SCALES) {
-      if (fits(chosen?.lay ?? plan(frameFor(papers[0]!, landscape)), scale)) {
+      if (fits(chosen?.lay ?? layOn(papers[0]!), scale)) {
         suggested = scale;
         break;
       }
@@ -577,10 +589,12 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   front.push(...below);
 
   if (lay.tooWide) {
-    findings.push({ code: "TEXT_OVERFLOW", severity: "error", message: "Some of the sheet's text is wider than the sheet.", target: { kind: "sheet" }, action: "Shorten the longest word or line, or choose a larger sheet.", blocks: ["export"] });
+    // A larger sheet was the advice until stage 362. It is the same layout enlarged, so the line is as wide on it: turning the sheet is
+    // what gives a line room (auto-paper.test.ts).
+    findings.push({ code: "TEXT_OVERFLOW", severity: "error", message: "Some of the sheet's text is wider than the sheet.", target: { kind: "sheet" }, action: landscape ? "Shorten the longest word or line." : "Shorten the longest word or line, or turn the sheet to landscape.", blocks: ["export"] });
   }
   if (b && lay.vp.h < f.fh * 0.2) {
-    findings.push({ code: "TEXT_OVERFLOW", severity: "error", message: "The title block leaves too little room for the drawing.", target: { kind: "sheet" }, action: "Shorten the description or the boundaries, or choose a larger sheet.", blocks: ["export"] });
+    findings.push({ code: "TEXT_OVERFLOW", severity: "error", message: "The title block leaves too little room for the drawing.", target: { kind: "sheet" }, action: "Shorten the description or the boundaries.", blocks: ["export"] });
   }
 
   const crsLine = !input.crs

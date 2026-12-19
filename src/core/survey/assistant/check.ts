@@ -22,7 +22,7 @@ import type { SurveyPoint } from "../parcel";
 import type { RefMap } from "./context";
 import { scriptOf } from "./languages";
 import { readCoordinateRows, readLegs } from "./measure";
-import { type AssistField, type AssistOp, type AssistOutput, type CheckedTurn, type PlanOp } from "./ops";
+import { TODAY_FIELDS, type AssistField, type AssistOp, type AssistOutput, type CheckedTurn, type PlanOp } from "./ops";
 import { legFacing } from "./sides";
 import { numbersExactly, readCount, readDate, readLotName, readNumber, readPointList, readScale, saysNumber } from "./spoken";
 
@@ -69,6 +69,7 @@ const WHAT: Record<AssistOp["op"], string> = {
   add_adjoining: "An adjoining land",
   add_feature: "A line",
   set_field: "A title field",
+  set_today: "Today's date",
   add_note: "A note",
   remove: "Removing it",
   answer: "An answer",
@@ -89,7 +90,13 @@ export interface CheckInput {
   selection: readonly string[];
   refs: RefMap;
   inputMethod: "voice" | "typed";
+  /** The surveyor's own day as a whole date (2026-12-18), for "today's date" (stage 363). Without it, today is never filled in. */
+  today?: string;
 }
+
+/** Words that ask for today: only an instruction with one of them may put today's date anywhere. */
+const TODAY_WORDS = /\btoday(?:['’]s)?\b|\bthis day\b|අද|இன்று/i;
+const TODAY_FIELD_WORDS: Record<(typeof TODAY_FIELDS)[number], string> = { planDate: "The plan's date", surveyDate: "The survey date", partitionDate: "The partition date" };
 
 /** Number words the digit readers don't read: fractions, ordinals and Sinhala numbers, as whole words. */
 const FIGURE_WORDS = new Set([
@@ -386,6 +393,8 @@ export function checkTurn(input: CheckInput): CheckedTurn {
         }
         if (op.setting === "template") {
           if (v !== "classic" && v !== "panel") return dropped.push({ what: "The layout", why: "The layouts are classic and panel." }), null;
+          // Laying the whole sheet out again is asked for by name, as a paper size is: never read into "make the title tidier".
+          if (scriptOf(op.quote) === "en" && !new RegExp(`\\b${v}\\b`, "i").test(op.quote)) return dropped.push({ what: "The layout", why: `The words don't say ${v}.` }), null;
           return { kind: "sheet", setting: "template", value: v, quote: op.quote };
         }
         const on = ["on", "yes", "true", "show"].includes(v) ? true : ["off", "no", "false", "hide"].includes(v) ? false : null;
@@ -545,6 +554,13 @@ export function checkTurn(input: CheckInput): CheckedTurn {
         const max = FIELD_MAX[op.field] ?? 80;
         if (op.value.trim().length > max) return dropped.push({ what, why: `It's longer than ${max} characters.` }), null;
         return { kind: "field", field: op.field, value: op.value.trim(), quote: op.quote };
+      }
+      case "set_today": {
+        const what = TODAY_FIELD_WORDS[op.field];
+        // Today is only ever the surveyor's own word: the instruction must say it, in the quote the operation came from.
+        if (!said(op.quote) || !TODAY_WORDS.test(op.quote)) return dropped.push({ what, why: "You didn't say today, so no date was filled in." }), null;
+        if (!input.today || !/^\d{4}-\d{2}-\d{2}$/.test(input.today) || readDate(input.today) !== input.today) return dropped.push({ what, why: "Today's date isn't known here. Say the date itself." }), null;
+        return { kind: "field", field: op.field, value: input.today, quote: op.quote, today: true };
       }
       case "add_note": {
         if (!from(op.text, op.quote)) return dropped.push({ what: "A note", why: "Its words aren't in what you said." }), null;

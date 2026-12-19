@@ -21,12 +21,14 @@ import {
   WarningCircleIcon,
 } from "@/components/icons";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { unknownCodes } from "@/core/survey/codehints";
 import { LAYER_IDS, type LayerId, type SurveyDocument } from "@/core/survey/document";
 import { GRAMMAR } from "@/core/survey/grammar";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { fmt, type SurveyorDetails } from "@/core/survey/sheet/compose";
+import { printBlockers, setOrientation, setPaper, sheetNow, stopsWords, type FixTab } from "@/core/survey/sheet/print-ready";
 import { textWidth, toModel, toPage, type SceneItem, type SceneText, type SheetPage } from "@/core/survey/sheet/scene";
 import { sourceOf, withWords, wordsFor } from "@/core/survey/sheet/in-place";
 import { InPlaceWords } from "./in-place-words";
@@ -53,12 +55,14 @@ import { boxPoint, drawingView, pinchView, scaleIn, sheetPoint, type Box, type V
 import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
 import { buttonClasses } from "@/components/ui/button";
 import { inputClasses } from "@/components/ui/field";
+import { useAssistant } from "./assistant/assistant-context";
 import { AssistantDock, type EditorBridge } from "./assistant/assistant-dock";
 import { handoffKey } from "./assistant/handoff";
 import { CodesPanel, SheetFields, describeSelection, type SurveyorOption } from "./plan-panels";
 import { SheetSvg } from "./sheet-svg";
 import { alignTo, type Guides } from "./align-guides";
 import { setPlanUnsaved } from "./unsaved-plan";
+import { PrintPlan, useSurveyMode } from "./print-plan";
 import { DrawLineBar, SelectionEditor, cannotFinish, nextDrawing, type Drawing } from "./selection-editor";
 import { AddClitch } from "./clitch-editor";
 import { AddStrip } from "./strip-editor";
@@ -120,9 +124,39 @@ export function PlanEditor(props: PlanEditorProps) {
     historyAt.current = { index: history.index, length: history.stack.length };
   });
   const dirty = history.index !== history.saved;
+  // Whether there are unsaved edits now, for a press that finishes later than it started.
+  const dirtyNow = useRef(dirty);
+  useEffect(() => {
+    dirtyNow.current = dirty;
+  }, [dirty]);
   const [baseVersion, setBaseVersion] = useState(props.baseVersion);
   // A plan with its field points shown opens on the Points tab (stage 344), as does a link to one point.
   const [tab, setTab] = useState<Tab>(props.focusPoint || props.initialDocument.fieldPoints?.shown ? "points" : "sheet");
+  // The column beside the sheet (stage 363, ADR 0371): where the editor has room for one, it holds the assistant's conversation or the
+  // plan's tools, as the surveyor last chose. The room is measured, since the layout below is a container query and not a screen size.
+  const assistant = useAssistant();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [roomy, setRoomy] = useState(false);
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setRoomy(el.getBoundingClientRect().width >= 56 * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  // One assistant, wherever it sits. It is drawn into a holder of its own, and the holder is moved between the foot of the sheet and
+  // the column beside it: a conversation in flight, or one being listened to, must not end because the window got wider.
+  const onClient = useSyncExternalStore(noSubscribe, () => true, () => false);
+  const [assistHolder] = useState<HTMLDivElement | null>(() => {
+    if (typeof document === "undefined") return null;
+    const el = document.createElement("div");
+    el.style.display = "contents";
+    return el;
+  });
+  const barSlot = useRef<HTMLDivElement>(null);
+  const sideSlot = useRef<HTMLDivElement>(null);
+  // Asking for a selection's details shows the tools for now, without changing what the column opens with next time.
+  const [sideNow, setSideNow] = useState<"assistant" | "tools" | null>(null);
   const [selected, setSelected] = useState<string | null>(props.focusPoint ? `pt:${props.focusPoint}` : null);
   // Choosing the surveyed point to use in a place on the plan (stage 344): tapped on the drawing or typed. Null when not choosing.
   const [picking, setPicking] = useState<{ target: ReconnectTarget; from: string } | null>(null);
@@ -290,23 +324,31 @@ export function PlanEditor(props: PlanEditorProps) {
   const undo = useCallback(() => setHistory((h) => (h.index > 0 ? { ...h, index: h.index - 1, coalesce: null } : h)), []);
   const redo = useCallback(() => setHistory((h) => (h.index < h.stack.length - 1 ? { ...h, index: h.index + 1, coalesce: null } : h)), []);
 
-  /** Saves a version; `after` runs once it's saved (or at once when nothing needs saving). */
-  const save = (after?: () => void) => {
+  /**
+   * Saves a version; `after` runs once it's saved (or at once when nothing needs saving), with the version the plan then is. `failed`
+   * runs when it couldn't be saved (stage 362: Print saves first, and must hear either way).
+   */
+  const save = (after?: (version: number) => void, failed?: () => void) => {
     // Nothing can be saved here (the sample, a viewer), so there's nothing unsaved either: go on.
     if (props.readOnly || !dirty) {
-      after?.();
+      after?.(baseVersion);
       return;
     }
     const target = history.index;
     startSaving(async () => {
-      const r = await saveSurveyDrawingAction({ projectId: props.projectId, baseVersion, document: doc });
+      // A call that never reached the server (the connection dropped) is a failed save like any other: said here, and whoever was
+      // waiting on it (a press of Print) is told, so nothing stays waiting for good.
+      const r = await saveSurveyDrawingAction({ projectId: props.projectId, baseVersion, document: doc }).catch(() => ({ status: "error" as const, message: "The plan couldn't be saved: Farbaek couldn't be reached. Check the connection, then save again.", version: undefined }));
       if (r.status === "done" && r.version) {
         setBaseVersion(r.version);
         setHistory((h) => ({ ...h, saved: target, coalesce: null }));
         setMessage({ tone: "done", text: r.message });
-        if (after) after();
+        if (after) after(r.version);
         else router.refresh();
-      } else if (r.status === "error") setMessage({ tone: "error", text: r.message });
+      } else {
+        if (r.status === "error") setMessage({ tone: "error", text: r.message });
+        failed?.();
+      }
     });
   };
 
@@ -829,10 +871,9 @@ export function PlanEditor(props: PlanEditorProps) {
     const [x, y] = toPage(viewport, at.e, at.n);
     return nearestLine(x, y, segments, 3)?.angle ?? null;
   }, [selected, viewport, doc.placedSymbols, pointsById, segments]);
-  const blocking = plan.findings.filter((f) => f.severity === "error");
 
   // What the drafting assistant can see and do: the plan as it stands, through the editor's own history and view.
-  const go = (step: StepId) => save(() => router.push(`/app/survey/${props.projectId}?step=${step}`));
+  const go = (step: StepId, hash?: string) => save(() => router.push(`/app/survey/${props.projectId}?step=${step}${hash && /^[a-z][a-z0-9-]*$/.test(hash) ? `#${hash}` : ""}`));
   const handOver = (value: unknown, step: StepId) => {
     try {
       window.sessionStorage.setItem(handoffKey(props.projectId), JSON.stringify(value));
@@ -914,7 +955,22 @@ export function PlanEditor(props: PlanEditorProps) {
     openDivide: (op) => handOver({ kind: "divide", op }, "boundary"),
     openEntry: (op) => handOver({ kind: "entry", op }, "import"),
     goto: go,
+    // As a changed plan is checked: nobody's approval, the surveyor the plan names, and nothing previewed.
+    checksOf: (document) =>
+      buildPlan({ points: props.points, corrections: props.corrections, document, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: props.surveyors.find((s) => s.userId === document.surveyorUserId) ?? null, approval: null, pointsFromOldPlan: props.pointsFromOldPlan === true }).findings,
   };
+  const side = sideNow ?? assistant?.settings.side ?? "tools";
+  const canSitBeside = roomy && !full && props.assistantAiOff !== undefined && assistant !== null;
+  const assistBeside = canSitBeside && side === "assistant";
+  // After every draw the holder is put where the assistant sits now. Moving the holder moves what is in it, and ends nothing.
+  useLayoutEffect(() => {
+    if (!assistHolder) return;
+    const slot = (assistBeside ? sideSlot.current : null) ?? barSlot.current;
+    if (slot && assistHolder.parentElement !== slot) slot.appendChild(assistHolder);
+  });
+  // The same place in both of the editor's frames, under one key, so going full screen doesn't start it afresh either.
+  const assistantNode =
+    onClient && assistHolder && props.assistantAiOff !== undefined ? createPortal(<AssistantDock bridge={bridge} layout={assistBeside ? "panel" : "bar"} />, assistHolder, "assistant") : null;
 
   /** A corner or a line's point dropped: onto a surveyed point it becomes that point; anywhere else, nothing changes, and that's said. */
   const dropVertex = (d: { owner: "lot" | "feature"; id: string; index: number }, snap: { id: string } | null) => {
@@ -980,17 +1036,58 @@ export function PlanEditor(props: PlanEditorProps) {
   /** From the selection card to its details, under the sheet (leaving full screen first). */
   const showDetails = () => {
     setFull(false);
+    setSideNow("tools");
     setTab("selection");
     window.requestAnimationFrame(() => panelsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
   };
   const status = props.readOnly ? null : saving ? "Saving…" : dirty ? "Unsaved changes" : `Version ${baseVersion}`;
 
+  // A plan printed in one press (stage 362, ADR 0370). What stops this plan's PDF, each with where it's fixed, from the plan as it
+  // stands on this screen: listed by a press of Print, and counted under the drawing.
+  const surveyMode = useSurveyMode();
+  const planBase = `/app/survey/${props.projectId}`;
+  const printStops = useMemo(() => printBlockers(plan.findings, { base: planBase, mode: surveyMode }), [plan, planBase, surveyMode]);
+  /** To the tab a check is fixed on, under the sheet (leaving full screen first), as `showDetails` goes to the selection's. */
+  const showTab = (t: FixTab) => {
+    setFull(false);
+    setSideNow("tools");
+    setTab(t);
+    window.requestAnimationFrame(() => panelsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
+  };
+  const printPlan = (
+    <PrintPlan
+      toolbar
+      base={planBase}
+      version={baseVersion}
+      blockers={printStops}
+      unsaved={dirty && !props.readOnly}
+      wait={saving}
+      // Unsaved edits are saved as a version first, with no question asked: the PDF is always made from a saved version.
+      prepare={() => new Promise<number | null>((resolve) => save(resolve, () => resolve(null)))}
+      // The page catches up with a version saved for the print once the print window has been asked for.
+      // Edits made while the PDF was being prepared stay: the page catches up when they are saved.
+      settled={(saved) => (saved && !dirtyNow.current ? router.refresh() : undefined)}
+      // A check fixed beside the drawing only turns to its tab; one fixed on another step is gone to once the edits are saved.
+      // The Selected tab opens on the thing the check names, where it names one.
+      onFix={(b) => {
+        if (b.step !== "plan" || !b.tab) return save(() => router.push(b.href));
+        if (b.entity) setSelected(b.entity);
+        showTab(b.tab);
+      }}
+      openTab={showTab}
+      // The same two settings the Sheet tab changes, set the same way (print-ready.ts).
+      paper={props.readOnly ? undefined : { setting: doc.settings.paper, orientation: doc.settings.orientation, chosen: plan.sheet.paper, now: sheetNow(plan.sheet), set: (p) => update((d) => setPaper(d, p)), turn: (o) => update((d) => setOrientation(d, o)) }}
+    />
+  );
+
   const toolbar = (
     // Sticky under the phone's header, so Save and whether the plan is saved stay in reach while the panels below are edited.
+    // Beside the drawing (the editor at its widest) the tools stay on one row, as the drawing is held just under them: there the
+    // words "Unsaved changes" give way first. Print's note opens under this row, so in full screen the row is its anchor too.
     <div
       role="toolbar"
       aria-label="Plan tools"
-      className={`z-20 flex flex-wrap items-center gap-2 ${full ? "" : "sticky top-14 -mx-4 bg-canvas/90 px-4 py-2 backdrop-blur-xl sm:-mx-6 sm:px-6 lg:top-0 lg:mx-0 lg:rounded-full lg:px-0"}`}
+      className={`z-20 flex flex-wrap items-center gap-2 @4xl:flex-nowrap ${full ? "relative" : "sticky top-14 -mx-4 bg-canvas/90 px-4 py-2 backdrop-blur-xl sm:-mx-6 sm:px-6 lg:top-0 lg:mx-0 lg:rounded-full lg:px-0"}`}
     >
       <ToolButton label="Undo" onClick={undo} disabled={history.index === 0} icon={<ArrowArcLeftIcon size={16} weight="bold" aria-hidden />} />
       <ToolButton label="Redo" onClick={redo} disabled={history.index >= history.stack.length - 1} icon={<ArrowArcRightIcon size={16} weight="bold" aria-hidden />} />
@@ -1020,6 +1117,7 @@ export function PlanEditor(props: PlanEditorProps) {
         <ToolButton label={full ? "Leave full screen" : "Draw full screen"} onClick={() => setFull((f) => !f)} icon={full ? <CornersInIcon size={16} weight="bold" aria-hidden /> : <ArrowsOutIcon size={16} weight="bold" aria-hidden />} />
       </span>
       <div className="ml-auto flex min-w-0 items-center gap-2">
+        {printPlan}
         {props.readOnly ? (
           // The whole reason for a screen reader and a wider screen; on a phone, the short of it.
           <span className="min-w-0 truncate text-label text-ink-3" title={props.readOnly}>
@@ -1035,11 +1133,15 @@ export function PlanEditor(props: PlanEditorProps) {
             </span>
             <button type="button" onClick={() => save()} disabled={!dirty || saving} aria-label="Save version" className={buttonClasses("primary", "sm", "shrink-0")}>
               <FloppyDiskIcon size={16} weight="bold" aria-hidden />
+              {/* The short word on a phone, and where the tools share one row beside the drawing with Print and the paper. */}
               <span aria-hidden className="sm:hidden">
                 Save
               </span>
-              <span aria-hidden className="max-sm:hidden">
-                Save version
+              <span aria-hidden className="hidden @4xl:inline @[66rem]:hidden">
+                Save
+              </span>
+              <span aria-hidden className="contents max-sm:hidden">
+                <span className="@4xl:hidden @[66rem]:inline">Save version</span>
               </span>
             </button>
           </>
@@ -1114,7 +1216,8 @@ export function PlanEditor(props: PlanEditorProps) {
           {several ? <span className="rounded-full bg-surface/90 px-3 py-1 text-xs font-medium text-ink shadow-e1 ring-1 ring-line">{picked.length > 1 ? `${picked.length} picked, in order. Tap again to take one out.` : "Tap points in order to pick them."}</span> : null}
         </div>
       </div>
-      {props.assistantAiOff !== undefined ? <AssistantDock bridge={bridge} /> : null}
+      {/* Over the foot of the sheet, unless the conversation has the column beside it: where the one assistant is put then. */}
+      {props.assistantAiOff !== undefined ? <div ref={barSlot} className="contents" /> : null}
     </div>
   );
 
@@ -1353,13 +1456,14 @@ export function PlanEditor(props: PlanEditorProps) {
         {placeBar}
         {note}
         {canvas}
+        {assistantNode}
       </div>
     );
   }
 
   return (
     // The panel sits beside the sheet only when the editor itself has room for both (a container query), not at a fixed screen size.
-    <div className={`@container grid gap-3 ${props.assistantAiOff !== undefined ? "pb-[calc(var(--assist-bar,10rem)+2rem)] lg:pb-0" : ""}`}>
+    <div ref={rootRef} className={`@container grid gap-3 ${props.assistantAiOff !== undefined ? "pb-[calc(var(--assist-bar,10rem)+2rem)] lg:pb-0" : ""}`}>
       {toolbar}
       {drawBar}
       {pickBar}
@@ -1370,14 +1474,40 @@ export function PlanEditor(props: PlanEditorProps) {
           {canvas}
           <p className="text-sm text-ink-3">
             {plan.sheet.scale ? `Scale 1:${fmt(plan.sheet.scale, 0)}${shown.settings.scale === null ? " (automatic)" : ""} on ${plan.sheet.paper} ${shown.settings.orientation}.` : "Set the lots to see the plan at scale."}{" "}
-            {blocking.length > 0 ? `${blocking.length} ${blocking.length === 1 ? "check stops" : "checks stop"} export: see the Check step.` : "Labels move on paper only: no coordinate changes."}
+            {printStops.length > 0 ? stopsWords(printStops.length) : "Labels move on paper only: no coordinate changes."}
           </p>
         </div>
-        {panels}
+        {canSitBeside && assistant ? (
+          <div className={`grid min-w-0 content-start gap-3 ${assistBeside ? "@4xl:sticky @4xl:top-16 @4xl:self-start" : ""}`}>
+            <div role="radiogroup" aria-label="Beside the sheet" className="inline-flex w-full rounded-full bg-canvas-2 p-1 ring-1 ring-line">
+              {(["assistant", "tools"] as const).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  role="radio"
+                  aria-checked={side === s}
+                  onClick={() => {
+                    setSideNow(null);
+                    assistant.setSettings({ side: s });
+                  }}
+                  className={`tap min-h-10 min-w-0 flex-1 whitespace-nowrap rounded-full px-3 text-sm font-medium transition-colors duration-150 ${side === s ? "bg-surface text-ink shadow-e1" : "text-ink-2 hover:text-ink"}`}
+                >
+                  {s === "assistant" ? "Assistant" : "Plan tools"}
+                </button>
+              ))}
+            </div>
+            {assistBeside ? <div ref={sideSlot} className="contents" /> : panels}
+          </div>
+        ) : (
+          panels
+        )}
       </div>
+      {assistantNode}
     </div>
   );
 }
+
+const noSubscribe = () => () => {};
 
 function ToolButton({ label, onClick, icon, disabled = false }: { label: string; onClick: () => void; icon: ReactNode; disabled?: boolean }) {
   return (
