@@ -494,7 +494,8 @@ const JOURNEYS = [
       });
       await step("a ready message is one press, a change waits with its value shown, and a question can be asked meanwhile", async () => {
         const area = page.locator('section[aria-label="Assistant"]');
-        await area.getByRole("button", { name: "Ready messages" }).click();
+        // The last one is under the message box: the greeting's answer offers the same button.
+        await area.getByRole("button", { name: "Ready messages" }).last().click();
         await area.getByRole("button", { name: "What's the total area?" }).click();
         await eventually(async () => (await area.innerText()).includes("The land's area"), "the ready message is answered");
         await area.locator("[data-assist-input]").fill("village Samplegama");

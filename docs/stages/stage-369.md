@@ -40,6 +40,7 @@ A fresh agent read the change before the pull request and found 15 things. The o
 ## Verified
 
 - The whole test suite: 7,187 passed, 20 skipped, none failed. Types and lint are clean.
+- A production build passes, and the browser journeys were walked against it (`pnpm qa:journeys`): 15 of 16 pass, the survey one with its new step. The sixteenth, Build's older addresses, couldn't run there: that build carries farbaek.com as its address, so its redirect left the test.
 - In a browser on the demo workspace, at 1366 (both looks) and 375 wide:
   - "hy", "how survey upload file to assistant", "what can you do" and "print it" are answered; "print the plan" makes the PDF and opens the print window, with the mark while a check is open; "download pdf" saves the marked file.
   - A CSV is read on the device and counted against the plan; a clash and an unreadable file are said; a photo can be an old plan, a field sketch or a deed, with the consent line for the last two.
