@@ -97,6 +97,42 @@ export function entityBounds(page: SheetPage, entity: string): [number, number, 
   return [minX, minY, maxX - minX, maxY - minY];
 }
 
+/**
+ * Everything drawn within `reach` millimetres of a place on the page, nearest first, each thing once (stage 365): a line by its stroke, a
+ * point by its middle, words by the box round them. What a tap picks is the first; the rest are what lies under it, so something small on a
+ * lot's edge can be picked without zooming in on it.
+ */
+export function entitiesAt(page: Pick<SheetPage, "items">, x: number, y: number, reach: number, hidden?: ReadonlySet<string>): string[] {
+  const near = new Map<string, number>();
+  const keep = (entity: string, d: number) => {
+    const e = selectable(entity);
+    if (d <= reach && d < (near.get(e) ?? Infinity)) near.set(e, d);
+  };
+  for (const item of page.items) {
+    if (!item.entity || hidden?.has(item.layer) || FIXED.has(item.entity)) continue;
+    if (item.kind === "circle") keep(item.entity, Math.max(0, Math.hypot(item.cx - x, item.cy - y) - item.r));
+    else if (item.kind === "text") {
+      // The words' box, turned with them: the place is turned back about the words' own point instead.
+      const t = (-item.rotate * Math.PI) / 180;
+      const [dx, dy] = [x - item.x, y - item.y];
+      const [u, v] = [dx * Math.cos(t) - dy * Math.sin(t), dx * Math.sin(t) + dy * Math.cos(t)];
+      const w = item.text.length * item.size * 0.55;
+      const x0 = item.anchor === "start" ? 0 : item.anchor === "end" ? -w : -w / 2;
+      keep(item.entity, Math.hypot(Math.max(x0 - u, 0, u - (x0 + w)), Math.max(-item.size - v, 0, v - item.size * 0.3)));
+    } else {
+      const n = item.points.length;
+      for (let k = 0; k < (item.closed ? n : n - 1); k++) {
+        const [a, b] = [item.points[k]!, item.points[(k + 1) % n]!];
+        const [ex, ey] = [b[0] - a[0], b[1] - a[1]];
+        const len2 = ex * ex + ey * ey;
+        const s = len2 === 0 ? 0 : Math.min(1, Math.max(0, ((x - a[0]) * ex + (y - a[1]) * ey) / len2));
+        keep(item.entity, Math.hypot(a[0] + ex * s - x, a[1] + ey * s - y));
+      }
+    }
+  }
+  return [...near].sort((a, b) => a[1] - b[1]).map(([e]) => e);
+}
+
 /** A view that shows an area with a margin, keeping the sheet's proportions: [x, y, width, height]. */
 export function viewAround(area: readonly [number, number, number, number], page: Pick<SheetPage, "widthMm" | "heightMm">, margin = 0.35): [number, number, number, number] {
   const [x, y, w, h] = area;

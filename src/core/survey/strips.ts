@@ -176,9 +176,10 @@ export function stripFindings(doc: SurveyDocument, points: readonly SurveyPoint[
       blocks: [],
     });
   }
+  // One drawn by hand (stage 365) is the surveyor's own edit, said with the lot's drawn corners (drawn.ts).
   for (const l of doc.lots)
     for (const id of l.points)
-      if (recipes.has(id) && !inStrip.has(id))
+      if (recipes.has(id) && recipes.get(id)!.kind !== "drawn" && !inStrip.has(id))
         out.push({ code: "LOT_CORNER_NOT_SURVEYED", severity: "error", message: `Lot ${lotName(l) || "without a label"} has a corner that wasn't surveyed (${num(id)}).`, target: { kind: "lot", id: l.id }, detail: "A lot's corners are surveyed points, or a reservation strip's edge worked out from them.", action: "Give the lot its surveyed corners on the Lots step.", blocks: ["export", "approval"] });
   return out;
 }

@@ -6,7 +6,7 @@
  * as large as fits, centred.
  */
 import { entityGroup, viewAround } from "./entities";
-import type { SheetPage } from "./scene";
+import { toModel, toPage, type SheetPage, type Viewport } from "./scene";
 
 export type View = [number, number, number, number];
 export interface Box {
@@ -59,6 +59,22 @@ export function pinchView(start: View, box: Box, from: readonly [Point, Point], 
   const [ox, oy] = offset(next, box, k);
   const [nx, ny] = between(to[0], to[1]);
   return [anchor[0] - (nx - box.left - ox) / k, anchor[1] - (ny - box.top - oy) / k, width, height];
+}
+
+/**
+ * The view that shows the same ground after the sheet laid itself out again (stage 365): a point drawn far out changes the scale or the
+ * middle, and what the surveyor was drawing beside must not slide from under the pointer. Looking at the whole sheet, or at its title, the
+ * view stays as it was: there the paper is what's looked at.
+ */
+export function sameGround(view: View, was: Viewport, now: Viewport, page: Pick<SheetPage, "widthMm" | "heightMm">): View {
+  if (was.scale === now.scale && was.centreE === now.centreE && was.centreN === now.centreN && was.x === now.x && was.y === now.y && was.w === now.w && was.h === now.h) return view;
+  const [cx, cy] = [view[0] + view[2] / 2, view[1] + view[3] / 2];
+  if (view[2] >= page.widthMm * 0.95 || cx < was.x || cx > was.x + was.w || cy < was.y || cy > was.y + was.h) return view;
+  const at = toModel(was, cx, cy);
+  const [x, y] = toPage(now, at.e, at.n);
+  const w = Math.min(page.widthMm * 1.2, Math.max(8, (view[2] * was.scale) / now.scale));
+  const h = (w / view[2]) * view[3];
+  return [x - w / 2, y - h / 2, w, h];
 }
 
 /** What the surveyor drew: lots, points, roads, lines and adjoining lands (not the sheet's frame, title or legend). */
