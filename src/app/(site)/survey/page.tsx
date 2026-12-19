@@ -55,7 +55,7 @@ const STEPS: { icon: Icon; title: string; body: string }[] = [
   {
     icon: ListChecksIcon,
     title: "Check it",
-    body: "Every problem is listed with what to do about it. A problem that would make the plan wrong stops the export until it's fixed. Lots that nearly meet are named with the distance, for you to fix or keep as surveyed, and the deed's extent is set beside the one computed from your points.",
+    body: "Every problem is listed with what to do about it. While a problem that would make the plan wrong is open, every page of a print says \"Not finished\", and the drawing files wait until it's fixed. Lots that nearly meet are named with the distance, for you to fix or keep as surveyed, and the deed's extent is set beside the one computed from your points.",
   },
   {
     icon: SignatureIcon,

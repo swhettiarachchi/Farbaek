@@ -93,7 +93,7 @@ const keyOf = (f: Finding) => `${f.code}|${f.target.kind}|${f.target.id ?? ""}`;
 const blocking = (f: Finding) => f.blocks.includes("export") || f.blocks.includes("approval");
 
 /**
- * What a change did to the checks that stop printing or approval, in a sentence or two: which it cleared, which it raised, and how
+ * What a change did to the checks that mark a print or hold approval, in a sentence or two: which it cleared, which it raised, and how
  * many still stand. Empty when it changed none of them, so a change of paper says nothing here.
  */
 export function aftermath(before: readonly Finding[], after: readonly Finding[]): string {
@@ -109,7 +109,7 @@ export function aftermath(before: readonly Finding[], after: readonly Finding[])
   else if (raised.length > 1) parts.push(`It raised ${raised.length} checks: the first is that ${lowerFirst(trimmed(raised[0]!.message))}`);
   const print = [...is.values()].filter((f) => f.blocks.includes("export")).length;
   const approve = is.size - print;
-  parts.push(is.size === 0 ? "Nothing stops printing or approval now." : print > 0 ? `${print} still ${print === 1 ? "stops" : "stop"} printing${approve > 0 ? `, and ${approve} more ${approve === 1 ? "waits" : "wait"} before approval` : ""}.` : `${approve} still ${approve === 1 ? "waits" : "wait"} before approval.`);
+  parts.push(is.size === 0 ? "No check marks the print or holds approval now." : print > 0 ? `${print} still ${print === 1 ? "marks" : "mark"} the print "Not finished"${approve > 0 ? `, and ${approve} more ${approve === 1 ? "waits" : "wait"} before approval` : ""}.` : `${approve} still ${approve === 1 ? "waits" : "wait"} before approval.`);
   return parts.join(" ");
 }
 
@@ -154,7 +154,7 @@ export interface NextInput {
 /** The words each question's answer sends. The local rules read every one of them, so they work with the AI off. */
 export const NEXT_WORDS = {
   oldPlan: "what is missing from the old plan",
-  print: "what stops printing",
+  print: "why is the print marked not finished",
   approval: "what is still needed",
   today: "add today's date to the plan",
   points: "check the points",
@@ -165,8 +165,8 @@ export const NEXT_WORDS = {
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**
- * What the assistant brings up now, most pressing first, at most three: what the old plan has that the new one doesn't, what stops
- * printing, what waits before approval, a date nobody has filled in, and, when nothing is left, that the plan is ready. Each is a
+ * What the assistant brings up now, most pressing first, at most three: what the old plan has that the new one doesn't, what marks a
+ * print "Not finished", what waits before approval, a date nobody has filled in, and, when nothing is left, that the plan is ready. Each is a
  * fact from the plan with one press to act on it.
  */
 export function whatNext(input: NextInput): NextPrompt[] {
@@ -206,7 +206,7 @@ export function whatNext(input: NextInput): NextPrompt[] {
   }
 
   if (print.length > 0) {
-    out.push({ id: `print:${print.length}`, text: `${count(print.length, "check stops", "checks stop")} printing. The first: ${trimmed(print[0]!.message)}`, choices: [{ label: "Show me", send: NEXT_WORDS.print }] });
+    out.push({ id: `print:${print.length}`, text: `The plan prints marked "Not finished" while ${count(print.length, "check is", "checks are")} open. The first: ${trimmed(print[0]!.message)}`, choices: [{ label: "Show me", send: NEXT_WORDS.print }] });
   }
 
   // The old plan's lines are one of these already, and are said above.
@@ -234,7 +234,7 @@ export function whatNext(input: NextInput): NextPrompt[] {
   if (out.length === 0 && doc.lots.length > 0) {
     out.push({
       id: input.approved ? "ready:approved" : "ready",
-      text: input.approved ? "This version is approved, and nothing stops printing." : "Nothing stops printing or approval. It prints as a draft until you approve it on the Export step.",
+      text: input.approved ? "This version is approved, and ready to print." : "The plan is ready to print. It prints as a draft until you approve it on the Export step.",
       choices: [{ label: "Check it once more", send: NEXT_WORDS.ready }],
     });
   }

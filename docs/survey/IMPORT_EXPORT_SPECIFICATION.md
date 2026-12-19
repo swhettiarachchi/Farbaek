@@ -236,7 +236,8 @@ What holds an export back (409):
 
 | Kind | Refused while |
 | --- | --- |
-| PDF, SVG, DXF | any finding blocks export (`blocksExport`) |
+| PDF | any finding blocks export (`blocksExport`) and a marked copy wasn't asked for, or nothing is on the sheet (`NO_POINTS`). With `unfinished=1` it is made with "NOT FINISHED" across every page and a red line above the frame (ADR 0378, [`marked-copy.ts`](../../src/core/survey/sheet/marked-copy.ts)) |
+| SVG, DXF | any finding blocks export (`blocksExport`): a mark on a drawing file could be taken off |
 | GeoJSON | a finding that blocks export concerns the coordinates or the parcel (`blocksData`: its target isn't the sheet or a sheet field, and it isn't `BOUNDARY_NOT_SET`). The GeoJSON has no sheet, so sheet problems don't hold it back |
 | CSV | never: it is the points exactly as imported |
 

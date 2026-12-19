@@ -5,7 +5,7 @@
  * the last look at what came across. The last look is counted by tested code from the plan (import-report.ts) and calls nothing verified.
  */
 import { useState } from "react";
-import { ArrowClockwiseIcon, CaretDownIcon, CircleNotchIcon, FilePdfIcon, ListChecksIcon, PaperclipIcon, PrinterIcon, StopIcon, WarningCircleIcon, XIcon } from "@/components/icons";
+import { ArrowClockwiseIcon, CaretDownIcon, CircleNotchIcon, FilePdfIcon, FileTextIcon, ImageIcon, ListChecksIcon, PaperclipIcon, PrinterIcon, StopIcon, WarningCircleIcon, XIcon } from "@/components/icons";
 import { buttonClasses } from "@/components/ui/button";
 import { StatusBadge, StatusGlyph } from "@/components/ui/status-badge";
 import { SECTION_WORDS, type OldPlanReport, type ReportRow, type ReportSectionId } from "@/core/survey/oldplan/import-report";
@@ -17,20 +17,22 @@ const SMALL = buttonClasses("ghost", "sm", "!px-2.5 text-xs");
 
 /** A scan's picture, or its kind where it has none. */
 export function ScanThumb({ name, url, size = "size-14" }: { name: string; url: string; size?: string }) {
+  const Kind = /\.pdf$/i.test(name) ? FilePdfIcon : /\.(?:jpe?g|png|webp|heic|heif|gif|bmp|tiff?)$/i.test(name) ? ImageIcon : FileTextIcon;
   return url ? (
     // eslint-disable-next-line @next/next/no-img-element -- the surveyor's own file, on their own screen
     <img src={url} alt={name} className={`${size} shrink-0 rounded-sm bg-surface object-cover ring-1 ring-line`} />
   ) : (
     <span role="img" aria-label={name} className={`${size} grid shrink-0 place-content-center rounded-sm bg-canvas-2 text-ink-3 ring-1 ring-line`}>
-      <FilePdfIcon size={20} weight="bold" aria-hidden />
+      <Kind size={20} weight="bold" aria-hidden />
     </span>
   );
 }
 
 /** The scans chosen and not sent yet, with who will read them and whether they're kept: above the words they go with. */
-export function AttachedScans({ reads, onSample }: { reads: OldPlanReads; onSample(): void }) {
+export function AttachedScans({ reads, onSample, onIs }: { reads: OldPlanReads; onSample(): void; /** It isn't an old plan: the files go on as what it is (stage 369). Null where nothing else can be added. */ onIs: ((what: "sketch" | "deed") => void) | null }) {
   const { scans, preparing, problem, setup, keep, setKeep, remove } = reads;
   if (scans.length === 0 && !preparing && !problem) return null;
+  const others: ["sketch" | "deed", string][] = [...(scans.some((s) => s.pdf) ? [] : [["sketch", "Field sketch"] as ["sketch", string]]), ["deed", "Deed"]];
   return (
     <div className="grid gap-2 border-b border-line p-2.5">
       {scans.length > 0 || preparing ? (
@@ -67,6 +69,18 @@ export function AttachedScans({ reads, onSample }: { reads: OldPlanReads; onSamp
       ) : null}
       {scans.length > 0 ? (
         <>
+          {onIs && !preparing && scans.every((s) => s.file) ? (
+            <div role="group" aria-label={scans.length === 1 ? "What it is" : "What they are"} className="flex flex-wrap items-center gap-1">
+              <button type="button" aria-pressed className={buttonClasses("secondary", "sm", "!px-3 text-xs")}>
+                Old plan
+              </button>
+              {others.map(([what, label]) => (
+                <button key={what} type="button" aria-pressed={false} onClick={() => onIs(what)} className={buttonClasses("ghost", "sm", "!px-3 text-xs")}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : null}
           <p className="text-label text-ink-2">
             Sending this has {setup.provider} read {scans.length === 1 ? "the scan" : `the ${scans.length} scans`}. Nothing changes on your plan until you put it on.
           </p>
@@ -187,7 +201,7 @@ export function ReportCard({ report: r, stale, onAgain, onOpen, onList, onPrint 
         </details>
       ))}
       <p className="mt-3 text-label text-ink-2">
-        {r.stops.printing > 0 ? `${r.stops.printing} ${r.stops.printing === 1 ? "check stops" : "checks stop"} printing.` : "No check stops printing."} {r.stops.approval > 0 ? `${r.stops.approval} ${r.stops.approval === 1 ? "holds" : "hold"} approval.` : "None holds approval."}
+        {r.stops.printing > 0 ? `${r.stops.printing} ${r.stops.printing === 1 ? "open check marks" : "open checks mark"} the print "Not finished".` : "No check marks the print."} {r.stops.approval > 0 ? `${r.stops.approval} ${r.stops.approval === 1 ? "holds" : "hold"} approval.` : "None holds approval."}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         {onOpen ? (

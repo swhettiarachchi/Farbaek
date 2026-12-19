@@ -37,6 +37,8 @@ export interface Scan extends ReadyScan {
   url: string;
   /** The SHA-256 of what is sent, or null where the browser can't work it out: the plan's record names a scan by it. */
   sha256: string | null;
+  /** The file as the surveyor gave it, to hand on when it turns out to be a field sketch or the deed; null for the Sample's own. */
+  file: File | null;
 }
 
 export interface Reading {
@@ -202,7 +204,7 @@ export function useOldPlanReads(setup: OldPlanSetup | null, on: ReadsAre): OldPl
           }
           const url = r.scan.pdf ? "" : URL.createObjectURL(r.scan.blob);
           if (url) made.current.push(url);
-          added.push({ ...r.scan, id: newId(), url, sha256: await hashOf(r.scan.blob) });
+          added.push({ ...r.scan, id: newId(), url, sha256: await hashOf(r.scan.blob), file: f });
         }
         setScans((now) => {
           // The same scan added twice is one scan.
@@ -227,7 +229,7 @@ export function useOldPlanReads(setup: OldPlanSetup | null, on: ReadsAre): OldPl
     setInHand({ raw, words: r.words, open: true, groups: r.ask.groups, choice: firstChoice(r.ask) });
     setScans([]);
     setProblem(null);
-    tell.current.onRead({ id: newId(), at: Date.now(), words: r.words, method: r.method, ask: r.ask, scans: raw.sources.map((s) => ({ id: s.sha256, name: s.name, blob: new Blob([]), pdf: s.kind === "application/pdf", url: pictures?.get(s.sha256) ?? "", sha256: s.sha256 })), parts: [] });
+    tell.current.onRead({ id: newId(), at: Date.now(), words: r.words, method: r.method, ask: r.ask, scans: raw.sources.map((s) => ({ id: s.sha256, name: s.name, blob: new Blob([]), pdf: s.kind === "application/pdf", url: pictures?.get(s.sha256) ?? "", sha256: s.sha256, file: null })), parts: [] });
   }, []);
   const clear = useCallback(() => {
     setScans([]);

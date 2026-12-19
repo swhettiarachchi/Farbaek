@@ -328,6 +328,101 @@ describe("the project's record of its exports", () => {
   }, 60_000);
 });
 
+describe("a copy of a plan that isn't finished", () => {
+  /** The sample plan with one lot's label taken off: drawn whole, with a check that keeps it from being finished. */
+  const open = () => project((p) => void (p.drawing = { ...p.drawing, document: { ...p.drawing.document, lots: p.drawing.document.lots.map((l, i) => (i === 0 ? { ...l, label: "" } : l)) } }));
+  const pages = () => mocks.renderPdf.mock.calls.at(-1)![0] as { items: { kind: string; text?: string; color?: string }[] }[];
+
+  it("is made at once when asked for, with the mark on every page, named and recorded for what it is", async () => {
+    mocks.loadAppContext.mockResolvedValue(live("o1"));
+    mocks.loadSurveyProject.mockResolvedValue(open());
+    const r = await get("p-1", "pdf", "?version=1&inline=1&unfinished=1");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-disposition")).toMatch(/^inline; filename="[A-Za-z0-9-]+-v1-not-finished\.pdf"$/);
+    expect(r.headers.get("content-security-policy")).toBe("frame-ancestors 'self'");
+    expect((await bytes(r)).subarray(0, 5).toString("latin1")).toBe("%PDF-");
+    expect(pages().length).toBeGreaterThan(1);
+    for (const p of pages()) {
+      expect(p.items[0]).toMatchObject({ kind: "text", text: "NOT FINISHED", color: "wash" });
+      expect(p.items[1]).toMatchObject({ kind: "text", color: "red" });
+      expect(p.items[1]!.text).toMatch(/^NOT FINISHED: \d+ checks? (?:is|are) still open in Farbaek\./);
+    }
+    const meta = mocks.renderPdf.mock.calls.at(-1)![1] as { title: string; subject: string };
+    expect(meta.title).toContain("not finished");
+    expect(meta.subject).toMatch(/^Not finished: /);
+    const recorded = mocks.recordExport.mock.calls[0]![2] as { kind: string; options: Record<string, unknown> };
+    expect(recorded.kind).toBe("pdf");
+    expect(recorded.options).toMatchObject({ content: "unfinished", checks: expect.arrayContaining(["LOT_LABEL_MISSING"]) });
+  }, 60_000);
+
+  it("is a file of its own: never the one kept for the plan once it's finished", async () => {
+    mocks.loadAppContext.mockResolvedValue(live("o1"));
+    mocks.loadSurveyProject.mockResolvedValue(open());
+    const marked = await get("p-1", "pdf", "?version=1&unfinished=1");
+    expect(marked.headers.get("content-disposition")).toMatch(/^attachment; filename="[A-Za-z0-9-]+-v1-not-finished\.pdf"$/);
+    mocks.loadSurveyProject.mockResolvedValue(project());
+    const clean = await get("p-1", "pdf", "?version=1");
+    expect(clean.headers.get("x-farbaek-sha256")).not.toBe(marked.headers.get("x-farbaek-sha256"));
+    expect(pages()[0]!.items.some((i) => i.text === "NOT FINISHED")).toBe(false);
+  }, 60_000);
+
+  it("is never made without being asked for once and plainly", async () => {
+    mocks.loadAppContext.mockResolvedValue(live("o1"));
+    mocks.loadSurveyProject.mockResolvedValue(open());
+    for (const query of ["", "?unfinished=0", "?unfinished=true", "?unfinished=1&unfinished=1", "?inline=1"]) expect((await get("p-1", "pdf", query)).status, query).toBe(409);
+    expect(mocks.renderPdf).not.toHaveBeenCalled();
+    // The page a person gets there offers it.
+    expect(await (await get("p-1", "pdf", "?version=1", BROWSER)).text()).toContain('<a href="/app/survey/p-1/export/pdf?version=1&amp;inline=1&amp;unfinished=1">');
+  }, 60_000);
+
+  it("gives a finished plan as it is, mark or no mark asked for", async () => {
+    mocks.loadAppContext.mockResolvedValue(live("o1"));
+    mocks.loadSurveyProject.mockResolvedValue(project());
+    const r = await get("p-1", "pdf", "?version=1&unfinished=1");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-disposition")).toContain("-v1-draft.pdf");
+    expect(pages().some((p) => p.items.some((i) => (i.text ?? "").startsWith("NOT FINISHED")))).toBe(false);
+    expect((mocks.recordExport.mock.calls[0]![2] as { options: Record<string, unknown> }).options).not.toHaveProperty("content");
+  }, 60_000);
+
+  it("is the PDF only: a drawing file still waits for the checks", async () => {
+    mocks.loadAppContext.mockResolvedValue(live("o1"));
+    mocks.loadSurveyProject.mockResolvedValue(open());
+    for (const kind of ["dxf", "svg"]) expect((await get("p-1", kind, "?version=1&unfinished=1")).status, kind).toBe(409);
+  }, 60_000);
+
+  it("isn't made of a version whose settings can't be read: what it would print isn't the plan", async () => {
+    mocks.loadAppContext.mockResolvedValue(live("o1"));
+    const p = open();
+    mocks.loadSurveyProject.mockResolvedValue({ ...p, drawing: { ...p.drawing, readable: false } });
+    const r = await get("p-1", "pdf", "?version=1&unfinished=1", BROWSER);
+    expect(r.status).toBe(409);
+    expect(await r.text()).not.toContain("unfinished=1");
+  }, 60_000);
+
+  it("never says approved and not finished together, on a version approved before this check held approval", async () => {
+    mocks.loadAppContext.mockResolvedValue(live("o1"));
+    const p = open();
+    const content_sha256 = await approvalHash({ document: p.drawing.document, crsId: p.project.crsId, points: p.points });
+    mocks.loadSurveyProject.mockResolvedValue({ ...p, approvals: [{ drawing_version: 1, approved_by: "u1", approved_at: "2026-12-02T09:00:00.000000+00:00", content_sha256, surveyor: { name: "A. Surveyor" }, withdrawn_at: null } as SurveyProjectData["approvals"][number]] });
+    const r = await get("p-1", "pdf", "?version=1&unfinished=1");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-disposition")).toContain("-not-finished.pdf");
+    const words = pages().flatMap((x) => x.items.map((i) => i.text ?? "")).join(" ");
+    expect(words).toContain("NOT FINISHED");
+    expect(words).toContain("DRAFT. Not certified");
+    expect(words).not.toContain("approved by the surveyor");
+  }, 60_000);
+
+  it("isn't made of a plan with nothing on it", async () => {
+    mocks.loadAppContext.mockResolvedValue(live("o1"));
+    mocks.loadSurveyProject.mockResolvedValue(project((p) => ((p.points = []), void (p.drawing = { ...p.drawing, document: { ...p.drawing.document, lots: [], adjoining: [] } }))));
+    const r = await get("p-1", "pdf", "?version=1&unfinished=1", BROWSER);
+    expect(r.status).toBe(409);
+    expect(await r.text()).not.toContain("unfinished=1");
+  }, 60_000);
+});
+
 describe("a refusal", () => {
   /** The sample plan with its lots taken away: nothing to draw, so nothing to export. */
   const noLots = () => project((p) => void (p.drawing = { ...p.drawing, document: { ...p.drawing.document, lots: [], adjoining: [] } }));

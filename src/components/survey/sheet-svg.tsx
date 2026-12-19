@@ -14,6 +14,8 @@ const COLOR: Record<SceneColor, string> = {
   faint: "var(--color-ink-3)",
   red: "var(--color-failed)",
   paper: "var(--color-surface)",
+  // The mark under an unfinished copy is only ever printed; here so every colour of the scene has one.
+  wash: "var(--color-line)",
 };
 
 export interface SheetSvgProps {

@@ -225,7 +225,7 @@ describe("the owner's example requests, read without AI", () => {
     for (const w of ["use today's date", "today’s date", "put today's date on the plan", "date it today"]) expect(said(w)!.ops[0]).toMatchObject({ kind: "field", field: "planDate", today: true });
     for (const w of ["surveyed today", "the survey date is today"]) expect(said(w)!.ops[0]).toMatchObject({ kind: "field", field: "surveyDate", today: true });
     for (const w of ["what is missing from the old plan", "compare with the previous plan", "is everything from the old plan on the new plan", "did you transfer all the information from my old plan"]) expect(topics(w)).toEqual(["old_plan"]);
-    for (const w of ["is it ready to print", "can I print it", "what stops printing"]) expect(topics(w)).toEqual(["print"]);
+    for (const w of ["is it ready to print", "can I print it", "what stops printing", "what marks the print", "why is it marked not finished", 'what marks it "Not finished"?']) expect(topics(w)).toEqual(["print"]);
     for (const w of ["check the points", "are the points correct", "what's wrong with my points"]) expect(topics(w)).toEqual(["points"]);
     // Not a request for today's date: a date said, yesterday, a road called Today.
     for (const w of ["plan date 18.12.2026", "add yesterday's date", "add a road called today", "what is today's date"]) expect((said(w)?.ops ?? []).some((o) => o.kind === "field" && o.today)).toBe(false);
@@ -309,20 +309,23 @@ describe("answers about the whole plan", () => {
     expect(done.speak).toMatch(/^Every line of the old plan is on the new plan/);
   });
 
-  it("says what stops printing with what to do, or that nothing does and how it prints", () => {
+  it("says what is still open with what to do, that it prints marked meanwhile, or how it prints when nothing is", () => {
     const stopped = ask("print", base(sampleDocument(), { findings: [finding("TEXT_OFF_SHEET", ["export", "approval"], { message: "A label is off the sheet.", action: "Move it back." }), finding("NO_SURVEYOR", ["approval"])] }));
-    expect(stopped.rows).toEqual([["Stops printing", "A label is off the sheet. Move it back."]]);
-    expect(stopped.note).toMatch(/^1 check stops printing\./);
+    expect(stopped.rows).toEqual([["Still open", "A label is off the sheet. Move it back."]]);
+    expect(stopped.note).toBe('It prints now, with "Not finished" on every page, because 1 check is still open. Settle it, and it prints without the mark.');
     const clear = ask("print", base(sampleDocument(), { findings: [finding("NO_SURVEYOR", ["approval"])], prints: "Prints on A4 portrait at 1:500." }));
     expect(clear.rows).toEqual([["The sheet", "A4 portrait at 1:500"]]);
-    expect(clear.note).toBe("Nothing stops printing. It prints as a draft, marked so, until you approve it: 1 thing waits before approval. Press Print, and print at 100% (actual size): fitting to the page changes the scale.");
+    expect(clear.note).toBe("It's ready to print. It prints as a draft, marked so, until you approve it: 1 thing waits before approval. Press Print, and print at 100% (actual size): fitting to the page changes the scale.");
     expect(ask("print", base(sampleDocument(), { approved: true })).note).toMatch(/This is the approved version\./);
   });
 
-  it("offers the Print press only when nothing stops printing, and the way to the checks when something does", () => {
+  it("offers the Print press whatever is open, with the way to the checks beside it, and holds it back only where nothing is drawn", () => {
     const stopped = ask("print", base(sampleDocument(), { findings: [finding("TEXT_OFF_SHEET", ["export", "approval"])] }));
-    expect(stopped.act).toBeUndefined();
+    expect(stopped.act).toBe("print");
     expect(stopped.go).toEqual({ step: "check", label: "Open the checks" });
+    const empty = ask("print", base(sampleDocument(), { findings: [finding("NO_POINTS", ["export", "approval"], { message: "No points have been imported yet." })] }));
+    expect(empty.act).toBeUndefined();
+    expect(empty.note).toBe("There is nothing on this plan to print yet.");
     const clear = ask("print", base(sampleDocument(), { findings: [finding("NO_SURVEYOR", ["approval"])] }));
     expect(clear.act).toBe("print");
     expect(clear.go).toBeUndefined();
@@ -364,13 +367,13 @@ describe("what a change did to the checks", () => {
   const note = finding("STATED_EXTENT_AGREES", []);
 
   it("says what it settled and what still stands", () => {
-    expect(aftermath([a, b, note], [b, note])).toBe("That settled one check: The survey date is empty. 1 still stops printing.");
-    expect(aftermath([a], [])).toBe("That settled one check: The survey date is empty. Nothing stops printing or approval now.");
-    expect(aftermath([a, b], [])).toBe("That settled 2 checks. Nothing stops printing or approval now.");
+    expect(aftermath([a, b, note], [b, note])).toBe('That settled one check: The survey date is empty. 1 still marks the print "Not finished".');
+    expect(aftermath([a], [])).toBe("That settled one check: The survey date is empty. No check marks the print or holds approval now.");
+    expect(aftermath([a, b], [])).toBe("That settled 2 checks. No check marks the print or holds approval now.");
   });
 
   it("says what it raised", () => {
-    expect(aftermath([a], [a, b])).toBe("It raised one: A label is off the sheet. 1 still stops printing, and 1 more waits before approval.");
+    expect(aftermath([a], [a, b])).toBe('It raised one: A label is off the sheet. 1 still marks the print "Not finished", and 1 more waits before approval.');
   });
 
   it("says nothing when no check that stops anything changed", () => {
@@ -416,13 +419,13 @@ describe("what the assistant brings up", () => {
     expect(next.filter((p) => p.id.startsWith("approval")).every((p) => !p.text.includes("old plan"))).toBe(true);
   });
 
-  it("says what stops printing and what waits before approval, and no more than three things", () => {
+  it("says what marks a print and what waits before approval, and no more than three things", () => {
     const d = sampleDocument();
     d.sheet.planDate = "";
     const findings = [finding("TEXT_OFF_SHEET", ["export", "approval"], { message: "A label is off the sheet" }), finding("NO_SURVEYOR", ["approval"], { message: "No surveyor is chosen." }), finding("STATED_EXTENT_AGREES", [])];
     const next = whatNext(input(d, { findings }));
     expect(next.map((p) => p.id)).toEqual(["print:1", "approval:1", "plan-date"]);
-    expect(next[0]!.text).toBe("1 check stops printing. The first: A label is off the sheet.");
+    expect(next[0]!.text).toBe('The plan prints marked "Not finished" while 1 check is open. The first: A label is off the sheet.');
     expect(next[1]!.text).toBe("1 thing waits for you before the plan can be approved. The first: No surveyor is chosen.");
     const doc = withLines([line("Reservation for a sample canal, 3 m wide", "note")], (x) => void (x.sheet.planDate = ""));
     expect(whatNext(input(doc, { transfer: view(doc).transfer!, findings }))).toHaveLength(3);
@@ -434,7 +437,7 @@ describe("what the assistant brings up", () => {
     bare.lots = [];
     bare.adjoining = [];
     expect(whatNext(input(bare))[0]).toMatchObject({ id: "no-lots", choices: [{ label: "Open Lots", go: "boundary" }] });
-    expect(whatNext(input(sampleDocument()))).toEqual([{ id: "ready", text: "Nothing stops printing or approval. It prints as a draft until you approve it on the Export step.", choices: [{ label: "Check it once more", send: NEXT_WORDS.ready }] }]);
+    expect(whatNext(input(sampleDocument()))).toEqual([{ id: "ready", text: "The plan is ready to print. It prints as a draft until you approve it on the Export step.", choices: [{ label: "Check it once more", send: NEXT_WORDS.ready }] }]);
   });
 
   it("a question put away comes back only when the plan's state changes: its id carries the count", () => {

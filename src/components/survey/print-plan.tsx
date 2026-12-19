@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
-import { ArrowClockwiseIcon, ArrowRightIcon, ArrowUpRightIcon, DownloadSimpleIcon, PrinterIcon, WarningCircleIcon, XIcon } from "@/components/icons";
+import { confirmSurveyItemAction } from "@/app/app/survey/actions";
+import { ArrowClockwiseIcon, ArrowRightIcon, ArrowUpRightIcon, CheckCircleIcon, DownloadSimpleIcon, PrinterIcon, WarningCircleIcon, XIcon } from "@/components/icons";
 import { buttonClasses } from "@/components/ui/button";
 import { SURVEY_MODE_COOKIE, parseMode, type SurveyMode } from "@/core/survey/modes";
 import {
@@ -10,12 +12,14 @@ import {
   ORIENTATION_NAMES,
   PREPARE_WAIT_MS,
   PRINT_WORDS,
-  blockedWords,
+  copyWords,
   fileNameFrom,
   frameable,
+  openWords,
   paperName,
   pdfHref,
   printWay,
+  printsAs,
   quickPapers,
   refusalLines,
   tabAsked,
@@ -32,14 +36,16 @@ import {
  * Print loads the plan's PDF in a hidden frame of the app's own and asks that frame to print, so the browser's print window opens
  * over the plan with nothing to find in a viewer first. Where that can't be done (a touch-first device, a server that doesn't let
  * the PDF be framed, a frame that doesn't load in time, a browser that refuses), the PDF opens in a new tab and one line says so.
- * A plan that can't be exported isn't sent anywhere: the press lists what stops it, each with what to do and a link to where it's
- * fixed. Everything it decides and says is in print-ready.ts, with its tests; this file is the browser's part.
+ * A plan with checks still open prints and downloads just the same (stage 369, ADR 0378): the server marks every page "Not finished", and
+ * the press lists what is open, each with what to do, a link to where it's fixed and, for a lot only Farbaek doubts, the surveyor's own
+ * word in one press. Only a plan with nothing on it doesn't print. Everything it decides and says is in print-ready.ts, with its tests;
+ * this file is the browser's part.
  *
  * What a press is doing and what it said are kept outside React, for the page: the Plan step's editor starts afresh when a version
  * is saved, which a press of Print with unsaved edits does, and the line it said (and the frame that is printing) must outlast that.
  */
 
-type Phase = "saving" | "preparing" | "blocked" | "asked" | "tab" | "held" | "downloaded" | "refused" | "unreachable";
+type Phase = "saving" | "preparing" | "blocked" | "asked" | "tab" | "held" | "downloaded" | "refused" | "unreachable" | "confirming" | "settled" | "notSettled";
 
 interface Said {
   /** The project it's about, so another project's page shows nothing of it. */
@@ -51,6 +57,8 @@ interface Said {
   href: string | null;
   /** The version a finished press was about: its line and its link are shown only while that is the version on the screen. */
   version?: number;
+  /** What went was a copy marked "Not finished": what is still open is listed with the line. */
+  marked?: boolean;
 }
 
 let said: Said | null = null;
@@ -61,7 +69,7 @@ function say(next: Said | null): void {
   window.clearTimeout(fade);
   said = next;
   // What went as asked steps aside by itself; anything to read or act on stays until it's closed.
-  const after = next?.phase === "asked" ? 20_000 : next?.phase === "downloaded" ? 8_000 : 0;
+  const after = next?.marked ? 0 : next?.phase === "asked" ? 20_000 : next?.phase === "downloaded" ? 8_000 : 0;
   if (after) fade = window.setTimeout(() => (said === next ? say(null) : undefined), after);
   for (const l of listeners) l();
 }
@@ -84,29 +92,28 @@ export function useSurveyMode(): SurveyMode {
 
 // ---- The press, for other parts of the page ------------------------------------------------------------------------------------
 
-let pressPrint: (() => void) | null = null;
-let pressDownload: (() => void) | null = null;
+let pressPrint: (() => boolean) | null = null;
+let pressDownload: (() => boolean) | null = null;
+
+/** What a press did: "busy" when the plan is still being saved or made ready from an earlier one, null when no control is on the page. */
+export type Pressed = "pressed" | "busy" | null;
 
 /**
- * Presses Print as a person would: the unsaved edits are saved first, a plan that can't be exported lists why, and otherwise the
- * print window opens. False when no Print control is on the page. Call it straight from a press (a click handler), never after
+ * Presses Print as a person would: the unsaved edits are saved first, then the print window opens, on a copy marked "Not finished" while
+ * a check is open. Call it straight from a press (a click handler), never after
  * waiting for something: a browser lets a print window or a tab open only while it's handling the person's own press.
  */
-export function startPrint(): boolean {
-  if (!pressPrint) return false;
-  pressPrint();
-  return true;
+export function startPrint(): Pressed {
+  return pressPrint ? (pressPrint() ? "pressed" : "busy") : null;
 }
 
-/** Presses Download PDF as a person would. False when no Print control is on the page. */
-export function startDownload(): boolean {
-  if (!pressDownload) return false;
-  pressDownload();
-  return true;
+/** Presses Download PDF as a person would. */
+export function startDownload(): Pressed {
+  return pressDownload ? (pressDownload() ? "pressed" : "busy") : null;
 }
 
 /** The control on the page offers its two presses, and takes them back when it leaves. */
-function offer(print: () => void, download: () => void): () => void {
+function offer(print: () => boolean, download: () => boolean): () => void {
   pressPrint = print;
   pressDownload = download;
   return () => {
@@ -215,6 +222,8 @@ interface Job {
   base: string;
   version: number;
   unsaved: boolean;
+  /** Checks are open, so a copy marked "Not finished" is asked for. */
+  marked: boolean;
   prepare?: () => Promise<number | null>;
   settled?: (saved: boolean) => void;
 }
@@ -251,9 +260,9 @@ async function run(job: Job, doing: "print" | "download", way: "frame" | "tab", 
     }
     tell("preparing");
     // What a finished press says is about this version, and steps aside once another is on the screen.
-    const end = (phase: Phase, more: Partial<Said> = {}) => tell(phase, { ...more, version });
+    const end = (phase: Phase, more: Partial<Said> = {}) => tell(phase, { ...more, version, marked: job.marked && phase !== "refused" });
     if (doing === "download") {
-      const href = pdfHref(job.base, version, false);
+      const href = pdfHref(job.base, version, false, job.marked);
       const file = await fetch(href, { headers: { accept: "application/pdf" }, cache: "no-store" });
       if (!file.ok) end("refused", { lines: refusalLines(await file.text()) });
       // Not the PDF (signed out, say): the address itself is opened, and says what it has to say.
@@ -271,7 +280,7 @@ async function run(job: Job, doing: "print" | "download", way: "frame" | "tab", 
         end("downloaded");
       }
     } else {
-      const href = pdfHref(job.base, version, true);
+      const href = pdfHref(job.base, version, true, job.marked);
       const ready = await ask(href);
       if (ready.is !== "ready") {
         tab?.close();
@@ -316,8 +325,10 @@ export interface PrintPlanProps {
   base: string;
   /** The saved version the PDF is made from. */
   version: number;
-  /** What stops the PDF, from the plan as it stands on this screen (print-ready.ts). */
+  /** The checks still open, from the plan as it stands on this screen (print-ready.ts): while there is one, the PDF is marked. */
   blockers: readonly PrintBlocker[];
+  /** This person can settle a check from the list with their own word: not on the Sample, nor for someone who only looks. */
+  canSettle?: boolean;
   /** In a row of tools: the short form, and what it says opens over the page below, never pushing the drawing down. */
   toolbar?: boolean;
   /** The plan has edits that aren't saved: a press saves them first. */
@@ -341,7 +352,7 @@ export interface PrintPlanProps {
 
 const LINK = "inline-flex min-h-10 w-fit items-center gap-1 font-medium text-accent underline-offset-2 hover:underline pointer-coarse:min-h-11";
 
-export function PrintPlan({ base, version, blockers, toolbar = false, unsaved = false, wait = false, prepare, settled, onFix, openTab: showTab, paper }: PrintPlanProps) {
+export function PrintPlan({ base, version, blockers, canSettle = false, toolbar = false, unsaved = false, wait = false, prepare, settled, onFix, openTab: showTab, paper }: PrintPlanProps) {
   const all = useSyncExternalStore(
     subscribe,
     () => said,
@@ -349,27 +360,48 @@ export function PrintPlan({ base, version, blockers, toolbar = false, unsaved = 
   );
   // A finished press's line is about one version: a plan saved again since shows nothing of it, least of all a link to the older PDF.
   const mine = all && all.base === base && (all.version === undefined || all.version === version) ? all : null;
-  const busy = mine?.phase === "saving" || mine?.phase === "preparing";
-  const blocked = blockers.length > 0;
+  const busy = mine?.phase === "saving" || mine?.phase === "preparing" || mine?.phase === "confirming";
+  const router = useRouter();
+  const prints = printsAs(blockers);
+  const open = blockers.length > 0;
+  const blocked = prints === "nothing";
+  const marked = prints === "marked";
   const nowId = useId();
   const list = useRef<HTMLDivElement>(null);
 
-  const start = (doing: "print" | "download") => {
-    if (busy || wait) return;
+  /** False when an earlier press, or a save, is still being seen to: nothing was started. */
+  const start = (doing: "print" | "download"): boolean => {
+    if (busy || wait) return false;
     if (blocked) {
-      // Nothing is asked of the server for a plan this screen already knows can't be exported.
+      // Nothing is asked of the server for a plan with nothing on it.
       say({ base, phase: "blocked", lines: [], href: null });
       // On the card the list is already there: the press takes the person to it, and a line under the buttons says where it is.
       if (!toolbar) {
         list.current?.scrollIntoView({ block: "nearest" });
         list.current?.focus({ preventScroll: true });
       }
-      return;
+      return true;
     }
     // A touch-first device prints from its own viewer, in a tab that has to be opened now, while the press is being handled.
     const way = printWay({ touchFirst: window.matchMedia("(pointer: coarse)").matches });
     const tab = doing === "print" && way === "tab" ? openTab() : null;
-    void run({ base, version, unsaved, prepare, settled }, doing, way, tab);
+    void run({ base, version, unsaved, marked, prepare, settled }, doing, way, tab);
+    return true;
+  };
+
+  /** The surveyor's own word that a lot Farbaek doubts is right as drawn: saved as a version of its own, as on the lot's card. */
+  const settle = async (b: PrintBlocker) => {
+    if (!b.confirm || busy || wait) return;
+    const tell = (phase: Phase, more: Partial<Said> = {}) => say({ base, phase, lines: [], href: null, ...more });
+    tell("confirming");
+    const at = prepare ? await prepare().catch(() => null) : version;
+    // The edits couldn't be saved: the editor says why, and nothing is confirmed on an older version.
+    if (at === null) return say(null);
+    const projectId = base.split("/").pop() ?? "";
+    const r = await confirmSurveyItemAction({ projectId, baseVersion: at, key: b.confirm.key, confirmed: true }).catch(() => ({ status: "error" as const, message: "Farbaek couldn't be reached, or was updated while this page was open. Reload the page, then confirm it again.", version: undefined }));
+    if (r.status === "done" && r.version) tell("settled", { lines: [b.confirm.done], version: r.version });
+    else tell("notSettled", { lines: [r.status === "error" ? r.message : "Reload the page, then confirm it again."], version: at });
+    router.refresh();
   };
   const onPrint = () => start("print");
   const onDownload = () => start("download");
@@ -388,6 +420,22 @@ export function PrintPlan({ base, version, blockers, toolbar = false, unsaved = 
     url.searchParams.delete("tab");
     window.history.replaceState(null, "", url);
   }, [showTab]);
+
+  // Over the sheet and the assistant, a line about what has gone steps aside as soon as the person goes on: a press anywhere else, words
+  // typed, or Escape. One that failed, or that holds the only link to the PDF, stays until it's closed.
+  const noteRef = useRef<HTMLDivElement>(null);
+  const passing = toolbar && (mine?.phase === "asked" || mine?.phase === "tab" || mine?.phase === "downloaded" || mine?.phase === "blocked" || mine?.phase === "settled");
+  useEffect(() => {
+    if (!passing) return;
+    const onward = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !(e.target instanceof Node && noteRef.current?.contains(e.target))) say(null);
+    };
+    const on = ["pointerdown", "input", "keydown"] as const;
+    for (const name of on) document.addEventListener(name, onward);
+    return () => {
+      for (const name of on) document.removeEventListener(name, onward);
+    };
+  }, [passing]);
 
   const download = (e: MouseEvent<HTMLAnchorElement>) => {
     // A press with a key held, or another mouse button, is the browser's own (a new tab, a saved link).
@@ -428,8 +476,17 @@ export function PrintPlan({ base, version, blockers, toolbar = false, unsaved = 
       {blockers.map((b) => (
         <li key={b.id} className="grid gap-0.5 text-sm">
           <span className="text-ink">{b.message}</span>
+          {b.confirm?.why ? <span className="text-ink-2">{b.confirm.why}</span> : null}
           <span className="text-ink-2">{b.action}</span>
-          {way(b)}
+          <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {way(b)}
+            {b.confirm && canSettle ? (
+              <button type="button" onClick={() => void settle(b)} disabled={busy || wait} className={buttonClasses("secondary", "sm")}>
+                <CheckCircleIcon size={16} weight="bold" aria-hidden />
+                {b.confirm.label}
+              </button>
+            ) : null}
+          </span>
         </li>
       ))}
     </ul>
@@ -444,12 +501,15 @@ export function PrintPlan({ base, version, blockers, toolbar = false, unsaved = 
 
   // What the last press said. On the card a blocked plan's list is always there, so the press says only where it is.
   const phase = mine && !(mine.phase === "blocked" && !blocked) ? mine.phase : null;
-  const failed = phase === "refused" || phase === "unreachable";
+  const failed = phase === "refused" || phase === "unreachable" || phase === "notSettled";
+  // A marked copy went: the line says so, and what is still open is under it (on the card, the list is already above).
+  const copied = mine?.marked === true && open && (phase === "asked" || phase === "tab" || phase === "held" || phase === "downloaded");
   const words =
-    phase === "saving" ? PRINT_WORDS.saving : phase === "preparing" ? PRINT_WORDS.preparing : phase === "asked" ? PRINT_WORDS.asked : phase === "tab" ? PRINT_WORDS.tab : phase === "held" ? PRINT_WORDS.held : phase === "downloaded" ? PRINT_WORDS.downloaded : phase === "refused" ? PRINT_WORDS.refused : phase === "unreachable" ? PRINT_WORDS.unreachable : phase === "blocked" ? (toolbar ? blockedWords(blockers.length) : PRINT_WORDS.blockedAbove) : null;
+    phase === "saving" ? PRINT_WORDS.saving : phase === "preparing" ? PRINT_WORDS.preparing : phase === "asked" ? PRINT_WORDS.asked : phase === "tab" ? PRINT_WORDS.tab : phase === "held" ? PRINT_WORDS.held : phase === "downloaded" ? PRINT_WORDS.downloaded : phase === "refused" ? PRINT_WORDS.refused : phase === "unreachable" ? PRINT_WORDS.unreachable : phase === "confirming" ? PRINT_WORDS.confirming : phase === "settled" || phase === "notSettled" ? (mine?.lines[0] ?? null) : phase === "blocked" ? (toolbar ? openWords(blockers) : PRINT_WORDS.blockedAbove) : null;
   const note =
     phase && words ? (
       <div
+        ref={noteRef}
         role={failed || phase === "held" ? "alert" : "status"}
         className={
           toolbar
@@ -469,9 +529,19 @@ export function PrintPlan({ base, version, blockers, toolbar = false, unsaved = 
             ))}
           </ul>
         ) : null}
-        {phase === "blocked" && toolbar ? stops : null}
+        {phase === "settled" ? (
+          <div className="grid gap-2">
+            <p className="text-sm text-ink-2">{open ? `${blockers.length === 1 ? "One more check is" : `${blockers.length} more checks are`} still open.` : PRINT_WORDS.settled}</p>
+            <button type="button" onClick={onPrint} disabled={wait} className={buttonClasses("primary", "sm", "w-fit")}>
+              <PrinterIcon size={16} weight="bold" aria-hidden />
+              Print
+            </button>
+          </div>
+        ) : null}
+        {copied ? <p className="text-sm font-medium text-ink">{toolbar ? copyWords(blockers.length) : PRINT_WORDS.markedAbove}</p> : null}
+        {toolbar && (phase === "blocked" || copied || (phase === "settled" && open)) ? stops : null}
         {phase === "asked" || phase === "tab" || phase === "held" ? openPdf : null}
-        {paper && (phase === "asked" || phase === "tab" || phase === "held") ? <p className="text-sm text-ink-3">{paper.now}</p> : null}
+        {paper && !copied && (phase === "asked" || phase === "tab" || phase === "held") ? <p className="text-sm text-ink-3">{paper.now}</p> : null}
         {busy ? null : (
           <button type="button" aria-label="Close" title="Close" onClick={() => say(null)} className={buttonClasses("ghost", "icon", "absolute right-1 top-1")}>
             <XIcon size={16} weight="bold" aria-hidden />
@@ -520,7 +590,7 @@ export function PrintPlan({ base, version, blockers, toolbar = false, unsaved = 
             Print
           </span>
         </button>
-        <a href={pdfHref(base, version, false)} download onClick={download} aria-disabled={busy || wait || undefined} aria-label="Download PDF" title="Download PDF" className={buttonClasses("secondary", "icon", busy || wait ? "pointer-events-none opacity-50" : "")}>
+        <a href={pdfHref(base, version, false, marked)} download onClick={download} aria-disabled={busy || wait || undefined} aria-label="Download PDF" title="Download PDF" className={buttonClasses("secondary", "icon", busy || wait ? "pointer-events-none opacity-50" : "")}>
           <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
         </a>
         {note}
@@ -530,9 +600,9 @@ export function PrintPlan({ base, version, blockers, toolbar = false, unsaved = 
 
   return (
     <div className="grid gap-3">
-      {blocked ? (
+      {open ? (
         <div ref={list} tabIndex={-1} className="grid gap-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent">
-          <p className="text-sm font-medium text-ink">{blockedWords(blockers.length)}</p>
+          <p className="text-sm font-medium text-ink">{openWords(blockers)}</p>
           {stops}
         </div>
       ) : null}
@@ -541,7 +611,7 @@ export function PrintPlan({ base, version, blockers, toolbar = false, unsaved = 
           <PrinterIcon size={16} weight="bold" aria-hidden />
           Print
         </button>
-        <a href={pdfHref(base, version, false)} download onClick={download} aria-disabled={busy || undefined} className={buttonClasses("secondary", "md", `justify-start ${busy ? "pointer-events-none opacity-50" : ""}`)}>
+        <a href={pdfHref(base, version, false, marked)} download onClick={download} aria-disabled={busy || undefined} className={buttonClasses("secondary", "md", `justify-start ${busy ? "pointer-events-none opacity-50" : ""}`)}>
           <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
           Download PDF
         </a>

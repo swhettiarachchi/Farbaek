@@ -27,7 +27,7 @@ export interface AssistContextInput {
   step: string;
   /**
    * Counts the model may know, so it can route a question (stage 363): how many lines of the old plan wait (null when no old plan was
-   * read), and how many checks stop printing and approval. Counts only: never a figure of the survey, never a finding's words.
+   * read), and how many checks mark a print "Not finished" and hold approval. Counts only: never a figure of the survey, never a finding's words.
    */
   facts?: AssistFacts;
 }

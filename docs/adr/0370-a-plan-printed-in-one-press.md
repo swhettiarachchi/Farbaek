@@ -1,6 +1,6 @@
 # ADR 0370: A plan printed in one press
 
-- **Status:** accepted (stage 362, 2026-12-18)
+- **Status:** accepted (stage 362, 2026-12-18). Changed by ADR 0378 (2026-12-19): an open check no longer refuses the print, it marks every page "Not finished".
 - **Builds on:** ADR 0200 (the vector PDF at exact scale), ADR 0203 (the classic sheet), ADR 0354 (printing a finished plan), ADR 0299 (what the server's copies share is kept on `globalThis`).
 
 ## Context

@@ -10,7 +10,8 @@ import { lotScheduleCsv } from "@/core/survey/export/schedule";
 import { pageName, sheetSvg } from "@/core/survey/export/svg";
 import { SURVEY_MODE_COOKIE, parseMode } from "@/core/survey/modes";
 import type { Finding } from "@/core/survey/qc";
-import { printBlockers } from "@/core/survey/sheet/print-ready";
+import { copyPrints, markedCopy } from "@/core/survey/sheet/marked-copy";
+import { pdfHref, printBlockers } from "@/core/survey/sheet/print-ready";
 import { buildPlan } from "@/core/survey/view";
 import { SRI_LANKA_CADASTRAL_V1 } from "@/core/survey/sheet/template";
 import { log } from "@/server/observability/log";
@@ -27,7 +28,11 @@ import { SURVEY_MESSAGES, surveyStore } from "@/server/survey/store";
 import { loadAppContext } from "@/server/workspace/context";
 
 /**
- * GET /app/survey/<project>/export/<pdf|svg|dxf|csv|geojson|lots|blockout|report>[?version=N][&inline=1][&page=N][&division=<json>]
+ * GET /app/survey/<project>/export/<pdf|svg|dxf|csv|geojson|lots|blockout|report>[?version=N][&inline=1][&page=N][&division=<json>][&unfinished=1]
+ *
+ * A plan with a check still open is made into a PDF only when it is asked for as an unfinished copy (stage 369, ADR 0378), and then every
+ * page is marked "Not finished" here, from the checks as this server finds them: the browser can't ask for the sheet without its mark.
+ * The record of the file says it was one. Every other kind waits for the checks as before: a mark could be taken off a drawing file.
  *
  * The SVG (stage 359, ADR 0362) is one page of the plan's sheet, the first unless `page` names another: the same scene the PDF prints,
  * held back by the same checks, and always a download, never shown in the app's own pages.
@@ -41,7 +46,8 @@ import { loadAppContext } from "@/server/workspace/context";
  * tested engine, records it (kind, version, SHA-256, size) in the project's
  * audit trail, then sends it. Members only: the project is read as the
  * signed-in person, through row level security. A plan with a check that
- * blocks export is refused with the reasons, never printed half-right. If the
+ * blocks export is refused with the reasons, or printed as a marked copy when
+ * that was asked for, never printed half-right as if it were finished. If the
  * export can't be recorded, it isn't sent.
  *
  * A plan printed in one press (stage 362, ADR 0370):
@@ -83,9 +89,9 @@ const KEPT: ReadonlySet<Kind> = new Set<Kind>(["pdf", "svg", "dxf"]);
 type Made = { file: KeptExport } | { status: number; text: string; stops?: readonly Finding[] };
 
 /** A file name of plain ASCII letters, digits and hyphens. */
-function fileStem(data: SurveyProjectData, approved: boolean): string {
+function fileStem(data: SurveyProjectData, approved: boolean, unfinished = false): string {
   const base = (data.drawing.document.sheet.planNumber.trim() || data.project.name).normalize("NFKD").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "survey-plan";
-  return `${base}-v${data.drawing.version}${approved ? "" : "-draft"}`;
+  return `${base}-v${data.drawing.version}${unfinished ? "-not-finished" : approved ? "" : "-draft"}`;
 }
 
 export async function GET(request: Request, { params }: { params: Promise<{ projectId: string; kind: string }> }) {
@@ -142,6 +148,8 @@ async function answer(request: Request, { projectId, kind: rawKind }: { projectI
   const input = await planInputFor(data);
   const approved = input.approval !== null;
   const divisionAsked = kind === "blockout" ? url.searchParams.get("division") : null;
+  // Only the plan's PDF can be an unfinished copy, and only when it is asked for once and plainly.
+  const copyAsked = kind === "pdf" && url.searchParams.getAll("unfinished").length === 1 && url.searchParams.get("unfinished") === "1";
   const recordKind = kind === "lots" ? "csv" : kind === "blockout" || kind === "report" || kind === "svg" ? "pdf" : kind;
   // Everything that decides the file's bytes (export-cache.ts says why each part is there). Worked out after the project was read as
   // this person, and only ever used to find a file this same request would have made.
@@ -153,6 +161,7 @@ async function answer(request: Request, { projectId, kind: rawKind }: { projectI
         kind,
         page: kind === "svg" ? pageNo : 1,
         division: divisionAsked,
+        unfinished: copyAsked,
         version: data.drawing.version,
         readable: data.drawing.readable,
         createdAt: data.drawing.createdAt,
@@ -172,7 +181,12 @@ async function answer(request: Request, { projectId, kind: rawKind }: { projectI
     // The CSV is every point as it is now: as imported, or as corrected by hand (stage 345). The GeoJSON waits for checks on the coordinates and the parcel;
     // the PDF and DXF also wait for the sheet's.
     const blockers = kind === "csv" || kind === "report" ? [] : kind === "geojson" || kind === "lots" || kind === "blockout" ? view.blocksData : view.blocksExport;
-    if (blockers.length > 0) {
+    // An unfinished copy: the sheet as it is, with the mark on every page. A sheet with nothing on it isn't one, nor is a version whose
+    // settings can't be read, which would print as a plan that isn't there.
+    const marked = copyAsked && data.drawing.readable && blockers.length > 0 && copyPrints(blockers) ? blockers : null;
+    // Approval waits for every check that marks a print. One given before that was so isn't printed on a copy that says not to sign it.
+    const sheet = marked && input.approval ? buildPlan({ ...input, approval: null }).sheet : view.sheet;
+    if (blockers.length > 0 && !marked) {
       return { status: 409, text: `This plan can't be exported yet:\n${blockers.map((f) => `- ${f.message} ${f.action}`).join("\n")}`, stops: blockers };
     }
 
@@ -215,9 +229,9 @@ async function answer(request: Request, { projectId, kind: rawKind }: { projectI
         createdAt: now,
       });
     } else if (kind === "pdf") {
-      body = await renderPdf(view.sheet.pages, {
-        title: `${data.drawing.document.sheet.planNumber.trim() || data.project.name} (version ${data.drawing.version})`,
-        subject: input.approval ? `Approved in Farbaek by ${input.approval.by} on ${input.approval.at}` : "Draft survey plan, not certified",
+      body = await renderPdf(marked ? markedCopy(sheet.pages, marked.length) : sheet.pages, {
+        title: `${data.drawing.document.sheet.planNumber.trim() || data.project.name} (version ${data.drawing.version}${marked ? ", not finished" : ""})`,
+        subject: marked ? `Not finished: ${marked.length === 1 ? "1 check is" : `${marked.length} checks are`} still open. For checking only, not certified` : input.approval ? `Approved in Farbaek by ${input.approval.by} on ${input.approval.at}` : "Draft survey plan, not certified",
         createdAt: new Date(data.drawing.createdAt),
       }, { planPages: true });
     } else if (kind === "dxf") {
@@ -235,8 +249,8 @@ async function answer(request: Request, { projectId, kind: rawKind }: { projectI
       file: {
         body,
         sha256: createHash("sha256").update(body).digest("hex"),
-        name: `${fileStem(data, approved)}${kind === "lots" ? "-lots" : kind === "blockout" ? "-block-out" : kind === "report" ? "-checks" : part}.${KINDS[kind].ext}`,
-        options: blockOutOptions ?? (kind === "report" ? { content: "report", paper: "A4", orientation: "portrait" } : { paper: data.drawing.document.settings.paper, orientation: data.drawing.document.settings.orientation, scale: view.sheet.scale, ...(kind === "lots" ? { content: "lots" } : {}), ...(svgPage ? { content: "svg", page: svgPage.n, pages: svgPage.of, name: svgPage.name } : {}) }),
+        name: `${fileStem(data, approved, marked !== null)}${kind === "lots" ? "-lots" : kind === "blockout" ? "-block-out" : kind === "report" ? "-checks" : part}.${KINDS[kind].ext}`,
+        options: blockOutOptions ?? (kind === "report" ? { content: "report", paper: "A4", orientation: "portrait" } : { paper: data.drawing.document.settings.paper, orientation: data.drawing.document.settings.orientation, scale: view.sheet.scale, ...(marked ? { content: "unfinished", open: marked.length, checks: [...new Set(marked.map((f) => f.code))].slice(0, 20) } : {}), ...(kind === "lots" ? { content: "lots" } : {}), ...(svgPage ? { content: "svg", page: svgPage.n, pages: svgPage.of, name: svgPage.name } : {}) }),
       },
     };
   };
@@ -262,7 +276,8 @@ async function answer(request: Request, { projectId, kind: rawKind }: { projectI
 
   if (!("file" in made)) {
     const mode = parseMode(new RegExp(`(?:^|;\\s*)${SURVEY_MODE_COOKIE}=([a-z]+)`).exec(request.headers.get("cookie") ?? "")?.[1]);
-    return no(made.status, made.text, made.stops ? { blockers: printBlockers(made.stops, { base, mode }) } : {});
+    const copy = kind === "pdf" && data.drawing.readable && made.stops && copyPrints(made.stops) ? { copy: pdfHref(base, data.drawing.version, true, true) } : {};
+    return no(made.status, made.text, made.stops ? { blockers: printBlockers(made.stops, { base, mode }), ...copy } : {});
   }
 
   const { file } = made;

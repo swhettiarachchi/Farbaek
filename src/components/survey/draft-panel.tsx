@@ -16,13 +16,14 @@ import { figuresCount, whereDetail } from "@/core/survey/oldplan/where";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { buildPlan } from "@/core/survey/view";
 import { draftSurveyPlanAction, readOldPlanAction, type SurveyDraftState } from "@/app/app/survey/ai-actions";
-import { forgetUnusedScansAction, saveSurveyDrawingAction } from "@/app/app/survey/actions";
+import { forgetUnusedScansAction } from "@/app/app/survey/actions";
 import { Card, CardTitle } from "@/components/app/primitives";
 import { ReportResult } from "@/components/tasks/report-result";
 import { buttonClasses } from "@/components/ui/button";
 import { LABEL_CLASSES, inputClasses, textareaClasses } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { TrustBadge } from "./old-plan-read";
+import { sendDrawing } from "./save-drawing";
 import { SCANS_MOST as PHOTO_MAX, SCANS_TOTAL as TOTAL_MAX, TOO_LARGE_TOGETHER, readyScan } from "./scan-files";
 import { SheetSvg } from "./sheet-svg";
 import { reviewKey, stage, staged, unstage } from "./staging";
@@ -287,7 +288,7 @@ export function DraftPanel(props: DraftPanelProps) {
       const choices = { removed, confirmed, adopted, redraw, edits };
       const kept = keptAt !== null && (await serial(writes, () => stage(keptAt, keepReview(props.projectId, result, choices, { since: since.current, sent: true })))) === true;
       // A deploy restarts the server: a save sent while one lands fails, and the review stays as it is.
-      const r = await saveSurveyDrawingAction({ projectId: props.projectId, baseVersion: result.baseVersion, document: proposal, note }).catch(() => null);
+      const r = await sendDrawing(props.projectId, { baseVersion: result.baseVersion, document: proposal, note });
       if (r === null) {
         setUnsent(kept);
         return setError(
@@ -589,7 +590,7 @@ export function DraftPanel(props: DraftPanelProps) {
                 <SheetSvg page={page} label="The drafted plan sheet" className="h-full w-full" />
               </div>
             ) : null}
-            <p className="text-sm text-ink-3">The sheet as it would print. Checks that stop export are on the Check step after you save.</p>
+            <p className="text-sm text-ink-3">The sheet as it would print. Checks that mark a print &ldquo;Not finished&rdquo; are on the Check step after you save.</p>
           </div>
         </div>
 

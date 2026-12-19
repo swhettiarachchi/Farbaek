@@ -883,7 +883,7 @@ export function addLot(doc: SurveyDocument, hand: Hand, places: readonly Place[]
   if (!s.ok) return s;
   const next = s.doc;
   const byHand = ids.filter((x) => isDrawn(next, x)).length;
-  return { ok: true, doc: next, entity: `lot:${id}`, words: `A lot is drawn with ${ids.length} corners${byHand > 0 ? `, ${byHand === ids.length ? "all" : byHand} of them placed by hand` : ""}.${label.trim() ? "" : " Give it its label: the plan can't be exported without one."}` };
+  return { ok: true, doc: next, entity: `lot:${id}`, words: `A lot is drawn with ${ids.length} corners${byHand > 0 ? `, ${byHand === ids.length ? "all" : byHand} of them placed by hand` : ""}.${label.trim() ? "" : ' Give it its label: a print is marked "Not finished" without one.'}` };
 }
 
 /** A point added by itself, at a place given by hand. */

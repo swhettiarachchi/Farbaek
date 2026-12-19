@@ -87,7 +87,9 @@ export function buildPlan(input: PlanInput): PlanView {
   const against = input.pointsFromOldPlan === true ? null : againstPlan(doc, input.points);
   const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null, pointsFromOldPlan: input.pointsFromOldPlan === true }), ...composed.findings, ...(said ? [said] : []), ...correctionFindings(input.points, input.corrections ?? []), ...placedFindings(doc, input.points, drawnSymbols(composed)), ...(notCarried ? [notCarried] : []), ...againstFindings(against, doc.kept), ...takenBackFindings(doc)].sort(
     (x, y) => SEVERITY_ORDER.indexOf(x.severity) - SEVERITY_ORDER.indexOf(y.severity),
-  );
+  )
+  // What a plan can't be printed clean with, it can't be approved with either (stage 369, ADR 0378).
+  .map((f) => (f.blocks.includes("export") && !f.blocks.includes("approval") ? { ...f, blocks: [...f.blocks, "approval" as const] } : f));
   const blocksExport = blocked(findings, "export");
   const blocksData = blocksExport.filter((f) => f.target.kind !== "sheet" && f.target.kind !== "field" && f.code !== "BOUNDARY_NOT_SET");
   return { crs, lots, parcel, findings, sheet, blocksExport, blocksData, blocksApproval: blocked(findings, "approval"), ...(field ? { fieldPoints: { drawn: field.drawn, tooMany: field.tooMany, labelsLeftOff: field.labelsLeftOff } } : {}), ...(transfer ? { transfer } : {}), ...(against ? { against } : {}) };

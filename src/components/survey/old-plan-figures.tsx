@@ -15,13 +15,14 @@ import { areaSentence, closureSentence, copiesSaid } from "@/core/survey/oldplan
 import { ASSUMED_START, FIGURE_LIMITS, FIGURE_UNITS, UNIT_METRES, UNIT_WORDS, checkFigures, coordinatesCsv, coordinatesForFile, lotName, type FigureLeg, type FiguresRecord, type LotCheck } from "@/core/survey/oldplan/figures";
 import { legTrust, lotTrust, sidesCompared } from "@/core/survey/oldplan/trust";
 import { whereOf } from "@/core/survey/oldplan/where";
-import { drawFromOldPlanFiguresAction, saveSurveyDrawingAction } from "@/app/app/survey/actions";
+import { drawFromOldPlanFiguresAction } from "@/app/app/survey/actions";
 import { Card, CardTitle } from "@/components/app/primitives";
 import { buttonClasses } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { LABEL_CLASSES, inputClasses } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { ScanSpot, TrustBadge, type KeptScanInfo } from "./old-plan-read";
+import { sendDrawing } from "./save-drawing";
 
 export interface OldPlanFiguresProps {
   projectId: string;
@@ -126,7 +127,7 @@ export function OldPlanFigures({ projectId, baseVersion, document: doc, kept, of
     setError(null);
     setSaid(null);
     startSaving(async () => {
-      const r = await saveSurveyDrawingAction({ projectId, baseVersion, document: { ...doc, detailsRead: { ...doc.detailsRead!, figures: record } }, note: "Checked the old plan's figures" }).catch(() => null);
+      const r = await sendDrawing(projectId, { baseVersion, document: { ...doc, detailsRead: { ...doc.detailsRead!, figures: record } }, note: "Checked the old plan's figures" });
       if (r === null) return setError("The save didn't reach Farbaek, or its answer didn't come back. Keep this page open and save again in a minute.");
       if (r.status === "error") return setError(r.message);
       if (r.status === "done") setSaid(r.message);

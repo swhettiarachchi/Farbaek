@@ -13,12 +13,13 @@ import type { SurveyDocument } from "@/core/survey/document";
 import { itemOf } from "@/core/survey/exceptions";
 import { TRUST_LEVELS, TRUST_WORDS, detailsTrust, trustCounts, waitingSentence, type Trust, type TrustLevel } from "@/core/survey/oldplan/trust";
 import { partBox, sourcesSentence, unusedScans, whereDetail, type Where } from "@/core/survey/oldplan/where";
-import { confirmSurveyItemAction, forgetKeptScansFormAction, saveSurveyDrawingAction } from "@/app/app/survey/actions";
+import { confirmSurveyItemAction, forgetKeptScansFormAction } from "@/app/app/survey/actions";
 import { Card, CardTitle } from "@/components/app/primitives";
 import { buttonClasses } from "@/components/ui/button";
 import { ConfirmAction } from "@/components/ui/confirm-action";
 import { LABEL_CLASSES, inputClasses } from "@/components/ui/field";
 import { StatusBadge, type Status } from "@/components/ui/status-badge";
+import { sendDrawing } from "./save-drawing";
 
 /** A level is a reason to look, so none of them is green: only the surveyor's own confirmation settles a detail. */
 const TRUST_STATUS: Record<TrustLevel, Status> = { sure: "info", check: "attention", unclear: "unverified" };
@@ -154,7 +155,7 @@ export function OldPlanDetails({ projectId, baseVersion, document: doc, kept, of
     setSaid(null);
     startBusy(async () => {
       const label = itemOf(doc, key).label;
-      const r = await saveSurveyDrawingAction({ projectId, baseVersion, document: withEdits(doc, { [key]: value }), note: `Corrected from the old plan: ${label}`.slice(0, 200) }).catch(() => null);
+      const r = await sendDrawing(projectId, { baseVersion, document: withEdits(doc, { [key]: value }), note: `Corrected from the old plan: ${label}`.slice(0, 200) });
       setActing(null);
       if (r === null) return setError("The change didn't reach Farbaek, or its answer didn't come back. Your words are still here: save them again in a minute.");
       if (r.status === "error") return setError(r.message);

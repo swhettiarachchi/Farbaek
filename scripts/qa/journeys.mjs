@@ -479,9 +479,23 @@ const JOURNEYS = [
         await eventually(async () => (await area.innerText()).includes("No old plan has been read for this plan yet."), "the question is answered from the plan");
         must((await area.locator("[data-assist-input]").inputValue()) === "", "the words stayed in the box after they were sent");
       });
+      await step("a greeting is answered, a file can be given to the assistant, and nothing is added by reading it (stage 369)", async () => {
+        const area = page.locator('section[aria-label="Assistant"]');
+        const say = async (words) => {
+          await area.locator("[data-assist-input]").fill(words);
+          await area.locator("[data-assist-input]").press("Enter");
+        };
+        await say("hy");
+        await eventually(async () => /Hello\. This plan has \d+ lots/.test(await area.innerText()), "the greeting is answered with how the plan stands");
+        await say("how to upload a survey file to the assistant");
+        await eventually(async () => (await area.innerText()).includes("Add a file"), "it says how a file is given");
+        must((await area.getByRole("button", { name: "Add a file" }).count()) > 0, "there's no button to add a file");
+        must(!(await area.innerText()).includes("I couldn't tell what to change"), "a plain question was taken for a change");
+      });
       await step("a ready message is one press, a change waits with its value shown, and a question can be asked meanwhile", async () => {
         const area = page.locator('section[aria-label="Assistant"]');
-        await area.getByRole("button", { name: "Ready messages" }).click();
+        // The last one is under the message box: the greeting's answer offers the same button.
+        await area.getByRole("button", { name: "Ready messages" }).last().click();
         await area.getByRole("button", { name: "What's the total area?" }).click();
         await eventually(async () => (await area.innerText()).includes("The land's area"), "the ready message is answered");
         await area.locator("[data-assist-input]").fill("village Samplegama");

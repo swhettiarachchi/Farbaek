@@ -76,6 +76,12 @@ Steps:
 6. `app_survey_save_drawing` with the note cut to 200 characters. A stale base gives `VERSION_CONFLICT`.
 7. Returns `{ status: "done", message: "Saved as version <n>.", version: <n> }`.
 
+The browser doesn't call it: an action's name changes with every build, and a page left open could then no longer save. It sends the plan to the address below (ADR 0378).
+
+### `POST /app/survey/<projectId>/drawing`
+
+In [`[projectId]/drawing/route.ts`](<../../src/app/app/survey/[projectId]/drawing/route.ts>). JSON: `{ baseVersion, document, note? }`, at most 6,000,000 bytes. It refuses a request from another site (403), a project that isn't a UUID (404), a body that isn't JSON of that shape (400), a person who is signed out (401) and a plan that's too large (413). Then it calls `saveSurveyDrawingAction`, with every check above, and answers `{ status, message, version? }`: 200 when saved, 409 with the reason when not. What each answer means on the screen is [`saving.ts`](../../src/core/survey/saving.ts).
+
 ### `setSurveyorProfileAction(prev, form)`
 
 Fields `fullName` (required), `designation`, `registration`, `address` and `contact`, each trimmed and cut to 120, 120, 60, 300 and 160 characters. Saves the actor's own profile only. "Your surveyor details are saved. They appear on plans you are responsible for."
@@ -134,12 +140,13 @@ Records what became of a model turn (applied with the SHA-256 of what was applie
 | `kind` | `pdf`, `dxf`, `csv` or `geojson` |
 | `version` | optional; a positive integer. Without it, the latest version |
 | `inline` | `1` serves a PDF inline instead of as a download; ignored for other kinds |
+| `unfinished` | `1` asks for the plan's PDF as a copy marked "Not finished" while a check is open (ADR 0378). With no check open it changes nothing; ignored for other kinds |
 
 Steps:
 1. Check the kind and the version parameter.
 2. Load the app context; the Sample comes from `sampleProject()`, any other project is read as the person (none in the demo workspace).
 3. Build the plan input (`planInputFor`) and the plan (`buildPlan`).
-4. **Refuse while a finding blocks this kind.** The PDF and DXF wait for every finding that blocks export (`blocksExport`). The GeoJSON waits only for those that concern the coordinates or the parcel (`blocksData`), because it has no sheet. The CSV, the points exactly as imported, is never held back.
+4. **Refuse while a finding blocks this kind.** The PDF and DXF wait for every finding that blocks export (`blocksExport`), except that the plan's PDF is made as a marked copy when `unfinished=1` asks for one, the version's settings can be read and there is something on the sheet. The GeoJSON waits only for those that concern the coordinates or the parcel (`blocksData`), because it has no sheet. The CSV, the points exactly as imported, is never held back.
 5. Build the file. The DXF and GeoJSON carry a status line: "Approved in Farbaek by <name> on <date>, version <n>. Approval records a review; the signed print certifies the plan." or "DRAFT, version <n>. Not certified: the plan is certified only by the licensed surveyor's signature on the printed sheet." The DXF adds the CRS confirmation, and the GeoJSON a `coordinate_system_confirmed` flag.
 6. Hash the bytes (SHA-256).
 7. **Record the export before sending it** (`app_survey_record_export`: version, kind, hash, size, and the paper, orientation and scale). If it can't be recorded, nothing is sent. The function refuses a non-member (`FORBIDDEN`), a suspended workspace (`WORKSPACE_SUSPENDED`), an archived project and a version that doesn't exist (`NOT_FOUND`). The Sample's exports aren't recorded.

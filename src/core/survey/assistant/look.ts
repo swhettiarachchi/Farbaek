@@ -111,7 +111,7 @@ export function changesAnswer(input: AnswerInput): Answer {
   const typed = typedMeasuresBeside(before.doc, input.doc, input.points, input.scale);
   const rows: [string, string][] = changes.slice(0, 10).map((c): [string, string] => [c.area, c.text]);
   if (changes.length > 10) rows.push(["And", `${changes.length - 10} more changes`]);
-  for (const f of raised.slice(0, 6)) rows.push([f.blocks.includes("export") ? "Now stops printing" : f.blocks.includes("approval") ? "Now stops approval" : "To look at", f.message]);
+  for (const f of raised.slice(0, 6)) rows.push([f.blocks.includes("export") ? "Now marks the print" : f.blocks.includes("approval") ? "Now holds approval" : "To look at", f.message]);
   if (raised.length > 6) rows.push(["And", `${raised.length - 6} more on the Check step`]);
   if (typed.length > 0) rows.push(["Didn't follow", `${listed(typed.map((t) => `"${t}"`))} ${typed.length === 1 ? "is words" : "are words"} typed beside a line that changed. Check ${typed.length === 1 ? "its figure" : "their figures"}.`]);
   const bad = raised.length + (typed.length > 0 ? 1 : 0);

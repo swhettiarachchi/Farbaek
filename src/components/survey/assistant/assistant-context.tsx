@@ -10,6 +10,7 @@
 import { createContext, useCallback, useContext, useMemo, useReducer, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Answer } from "@/core/survey/assistant/answer";
 import type { Patch } from "@/core/survey/assistant/apply";
+import type { HelpPress } from "@/core/survey/assistant/help";
 import type { AssistLanguage } from "@/core/survey/assistant/languages";
 import type { AssistQuestion, EarlierTurn, PlanOp } from "@/core/survey/assistant/ops";
 import { readKept } from "@/core/survey/assistant/messages";
@@ -18,6 +19,7 @@ import type { SurveyDocument } from "@/core/survey/document";
 import { REFUSED_SAID } from "@/core/survey/oldplan/ask";
 import type { OldPlanReport } from "@/core/survey/oldplan/import-report";
 import type { ImportPatch } from "@/core/survey/oldplan/take-back";
+import { useAddFiles, type AddFiles, type AddFilesSetup, type AddOutcome } from "../use-add-files";
 import { useOldPlanReads, type OldPlanReads, type OldPlanSetup, type Reading } from "./use-old-plan";
 
 export type Outcome = "suggested" | "applied" | "discarded" | "answered" | "asked" | "handed_off" | "failed" | "done" | "reverted";
@@ -48,7 +50,7 @@ export interface Turn {
   open: boolean;
   /** Which of a waiting change's items are ticked, kept with the turn so a save doesn't tick them all again. */
   ticked?: boolean[];
-  /** What the change did to the checks that stop printing or approval (stage 363), said by code once the plan was drawn again. */
+  /** What the change did to the checks that mark a print or hold approval (stage 363), said by code once the plan was drawn again. */
   after?: string;
   /** Each change that was made, as the card said it, for the conversation's record of what was done. */
   changed?: string[];
@@ -67,6 +69,11 @@ export interface Turn {
   reportOf?: SurveyDocument;
   /** Asked about an old plan that isn't here: the answer is the way to add it. */
   needsScan?: true;
+  /** The assistant answering for itself (stage 369): what it can do, one to a line, and the buttons under it. */
+  help?: { points: string[]; presses: HelpPress[] };
+  /** Files given to this plan: their card while they wait, and what came of them once they're on (stage 369). */
+  files?: true;
+  added?: AddOutcome;
 }
 
 /** A turn with nothing in it yet but the words. */
@@ -172,6 +179,8 @@ interface AssistantValue {
   dismiss(id: string): void;
   /** Old plans uploaded here (stage 366), or null where the page offers none. */
   oldPlan: OldPlanReads | null;
+  /** Survey files, sketches and the deed given to this plan here (stage 369), or null where the page offers none. */
+  files: AddFiles | null;
 }
 
 const Ctx = createContext<AssistantValue | null>(null);
@@ -184,7 +193,18 @@ const sinceElsewhere = (projectId: string) => Object.entries(readSettings().sinc
 /** The scans of a read, as its message shows them. */
 const sentScans = (r: Reading) => r.scans.map((s) => ({ name: s.name, url: s.url }));
 
-export function AssistantProvider({ children, earlier = NONE, serverDay, oldPlanSetup = null }: { children: ReactNode; earlier?: readonly EarlierTurn[]; serverDay?: string; oldPlanSetup?: OldPlanSetup | null }) {
+/** The words of a message that only gave files. */
+export const givenWords = (n: number) => (n === 1 ? "Add this file to the plan" : `Add these ${n} files to the plan`);
+
+/** What the conversation keeps of files put on the plan, under the message they came with. */
+const addedTurn = (o: AddOutcome): Partial<Turn> => ({
+  open: false,
+  outcome: o.said.length > 0 ? "applied" : "failed",
+  message: o.said.length > 0 ? "" : o.failed.join(" "),
+  ...(o.said.length > 0 ? { added: o } : {}),
+});
+
+export function AssistantProvider({ children, earlier = NONE, serverDay, oldPlanSetup = null, filesSetup = null }: { children: ReactNode; earlier?: readonly EarlierTurn[]; serverDay?: string; oldPlanSetup?: OldPlanSetup | null; filesSetup?: AddFilesSetup | null }) {
   const settings = useSyncExternalStore(subscribe, readSettings, () => DEFAULTS);
   const [session, dispatch] = useReducer(sessionReducer, settings.mode, initialSession);
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -212,7 +232,13 @@ export function AssistantProvider({ children, earlier = NONE, serverDay, oldPlan
     onStopped: (r) => addTurn(bareTurn({ id: r.id, at: r.at, words: r.words, inputMethod: r.method, lang: "en", outcome: "discarded", message: "The reading was stopped. The scans are back in the box below.", scans: sentScans(r) })),
     onBack: (r) => addImport(bareTurn({ id: `back${Date.now().toString(36)}`, at: Date.parse(r.raw.at) || Date.now(), words: r.words, inputMethod: "typed", lang: "en", outcome: "suggested", open: true, oldPlan: true, scans: r.raw.sources.map((s) => ({ name: s.name, url: "" })) })),
   });
-  const value = useMemo(() => ({ earlier, serverDay, settings, setSettings, session, dispatch, turns, addTurn, updateTurn, startNew, showAway, dismissed, dismiss, oldPlan }), [earlier, serverDay, settings, setSettings, session, turns, addTurn, updateTurn, startNew, showAway, dismissed, dismiss, oldPlan]);
+  // Files given here live with the conversation as a read does, so saving the plan or going on working never loses them.
+  // Ones still here when an update ends (given while it ran, or not read this time) wait in a message of their own below it.
+  const files = useAddFiles(filesSetup, (o, left) => {
+    const next = left.length > 0 ? [bareTurn({ id: `files${Date.now().toString(36)}`, at: Date.now(), words: givenWords(left.length), inputMethod: "typed", lang: "en", outcome: "suggested", open: true, files: true, scans: left.map((name) => ({ name, url: "" })) })] : [];
+    setTurns((all) => [...all.map((t) => (t.open && t.files ? { ...t, ...addedTurn(o) } : t)), ...next]);
+  });
+  const value = useMemo(() => ({ earlier, serverDay, settings, setSettings, session, dispatch, turns, addTurn, updateTurn, startNew, showAway, dismissed, dismiss, oldPlan, files }), [earlier, serverDay, settings, setSettings, session, turns, addTurn, updateTurn, startNew, showAway, dismissed, dismiss, oldPlan, files]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

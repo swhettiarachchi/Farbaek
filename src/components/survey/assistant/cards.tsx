@@ -5,8 +5,9 @@
  * the engine's answers; a question with answers to tap; a hand-over to a tool; and plain notes. Each is an entry in the conversation
  * (stage 364: nothing of the assistant's floats over the sheet), and stays put under reduced motion.
  */
-import { ArrowRightIcon, ArrowSquareOutIcon, CheckIcon, EyeIcon, EyeSlashIcon, PencilSimpleIcon, PrinterIcon, WarningCircleIcon, XIcon } from "@/components/icons";
+import { ArrowRightIcon, ArrowSquareOutIcon, CheckIcon, DownloadSimpleIcon, EyeIcon, EyeSlashIcon, PaperclipIcon, PencilSimpleIcon, PlusIcon, PrinterIcon, WarningCircleIcon, XIcon } from "@/components/icons";
 import type { ReactNode } from "react";
+import type { HelpPress } from "@/core/survey/assistant/help";
 import type { NextChoice, NextPrompt } from "@/core/survey/assistant/proactive";
 import type { Answer } from "@/core/survey/assistant/answer";
 import type { Described } from "@/core/survey/assistant/describe";
@@ -212,6 +213,44 @@ export function AnswerBlock({ answer: a, narrow = false, onGo, onAct }: { answer
         </div>
       ) : null}
     </div>
+  );
+}
+
+const PRESSES: Record<HelpPress, { label: string; icon: typeof PrinterIcon }> = {
+  add_file: { label: "Add a file", icon: PaperclipIcon },
+  ready: { label: "Ready messages", icon: PlusIcon },
+  print: { label: "Print", icon: PrinterIcon },
+  download: { label: "Download PDF", icon: DownloadSimpleIcon },
+  export: { label: "Open the Export step", icon: ArrowRightIcon },
+};
+
+/** What the assistant can do, one to a line, with the buttons that do it (stage 369): under its own words when it answers for itself. */
+export function HelpBlock({ points, presses, onPress }: { points: readonly string[]; presses: readonly HelpPress[]; onPress(press: HelpPress, from: HTMLButtonElement): void }) {
+  return (
+    <>
+      {points.length > 0 ? (
+        <ul className="grid list-disc gap-1 pl-5 text-sm text-ink-2">
+          {points.map((p) => (
+            <li key={p} className="break-words">
+              {p}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {presses.length > 0 ? (
+        <div className="flex flex-wrap gap-2 pt-1">
+          {presses.map((p, i) => {
+            const { label, icon: Icon } = PRESSES[p];
+            return (
+              <button key={p} type="button" onClick={(e) => onPress(p, e.currentTarget)} className={buttonClasses(i === 0 ? "secondary" : "ghost", "sm")}>
+                <Icon size={14} weight="bold" aria-hidden />
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </>
   );
 }
 

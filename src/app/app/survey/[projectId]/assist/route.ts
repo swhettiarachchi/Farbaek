@@ -28,7 +28,7 @@ const Body = z.object({
   recent: z.array(z.string().max(300)).max(ASSIST_LIMITS.recent),
   // The surveyor's own day, for "today's date" (stage 363): checked against the server's clock before it is used.
   today: z.string().max(10).optional(),
-  // Counts for the model's routing only: lines of the old plan still waiting, checks that stop printing and approval.
+  // Counts for the model's routing only: lines of the old plan still waiting, checks that mark a print "Not finished" and that hold approval.
   facts: z.object({ oldPlanOpen: z.number().int().min(0).max(10_000).nullable(), stopsPrinting: z.number().int().min(0).max(10_000), stopsApproval: z.number().int().min(0).max(10_000) }).optional(),
 });
 

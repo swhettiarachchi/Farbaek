@@ -5,7 +5,8 @@
  * conversation, the cards that wait, and the box to write or talk into at its foot. Nothing of it lies over the drawing.
  *
  * An instruction goes the same way however it arrives: the local reader first (instant, free, offline), then the model for anything
- * else. Either way code checks it (check.ts) and the engine does the work: views and paper apply at once with Undo, anything with a value
+ * else. A hello, "what can you do", "how do I upload a file" and "print it" are answered here by rules of their own (help.ts, stage 369).
+ * Either way code checks it (check.ts) and the engine does the work: views and paper apply at once with Undo, anything with a value
  * waits in a card for Apply, measurements and divisions are handed to their tools, and questions are answered by the engine.
  *
  * Two voice modes: push to talk (hold the microphone, or Space on the sheet, and let go to send; or tap to start and tap to send) and
@@ -18,6 +19,7 @@ import type { Applied, Patch } from "@/core/survey/assistant/apply";
 import { checkTurn } from "@/core/survey/assistant/check";
 import { assistContext } from "@/core/survey/assistant/context";
 import { describeOp, describeTurn, readBack } from "@/core/survey/assistant/describe";
+import { STILL_READYING, helpAsked, helpReply, saysSketch, type HelpAsk, type HelpPress } from "@/core/survey/assistant/help";
 import { LANGUAGES, SURVEY_PHRASES, browserFamily, languageOf, scriptOf, voiceAvailability, type AssistLanguage } from "@/core/survey/assistant/languages";
 import { tierOf, type AssistOutput, type CheckedTurn, type EarlierTurn, type PlanOp } from "@/core/survey/assistant/ops";
 import { checksSince, type Before } from "@/core/survey/assistant/look";
@@ -25,17 +27,19 @@ import { KEPT_MOST, keepMessage, readyMessages } from "@/core/survey/assistant/m
 import { NEXT_WORDS, aftermath, dayIsNear, waitsForYou, whatNext, type NextChoice, type NextPrompt } from "@/core/survey/assistant/proactive";
 import { readCommand, type StepId } from "@/core/survey/assistant/reader";
 import { ambiguousNumbers } from "@/core/survey/assistant/session";
+import { kindOfUpload } from "@/core/survey/autosurvey/start";
 import type { SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import type { Finding } from "@/core/survey/qc";
-import { sheetNow } from "@/core/survey/sheet/print-ready";
+import { printsAs, sheetNow } from "@/core/survey/sheet/print-ready";
 import type { buildPlan } from "@/core/survey/view";
 import { canonicalHash } from "@/core/trust/canonical-json";
 import { decideAssistTurnAction, recordLocalAssistTurnAction } from "@/app/app/survey/assistant-actions";
-import { startPrint } from "@/components/survey/print-plan";
+import { AddResult, AddedFiles } from "@/components/survey/add-to-plan";
+import { startDownload, startPrint } from "@/components/survey/print-plan";
 import { buttonClasses } from "@/components/ui/button";
-import { useAssistant, type Turn } from "./assistant-context";
-import { ChangeCard, HandoffCard, NoteCard, PromptCard, QuestionCard } from "./cards";
+import { bareTurn, givenWords, useAssistant, type Turn } from "./assistant-context";
+import { CardShell, ChangeCard, HandoffCard, HelpBlock, NoteCard, PromptCard, QuestionCard } from "./cards";
 import type { SheetPage } from "@/core/survey/sheet/scene";
 import { ImportCard, type ImportCardProps } from "./import-card";
 import { SideBySide, type Look } from "./side-by-side";
@@ -110,8 +114,13 @@ const CANNOT: Record<NonNullable<CheckedTurn["cannot"]>, string> = {
   surveyor: "Who the surveyor is, is chosen on the Plan step's Sheet panel.",
   export: "Exports are made on the Export step.",
   unsupported: "That isn't something the assistant can do yet. The Lots and Plan steps have the tools for it.",
-  unclear: "I couldn't tell what to change from that. Say it another way, or name the lot, road or points.",
+  unclear: "I couldn't tell what to do from that, so nothing was changed. Say it another way, or name the lot, road or points. The ready messages show what can be asked.",
 };
+/** The way on from each, as buttons under it: none where the words say it all. */
+const THEN: Partial<Record<NonNullable<CheckedTurn["cannot"]>, HelpPress[]>> = { approval: ["export"], export: ["download", "export"], unclear: ["ready"] };
+
+/** The words a file is given with when none were typed. */
+const isPaper = (f: File) => kindOfUpload(f.name, f.type) === "sketch" || f.type === "application/pdf" || /\.pdf$/i.test(f.name);
 
 const noSubscribe = () => () => {};
 /** When the last one went away: a save starts the editor afresh, and a live conversation carries on only across that. */
@@ -239,8 +248,11 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
   // The turn that waits for the surveyor: a change, a hand-over or a question. An answer and a failure are entries in the conversation
   // and hold nothing open, so a change that still waits behind one keeps its card.
   // An old plan's list waits on its own, beside these, for as long as it takes to go through (stage 366).
-  const active = useMemo(() => [...turns].reverse().find((t) => t.open && !t.oldPlan && (t.outcome === "suggested" || t.outcome === "asked")) ?? null, [turns]);
+  const active = useMemo(() => [...turns].reverse().find((t) => t.open && !t.oldPlan && !t.files && (t.outcome === "suggested" || t.outcome === "asked")) ?? null, [turns]);
   const reads = a.oldPlan;
+  // Survey files, sketches and the deed given here (stage 369) wait on their own too, until they're added or put away.
+  const files = a.files;
+  const filesTurn = useMemo(() => (files ? ([...turns].reverse().find((t) => t.open && t.files) ?? null) : null), [files, turns]);
   const imports = useImport(bridge, reads, { turns, addTurn, updateTurn, notice: setNotice });
   const list = imports.card;
   const latest = useRef({ bridge, settings, session, active, onBring, listening: speech.listening });
@@ -415,7 +427,8 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         return;
       }
       const why = checked.cannot ? CANNOT[checked.cannot] : checked.dropped.length ? `${checked.dropped[0]!.what}: ${checked.dropped[0]!.why}` : CANNOT.unclear;
-      addTurn({ ...base, outcome: "failed", message: why });
+      const then = checked.cannot ? THEN[checked.cannot] : checked.dropped.length ? undefined : THEN.unclear;
+      addTurn({ ...base, outcome: "failed", message: why, ...(then ? { help: { points: [], presses: then } } : {}) });
       const ended = endLiveAfterFailures();
       dispatch({ type: "failed", message: why });
       say([why], lang, spoken, ended ? undefined : resumeLive);
@@ -431,6 +444,10 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         else if (list && !bridge.readOnly) {
           list.put();
           decided(true);
+        } else if (filesTurn && files) {
+          if (files.blocked) setNotice(files.blocked);
+          else files.update();
+          decided(true);
         } else {
           setNotice("Nothing is waiting to be applied.");
           dispatch({ type: "result", phase: "applied" });
@@ -439,6 +456,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
       } else if (c.control === "discard") {
         if (active?.outcome === "suggested") decide(active, "discarded");
         if (!active && list) list.later();
+        if (!active && !list && filesTurn && !files?.pending) laterFiles();
         if (active) close(active.id, active.outcome === "suggested" ? "discarded" : active.outcome);
         bridge.setPreview(null);
         decided(true);
@@ -468,14 +486,42 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
     },
     // applyTurn, decided and stopLive are declared below and read through the latest closure on each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [active, pending, list, changeOps, ctx, settings.lang, voice, speech, resumeLive],
+    [active, pending, list, files, filesTurn, changeOps, ctx, settings.lang, voice, speech, resumeLive],
   );
+
+  /**
+   * The assistant answering for itself (stage 369): a hello, what it can do, how to give it a file, and "print it", which presses Print
+   * as the surveyor's own key or press. Nothing is sent, nothing waiting is put away, and an answer being worked out carries on.
+   */
+  const answerSelf = (ask: HelpAsk, words: string, method: "voice" | "typed") => {
+    const b = latest.current.bridge;
+    if (latest.current.listening) speech.abort();
+    voice.cancel();
+    setNotice(null);
+    setView("talk");
+    setText("");
+    const open = b.plan.findings.filter((f) => f.blocks.includes("export"));
+    const nothing = printsAs(open) === "nothing";
+    // A browser opens a print window only while it handles the person's own press, so spoken words get the button to press instead.
+    const went = nothing || ask.how || method !== "typed" ? null : ask.kind === "print" ? startPrint() : ask.kind === "download" ? startDownload() : null;
+    const reply = helpReply(ask, { points: b.points.length, lots: b.doc.lots.length, open: open.length, nothing, waiting: Boolean(latest.current.active || list || filesTurn), noFiles: files || reads ? null : (b.readOnly ?? "This page can't take files."), pressed: went === "pressed", busy: went === "busy" });
+    addTurn(bareTurn({ id: newId(), at: Date.now(), words, inputMethod: method, lang: "en", outcome: "answered", say: reply.say, ...(reply.points.length || reply.presses.length ? { help: { points: reply.points, presses: reply.presses } } : {}) }));
+    if (!sendingNow.current) dispatch({ type: "decided" });
+    // Listening again would stop an answer still being worked out: it opens the microphone itself when it comes.
+    say([reply.say], "en", method === "voice" || latest.current.settings.mode === "live", sendingNow.current ? undefined : resumeLive);
+  };
 
   /** Sends an instruction. */
   const run = useCallback(
     async (words: string, method: "voice" | "typed", answering = false) => {
       const said = words.trim();
-      // With an old plan's scans beside them the words are about those, and the scans alone are enough (stage 366).
+      // With an old plan's scans beside them the words are about those, and the scans alone are enough (stage 366). Words that call the
+      // photo a sketch send it on as one (stage 369).
+      if (reads && files && !reads.preparing && reads.scans.length > 0 && reads.scans.every((s) => s.file && !s.pdf) && saysSketch(said)) {
+        setText("");
+        giveScansAs("sketch", said);
+        return;
+      }
       if (reads && (reads.scans.length > 0 || reads.preparing)) {
         if (latest.current.listening) speech.abort();
         voice.cancel();
@@ -491,6 +537,16 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
       // "no" answer the question, rather than apply or discard nothing.
       const asked = active?.open && active.outcome === "asked" ? active : null;
       const alone = readCommand(said);
+      // "OK" to a question is an answer to it; every other thing said to the assistant itself is answered by it, at once.
+      const own = answering ? null : helpAsked(said);
+      if (own && !(asked && own.kind === "fine") && (own.kind === "print" || own.kind === "download" || !alone || (own.kind === "bye" && !latest.current.session.live))) {
+        if (own.kind === "files" && imports.said(said, method)) {
+          setText("");
+          dispatch({ type: "decided" });
+          resumeLive();
+        } else answerSelf(own, said, method);
+        return;
+      }
       const yesNo = alone?.kind === "control" && (alone.control === "apply" || alone.control === "discard");
       const combined = asked && (answering || !alone || yesNo) ? `${asked.words.replace(/[.\s]+$/, "")}. ${said}` : said;
       const instruction = combined.length <= 2_000 ? combined : said;
@@ -587,7 +643,9 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         if (sendingNow.current?.id === mine.id) showSending(null);
       }
     },
-    [active, addTurn, bridge, control, dispatch, finish, imports, reads, resumeLive, say, settings.lang, showSending, shownEarlier, shownTurns, speech, updateTurn, voice],
+    // answerSelf and giveScansAs are read through the latest closure on each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [active, addTurn, bridge, control, dispatch, files, filesTurn, finish, imports, reads, resumeLive, say, settings.lang, showSending, shownEarlier, shownTurns, speech, updateTurn, voice],
   );
   useEffect(() => {
     runRef.current = (w, m) => void run(w, m);
@@ -908,10 +966,11 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
   const working = phase === "working" || sending !== null;
   const readingPlan = reads?.reading ?? null;
   const importId = list?.turn.id ?? null;
-  const core: VoiceCoreState = listening ? "listening" : working || readingPlan || phase === "countdown" ? "working" : waitingId || importId || phase === "heard" ? "waiting" : phase === "failed" ? "failed" : phase === "applied" ? "done" : "idle";
+  const filesId = filesTurn?.id ?? null;
+  const core: VoiceCoreState = listening ? "listening" : working || readingPlan || files?.pending || phase === "countdown" ? "working" : waitingId || importId || filesId || phase === "heard" ? "waiting" : phase === "failed" ? "failed" : phase === "applied" ? "done" : "idle";
   const langName = languageOf(settings.lang).name;
   // Beside the mark, what it's doing in two or three words.
-  const now = listening ? `Listening in ${langName}` : phase === "countdown" ? "About to send" : working ? "Working it out" : readingPlan ? "Reading the old plan" : phase === "heard" ? "Check your words" : waitingId || importId ? "Waiting for you" : bridge.aiOff ? "AI is off here" : "Ready";
+  const now = listening ? `Listening in ${langName}` : phase === "countdown" ? "About to send" : working ? "Working it out" : readingPlan ? "Reading the old plan" : files?.pending ? "Adding your files" : phase === "heard" ? "Check your words" : waitingId || importId || filesId ? "Waiting for you" : bridge.aiOff ? "AI is off here" : "Ready";
   // Above the box, what to do next or why something wasn't done, only while there is something to say.
   const hint = listening
     ? settings.mode === "live"
@@ -938,11 +997,22 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
   );
   const ready = useMemo(() => readyMessages({ doc: bridge.doc, oldPlan: Boolean(bridge.plan.transfer), canReadOld: reads !== null, approved: bridge.approved && !bridge.dirty, readOnly: Boolean(bridge.readOnly) }), [bridge.doc, bridge.plan, bridge.approved, bridge.dirty, bridge.readOnly, reads]);
   // Nothing is being heard, worked out or waited for, so there is room to bring something up.
-  const quiet = !waitingId && !importId && !readingPlan && !privacy && !listening && !working && phase !== "countdown" && phase !== "heard";
+  const quiet = !waitingId && !importId && !filesId && !readingPlan && !privacy && !listening && !working && phase !== "countdown" && phase !== "heard";
   // Print from an answer presses the Plan step's own Print control (stage 362), which saves first and lists what stops the print. It
   // is called straight from the press: a browser opens a print window only while it is handling the person's own press.
   const act = (what: "print") => {
-    if (what === "print" && !startPrint()) setNotice("Print is on the Plan step's toolbar, above the sheet.");
+    if (what === "print") pressed(startPrint(), "Print");
+  };
+  const pressed = (went: ReturnType<typeof startPrint>, name: string) => {
+    if (went === "busy") setNotice(STILL_READYING);
+    else if (!went) setNotice(`${name} is on the Plan step's toolbar, above the sheet.`);
+  };
+  const pressHelp = (press: HelpPress, from: HTMLButtonElement) => {
+    if (press === "add_file") chooseFiles();
+    else if (press === "ready") openView("ready", from);
+    else if (press === "export") bridge.goto("export");
+    else if (press === "print") act("print");
+    else pressed(startDownload(), "Download PDF");
   };
   const choose = (p: NextPrompt, c: NextChoice) => {
     if ("go" in c) return bridge.goto(c.go, c.hash);
@@ -977,10 +1047,20 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
   const threadRef = useRef<HTMLDivElement>(null);
   const newest = shownTurns.length ? shownTurns[shownTurns.length - 1]!.id : "";
   const newestOutcome = shownTurns.length ? shownTurns[shownTurns.length - 1]!.outcome : "";
+  // Once they're talking, what it brings up by itself waits in one line over the box, so a reply is never pushed out of sight by it
+  // (stage 369). "Show" opens it until the next message. That nothing is left to do is worth saying only before the first.
+  const [unfoldedAt, setUnfoldedAt] = useState<string | null>(null);
+  const begun = shownTurns.length > 0;
+  const unfolded = !begun || unfoldedAt === newest;
+  const raised = begun ? prompts.filter((p) => p.id !== "ready" && p.id !== "ready:approved") : prompts;
   const openedAt = useRef("");
   useEffect(() => {
     const el = threadRef.current;
     if (!el) return;
+    if (begun && unfoldedAt === newest) {
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
     const last = newest && !sending?.id && !readingPlan?.id ? el.querySelector<HTMLElement>(`[data-turn="${newest}"]`) : null;
     if (last && last.offsetHeight > el.clientHeight - 24) {
       const at = `${newest}:${newestOutcome}`;
@@ -989,7 +1069,14 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
       return;
     }
     el.scrollTop = empty && !waitingId && !privacy ? 0 : el.scrollHeight;
-  }, [view, empty, waitingId, newest, newestOutcome, sending?.id, readingPlan?.id, active?.id, active?.outcome, quiet, phase, privacy, prompts.length]);
+  }, [view, empty, waitingId, newest, newestOutcome, sending?.id, readingPlan?.id, active?.id, active?.outcome, quiet, phase, privacy, prompts.length, begun, unfoldedAt, files?.items.length]);
+  // What came of a press on the files card stands under its buttons, so the card's foot is brought into view.
+  const filesSaid = files?.error?.message ?? (files?.pending ? "pending" : "");
+  useEffect(() => {
+    const el = threadRef.current;
+    const card = filesSaid && view === "talk" ? el?.querySelector("[data-files]") : null;
+    if (el && card) el.scrollTop += Math.max(0, card.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom + 12);
+  }, [filesSaid, view]);
   // Going full screen moves the conversation to another frame, and the browser then forgets where it was read to. It's put back.
   useEffect(() => {
     const el = threadRef.current;
@@ -1071,7 +1158,14 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
       }}
     />
   ) : null;
-  const still = waitingId && waitingId !== newest ? { at: "[data-waiting]", says: asking ? "A question still waits for your answer." : "A change still waits for you." } : importId && importId !== newest ? { at: "[data-import]", says: "The old plan's list still waits for you." } : null;
+  const still =
+    waitingId && waitingId !== newest
+      ? { at: "[data-waiting]", says: asking ? "A question still waits for your answer." : "A change still waits for you." }
+      : importId && importId !== newest
+        ? { at: "[data-import]", says: "The old plan's list still waits for you." }
+        : filesId && filesId !== newest
+          ? { at: "[data-files]", says: files?.pending ? "Your files are being added." : "Your files still wait to be added." }
+          : null;
   const showWaiting = (at: string) => {
     const el = threadRef.current;
     const card = el?.querySelector(at);
@@ -1133,22 +1227,82 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         <ImportCard {...importProps} onWide={null} onSheet={null} onLook={(at) => setLook((l) => ({ ...at, n: (l?.n ?? 0) + 1 }))} />
       </SideBySide>
     ) : null;
-  // An old plan's photos, scans or PDF: chosen, dropped anywhere on the assistant, or pasted into the box.
-  const files = useRef<HTMLInputElement>(null);
+  // Files for this plan: chosen, dropped anywhere on the assistant, or pasted into the box. Photos and PDFs are taken as an old plan
+  // until the surveyor says they're a sketch or the deed; everything else is survey data, opened here at once and sent nowhere.
+  const filePicker = useRef<HTMLInputElement>(null);
+  const scanPicker = useRef<HTMLInputElement>(null);
   const [dropping, setDropping] = useState(false);
+  const takesFiles = reads !== null || files !== null;
+  function chooseFiles() {
+    setView("talk");
+    filePicker.current?.click();
+  }
   const chooseScans = () => {
     if (!reads) return;
     setView("talk");
     if (reads.setup.off) reads.setProblem(reads.setup.off);
-    else files.current?.click();
+    else scanPicker.current?.click();
   };
-  const addScans = (added: File[]) => {
-    if (!reads || added.length === 0) return;
+  const giveFiles = (given: readonly File[], as?: "sketch" | "deed", words?: string) => {
+    if (!files || given.length === 0) return;
     setView("talk");
-    if (reads.setup.off) reads.setProblem(reads.setup.off);
-    else reads.add(added);
+    const named = files.add(given, as).map((f) => ({ name: f.name, url: "" }));
+    // There was no room for any, which the card says. One given while an update runs waits in the card, and has its own message after.
+    if (named.length === 0 || (filesTurn && files.pending)) return;
+    if (filesTurn) {
+      const all = [...(filesTurn.scans ?? []), ...named];
+      updateTurn(filesTurn.id, { scans: all, words: words ?? givenWords(all.length) });
+    } else addTurn(bareTurn({ id: newId(), at: Date.now(), words: words ?? givenWords(named.length), inputMethod: "typed", lang: "en", outcome: "suggested", open: true, files: true, scans: named }));
   };
-  const dragged = (e: DragEvent) => reads !== null && e.dataTransfer.types.includes("Files");
+  function giveScansAs(what: "sketch" | "deed", words?: string) {
+    if (!reads || !files) return;
+    const given = reads.scans.flatMap((s) => (s.file ? [s.file] : []));
+    reads.clear();
+    giveFiles(given, what, words);
+  }
+  function laterFiles() {
+    files?.clear();
+    if (filesTurn) updateTurn(filesTurn.id, { open: false, outcome: "discarded", message: "The files are put away, and nothing was added to your plan." });
+  }
+  const addFiles = (added: File[]) => {
+    if (added.length === 0) return;
+    setView("talk");
+    const papers = added.filter(isPaper);
+    giveFiles(reads ? added.filter((f) => !isPaper(f)) : added);
+    if (!reads || papers.length === 0) return;
+    if (reads.setup.off) reads.setProblem(reads.setup.off);
+    else reads.add(papers);
+  };
+  const dragged = (e: DragEvent) => takesFiles && e.dataTransfer.types.includes("Files");
+  // Nothing to draw through yet: the first survey file settles the grid and the columns, and that is done on its own step.
+  const first = files !== null && files.setup.known.length === 0;
+  const filesCard =
+    files && filesTurn ? (
+      <CardShell label="Files for this plan">
+        <div className="grid gap-3">
+          <p className="text-label text-ink-2">{files.photos ? "Nothing is sent and nothing on your plan changes until you press Update the plan." : "Read here, on your device. Nothing on your plan changes until you press Update the plan."}</p>
+          <AddedFiles
+            files={{ ...files, remove: (key) => (files.items.length === 1 && !files.reading ? laterFiles() : files.remove(key)) }}
+            more={
+              <>
+                {first ? (
+                  <button type="button" onClick={() => bridge.goto("import")} className={buttonClasses("secondary", "md")}>
+                    Open Import
+                  </button>
+                ) : files.unsaved ? (
+                  <button type="button" onClick={bridge.save} className={buttonClasses("secondary", "md")}>
+                    Save the plan
+                  </button>
+                ) : null}
+                <button type="button" onClick={laterFiles} disabled={files.pending} className={buttonClasses("ghost", "md")}>
+                  Not now
+                </button>
+              </>
+            }
+          />
+        </div>
+      </CardShell>
+    ) : null;
 
   const iconButton =
     "inline-flex tap size-10 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 max-[18em]:!size-[44px] hover:bg-canvas-2 hover:text-ink aria-expanded:bg-canvas-2 aria-expanded:text-ink focus-visible:outline-2 focus-visible:outline-accent";
@@ -1169,7 +1323,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         if (!dragged(e)) return;
         e.preventDefault();
         setDropping(false);
-        addScans([...e.dataTransfer.files]);
+        addFiles([...e.dataTransfer.files]);
       }}
       className={`flex flex-col overflow-hidden rounded-md bg-canvas-2 ring-1 ring-line ${className}`}
     >
@@ -1177,26 +1331,31 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
       {dropping ? (
         <div className="pointer-events-none absolute inset-2 z-10 grid place-content-center justify-items-center gap-2 rounded-sm border-2 border-dashed border-accent bg-surface/95 p-4 text-center">
           <PaperclipIcon size={24} weight="bold" className="text-accent" aria-hidden />
-          <p className="text-sm font-medium text-ink">Drop the old plan here</p>
-          <p className="text-label text-ink-2">A photo, a scan or a PDF. Nothing is sent until you press Send.</p>
+          <p className="text-sm font-medium text-ink">Drop the file here</p>
+          <p className="text-label text-ink-2">A survey file, an old plan, a field sketch or the deed. Nothing changes on your plan until you say so.</p>
         </div>
       ) : null}
-      {reads ? (
-        <input
-          ref={files}
-          type="file"
-          accept="image/*,application/pdf"
-          multiple
-          tabIndex={-1}
-          aria-hidden
-          className="hidden"
-          onChange={(e) => {
-            const chosen = [...(e.target.files ?? [])];
-            e.target.value = "";
-            addScans(chosen);
-          }}
-        />
-      ) : null}
+      {/* A survey file has many endings (.sdr, .gsi, .jxl), so the first takes any file; the second is for an old plan alone. */}
+      {takesFiles
+        ? ([filePicker, scanPicker] as const).map((picker, i) => (
+            <input
+              key={i}
+              ref={picker}
+              data-assist-file={i === 0 ? "any" : "old-plan"}
+              type="file"
+              accept={i === 0 ? undefined : "image/*,application/pdf"}
+              multiple
+              tabIndex={-1}
+              aria-hidden
+              className="hidden"
+              onChange={(e) => {
+                const chosen = [...(e.target.files ?? [])];
+                e.target.value = "";
+                addFiles(chosen);
+              }}
+            />
+          ))
+        : null}
       <header className="flex shrink-0 items-center gap-2 border-b border-line bg-surface py-1.5 pl-3.5 pr-1.5 max-[18em]:flex-wrap">
         <VoiceCore state={core} level={level} size="sm" />
         <div className="min-w-0 flex-1">
@@ -1273,12 +1432,17 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
             <p className="font-medium text-ink">Ask about this plan, or say what to change.</p>
             <p>How the sheet looks changes at once, and you can undo it. What the plan says is shown to you first. Every figure comes from the survey engine, and no surveyed point is ever moved.</p>
             {bridge.aiOff ? <p>{bridge.aiOff} The ready messages still work.</p> : null}
-            {reads ? <p>Have an old plan of this land? Add a photo, a scan or a PDF of it, and what this plan doesn&apos;t have is set beside it for you to put on.</p> : null}
+            {takesFiles ? <p>Have a file for it? Add a survey file, an old plan, a field sketch or the deed here. What it holds is shown to you before anything goes on your plan.</p> : null}
             <div className="flex flex-wrap gap-2 pt-1">
-              {reads && !bridge.plan.transfer ? (
-                <button type="button" onClick={reads.setup.off && reads.setup.sample ? () => imports.trySample() : chooseScans} className={buttonClasses("secondary", "sm")}>
+              {takesFiles ? (
+                <button type="button" onClick={chooseFiles} className={buttonClasses("secondary", "sm")}>
                   <PaperclipIcon size={14} weight="bold" aria-hidden />
-                  {reads.setup.off && reads.setup.sample ? "Try a sample old plan" : "Add an old plan"}
+                  Add a file
+                </button>
+              ) : null}
+              {reads?.setup.sample && !bridge.plan.transfer ? (
+                <button type="button" onClick={() => imports.trySample()} className={buttonClasses("secondary", "sm")}>
+                  Try a sample old plan
                 </button>
               ) : null}
               {[...STARTERS, ...(bridge.plan.transfer ? ([["Against the old plan", NEXT_WORDS.oldPlan]] as [string, string][]) : [])].map(([label, words]) => (
@@ -1301,8 +1465,12 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
           waitingCard={waitingCard}
           importId={importId}
           importCard={importCard}
-          oldPlan={(t) => (
+          filesId={filesId}
+          filesCard={filesCard}
+          more={(t) => (
             <>
+              {t.help ? <HelpBlock points={t.help.points} presses={t.help.presses} onPress={pressHelp} /> : null}
+              {t.added ? <AddResult outcome={t.added} projectId={bridge.projectId} readOnly={bridge.readOnly} /> : null}
               {t.report ? <ReportCard report={t.report} stale={t.reportOf !== bridge.doc} onAgain={() => imports.lookAgain(t)} onOpen={imports.openAgain} onList={reads?.setup.sample ? null : () => bridge.goto("draft", "old-plan-transfer")} onPrint={() => act("print")} /> : null}
               {t.needsScan && reads ? <AskForScan off={reads.setup.off} sample={reads.setup.sample} onChoose={chooseScans} onSample={() => imports.trySample(t.words)} /> : null}
             </>
@@ -1350,7 +1518,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
           </NoteCard>
         ) : null}
 
-        {quiet ? prompts.map((p) => <PromptCard key={p.id} prompt={p} onChoose={(c) => choose(p, c)} onClose={() => a.dismiss(p.id)} />) : null}
+        {quiet && unfolded ? raised.map((p) => <PromptCard key={p.id} prompt={p} onChoose={(c) => choose(p, c)} onClose={() => a.dismiss(p.id)} />) : null}
       </div>
 
       {still && view === "talk" ? (
@@ -1358,6 +1526,14 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
           <span className="min-w-0 flex-1">{still.says}</span>
           <button type="button" onClick={() => showWaiting(still.at)} className={buttonClasses("ghost", "sm", "!px-2.5 text-xs")}>
             Show it
+          </button>
+        </p>
+      ) : null}
+      {quiet && !unfolded && raised.length > 0 && !reads?.scans.length && view === "talk" ? (
+        <p className="flex shrink-0 items-center gap-2 border-t border-line bg-surface py-0.5 pl-4 pr-1.5 text-xs text-ink-2">
+          <span className="min-w-0 flex-1 truncate">{raised.length === 1 ? raised[0]!.text : `${raised.length} things to look at. ${raised[0]!.text}`}</span>
+          <button type="button" onClick={() => setUnfoldedAt(newest)} className={buttonClasses("ghost", "sm", "!px-2.5 text-xs")}>
+            Show
           </button>
         </p>
       ) : null}
@@ -1386,7 +1562,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
           window.setTimeout(() => input.current?.focus({ preventScroll: true }), 0);
         }}
         hint={hint}
-        attach={reads ? { shown: <AttachedScans reads={reads} onSample={() => imports.trySample(text.trim() || undefined)} />, ready: reads.scans.length > 0, choose: chooseScans, paste: addScans } : null}
+        attach={takesFiles ? { shown: reads ? <AttachedScans reads={reads} onSample={() => imports.trySample(text.trim() || undefined)} onIs={files ? (what) => giveScansAs(what, text.trim() || undefined) : null} /> : null, ready: (reads?.scans.length ?? 0) > 0, choose: chooseFiles, paste: addFiles } : null}
         ready={{ open: view === "ready", toggle: (from) => (view === "ready" ? closeView(false) : openView("ready", from)) }}
         voice={{
           listening,

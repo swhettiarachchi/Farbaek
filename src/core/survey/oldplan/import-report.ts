@@ -49,7 +49,7 @@ export interface OldPlanReport {
   gap: string | null;
   /** How the figures were set beside the survey's, in sentences. */
   figures: string[];
-  /** What stops printing and approval now. */
+  /** How many checks mark a print "Not finished", and how many hold approval, now. */
   stops: { printing: number; approval: number };
   /** The whole of it in a sentence or two. */
   verdict: string;

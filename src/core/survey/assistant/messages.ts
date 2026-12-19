@@ -85,7 +85,7 @@ export function readyMessages({ doc, oldPlan, canReadOld = false, approved, read
         finish("New lot from points …", "add lot "),
         ...(doc.lots.length > 0 ? [finish("Divide the land into …", "divide the land into ")] : []),
       ];
-  const end: ReadyMessage[] = [...(readOnly ? [] : [send("Save the plan", "save"), send("Undo the last step", "undo")]), send("What stops printing?", NEXT_WORDS.print)];
+  const end: ReadyMessage[] = [...(readOnly ? [] : [send("Save the plan", "save"), send("Undo the last step", "undo")]), send("Print the plan", "print the plan"), send("What marks it \"Not finished\"?", NEXT_WORDS.print)];
   const groups: ReadyGroup[] = [
     { id: "ask", title: "Ask about the plan", items: ask },
     { id: "old", title: "Work from an old plan", items: old },

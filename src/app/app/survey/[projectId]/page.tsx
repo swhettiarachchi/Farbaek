@@ -155,6 +155,16 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
   const ws = ctx.current;
   const [draftAi, readAi] = step === "draft" && !readOnly ? await Promise.all([loadAiAvailability(ctx, ws, "survey_draft").catch(() => null), loadAiAvailability(ctx, ws, "survey_read").catch(() => null)]) : [null, step === "plan" && !readOnly && !sample ? await loadAiAvailability(ctx, ws, "survey_read").catch(() => null) : null];
   const aiOff = (a: typeof draftAi) => readOnly ?? (a ? a.disabledReason : "AI isn't available right now. Try again in a minute, or fill in the plan yourself on the Lots and Plan steps.");
+  // Files given to a plan that is already drawn (stage 306; in the assistant too since stage 369): one thing in both places.
+  const addSetup = {
+    projectId,
+    baseVersion: data.drawing.version,
+    crsId: data.project.crsId,
+    known: data.points.map((p) => ({ pointId: p.pointId, e: p.e, n: p.n, z: p.z, code: p.code })),
+    keptSketches: doc.sketch?.files.length ?? 0,
+    readOnly,
+    photosOff: readOnly ?? (readAi ? readAi.disabledReason : "Reading photos isn't available right now. Try again in a minute."),
+  };
   // The drafting assistant on the Plan step (stage 195, ADR 0210): why its AI is off here, if it is. Its local reader works regardless.
   const assistAi = step === "plan" && !readOnly && ctx.mode !== "demo" ? await loadAiAvailability(ctx, ws, "survey_assist").catch(() => null) : null;
   // What the AI costs here (ADR 0212): free on Farbaek's key while Survey Studio is tested; a workspace's own key is its own.
@@ -205,7 +215,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
           ? "This plan already has lots drawn."
           : null;
   // Exported means the approved sheet went out: a PDF or DXF of this version made after its approval, not a points list or a draft.
-  const exported = Boolean(approval) && data.exports.some((e) => e.drawing_version === data.drawing.version && (e.kind === "pdf" || e.kind === "dxf") && approval !== null && e.created_at >= approval.approved_at);
+  const exported = Boolean(approval) && data.exports.some((e) => e.drawing_version === data.drawing.version && (e.kind === "pdf" || e.kind === "dxf") && e.options["content"] !== "unfinished" && approval !== null && e.created_at >= approval.approved_at);
   const status = planStatus({ drawn, findings: view.findings, approved: Boolean(approval), exported });
   const doubtContextNow = doubtContext(view.findings);
   const doubtful = Object.keys(doc.provenance).filter((k) => autoDoubt(doc, data.points, k, doubtContextNow) !== null);
@@ -229,7 +239,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
         {sample ? <StatusBadge status="simulated" label="Sample" /> : null}
         {approval ? <StatusBadge status="done" label={`${status === "exported" ? "Approved and exported" : "Approved by surveyor"}, version ${approval.drawing_version}`} /> : <StatusBadge status={STATUS_BADGE[status].status} label={STATUS_BADGE[status].label} />}
         {sample ? null : data.project.crsConfirmedAt ? <StatusBadge status="verified" label="Coordinate system confirmed" /> : <StatusBadge status="unverified" label="Coordinate system not confirmed" />}
-        {view.blocksExport.length > 0 ? <StatusBadge status="blocked" label={`${view.blocksExport.length} ${view.blocksExport.length === 1 ? "check stops" : "checks stop"} export`} /> : null}
+        {view.blocksExport.length > 0 ? <StatusBadge status="attention" label={`${view.blocksExport.length} ${view.blocksExport.length === 1 ? "check" : "checks"} to settle before it's finished`} /> : null}
       </div>
       {!data.drawing.readable ? <Notice tone="warning">This version&apos;s saved settings couldn&apos;t be read, so the plan shows defaults. Save a new version to replace it.</Notice> : null}
 
@@ -484,7 +494,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
       {/* Back with more (stage 306, ADR 0311): survey files, another sketch or the deed, added and the plan updated where they change it. */}
       {step === "plan" && data.points.length > 0 ? (
         <Disclosure summary="Add to this plan" hint="More survey files, another sketch or the deed. Only what they change is updated." icon={<FileArrowUpIcon size={20} weight="bold" aria-hidden />}>
-          <AddToPlan projectId={projectId} baseVersion={data.drawing.version} crsId={data.project.crsId} known={data.points.map((p) => ({ pointId: p.pointId, e: p.e, n: p.n, z: p.z, code: p.code }))} keptSketches={doc.sketch?.files.length ?? 0} readOnly={readOnly} photosOff={readOnly ?? (readAi ? readAi.disabledReason : "Reading photos isn't available right now. Try again in a minute.")} />
+          <AddToPlan {...addSetup} />
         </Disclosure>
       ) : null}
 
@@ -495,6 +505,8 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
           earlier={assistHistory}
           serverDay={now.toISOString().slice(0, 10)}
           // An old plan uploaded beside the open one (stage 366). On the Sample nothing is sent anywhere: a made-up one can be tried.
+          // Survey files, a sketch or the deed, given in the conversation (stage 369): the same thing as "Add to this plan" above.
+          filesSetup={ctx.current && (sample || !readOnly) ? addSetup : null}
           oldPlanSetup={ctx.current && (sample || !readOnly) ? { projectId, orgId: ctx.current.id, userId: sample ? null : me, provider: readAi?.provider ?? "Anthropic", off: sample ? "Nothing is sent from the Sample, so your own scans can't be read here. Start a project to read an old plan of yours, or use the sample one." : aiOff(readAi), canKeep: keptScans.ready, sample } : null}
         >
         <PlanEditorHost
@@ -534,13 +546,13 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
         <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
           <Card>
             <CardTitle icon={DownloadSimpleIcon}>Files</CardTitle>
-            {/* Print and Download PDF, one press each (stage 362). A plan that can't be exported keeps both: each check is listed with
-                what to do and a link to where it's fixed, in the words of the mode this person works in. */}
+            {/* Print and Download PDF, one press each (stage 362). A plan with checks still open prints too, marked "Not finished" (stage
+                369): each check is listed with what to do and a link to where it's fixed, in the words of the mode this person works in. */}
             <div className="mt-4">
-              <PrintPlan base={base} version={data.drawing.version} blockers={printBlockers(view.blocksExport, { base, mode })} />
+              <PrintPlan base={base} version={data.drawing.version} blockers={printBlockers(view.blocksExport, { base, mode })} canSettle={!readOnly} />
             </div>
             {view.blocksExport.length > 0 ? (
-              <p className="mt-3 text-sm text-ink-2">{view.blocksData.length > 0 ? "The SVG, DXF and GeoJSON wait" : "The SVG and DXF wait"} for the same fixes.</p>
+              <p className="mt-3 text-sm text-ink-2">{view.blocksData.length > 0 ? "The SVG, DXF and GeoJSON wait" : "The SVG and DXF wait"} until {view.blocksExport.length === 1 ? "it is" : "they are"} settled: a drawing file can&apos;t carry a mark that stays on it.</p>
             ) : (
               <div className="mt-2 grid gap-2">
                 <a href={`${base}/export/dxf?version=${data.drawing.version}`} className={buttonClasses("secondary", "md", "justify-start")}>
