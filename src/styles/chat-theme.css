@@ -88,6 +88,16 @@
   }
 }
 
+/* A soft shade at the foot of the sidebar's list while there is more under it (stage 370). The first layer is the
+   sidebar's own colour and moves with the list, so at the end of the list it covers the second, which stays. */
+@media (max-height: 54rem) {
+  .chat-more-below {
+    background:
+      linear-gradient(to top, var(--color-canvas-2) 1.5rem, transparent) bottom / 100% 3rem no-repeat local,
+      linear-gradient(to top, color-mix(in oklab, var(--color-ink) 12%, transparent), transparent) bottom / 100% 1rem no-repeat scroll;
+  }
+}
+
 /* The message box's light: a soft pool under it and a thin edge round it. Both only fade in and out. */
 .chat-composer-aura,
 .chat-composer-ring {

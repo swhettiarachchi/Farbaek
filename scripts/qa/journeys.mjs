@@ -316,6 +316,53 @@ const JOURNEYS = [
     },
   },
   {
+    id: "chat-short-window",
+    title: "On a laptop's short window, a new chat shows its message box, its whole list of choices and every chat",
+    async run({ page, step }) {
+      const box = () => page.evaluate(() => document.querySelector("#chat-composer").closest(".chat-composer-glow").getBoundingClientRect().toJSON());
+      await step("the message box is in view without scrolling, from 600 to 1080 high", async () => {
+        await open(page, "/app/chat");
+        for (const [width, height] of [[1366, 600], [1366, 650], [1280, 800], [1920, 1080]]) {
+          await page.setViewportSize({ width, height });
+          await eventually(async () => { const b = await box(); return b.height > 0 && b.top >= 0 && b.bottom <= height; }, `the message box is on the screen at ${width} x ${height}`);
+        }
+      });
+      await step("the list of choices stays inside the window, and its first and last rows can be reached", async () => {
+        await page.setViewportSize({ width: 1366, height: 600 });
+        await page.context().addCookies([{ name: "fb_level", value: "professional", url: BASE }]);
+        await open(page, "/app/chat");
+        const button = page.getByRole("button", { name: /Auto/ }).first();
+        await eventually(async () => {
+          if ((await page.getByRole("menu").count()) > 0) return true;
+          await button.click();
+          return false;
+        }, "the list opens");
+        const at = await page.getByRole("menu").evaluate((menu) => {
+          const rows = [...menu.querySelectorAll('[role^="menuitem"]')];
+          menu.scrollTop = 0;
+          const first = rows[0].getBoundingClientRect().top;
+          menu.scrollTop = menu.scrollHeight;
+          return { top: menu.getBoundingClientRect().top, first, last: rows.at(-1).getBoundingClientRect().bottom, rows: rows.length };
+        });
+        must(at.rows > 5 && at.top >= 0 && at.first >= 0 && at.last <= 600, `the list is cut off: ${JSON.stringify(at)}`);
+        await page.keyboard.press("Escape");
+      });
+      await step("the chats and the account can be reached in the sidebar, and in the drawer of a phone held sideways", async () => {
+        for (const [width, height] of [[1366, 600], [812, 375]]) {
+          await page.setViewportSize({ width, height });
+          if (width < 1024) await page.getByRole("button", { name: "Open your chats" }).click();
+          const chats = page.locator('a[href^="/app/chat/0"]:visible');
+          await eventually(async () => (await chats.count()) >= 1, "the chats are listed");
+          for (const what of [chats.last(), page.getByRole("button", { name: /demo\.farbaek/ }).locator("visible=true").first()]) {
+            await what.scrollIntoViewIfNeeded();
+            const r = await what.boundingBox();
+            must(r && r.y >= 0 && r.y + r.height <= height + 1, `something in the sidebar can't be reached at ${width} x ${height}`);
+          }
+        }
+      });
+    },
+  },
+  {
     id: "scheduled",
     title: "Scheduled work is listed, and the demo says why it can't be changed",
     async run({ page, step }) {
