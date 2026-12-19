@@ -72,6 +72,10 @@ describe("folding, quoting and words", () => {
     expect(isoDateOf("15.01.2020")).toBe("2020-01-15");
     expect(isoDateOf("5/1/2020")).toBe("2020-01-05");
     expect(isoDateOf("2020-1-5")).toBe("2020-01-05");
+    expect(isoDateOf("2020.01.05")).toBe("2020-01-05");
+    expect(isoDateOf("2020/1/5")).toBe("2020-01-05");
+    expect(isoDateOf("1998 March 15")).toBe("1998-03-15");
+    expect(isoDateOf("2020.13.05")).toBeNull();
     expect(isoDateOf("January 2020")).toBeNull();
     expect(isoDateOf("31.02.2020")).toBeNull();
   });

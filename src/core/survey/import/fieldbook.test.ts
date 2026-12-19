@@ -50,7 +50,7 @@ describe("the field book", () => {
       [4, 'Line 4: the bearing "45 61 00" isn\'t one Farbaek'],
       [5, 'Line 5: the distance "0" isn\'t a horizontal dist'],
       [6, 'Line 6: the distance "ten" isn\'t a horizontal di'],
-      [7, 'Line 7 isn\'t a "start" or a "leg" line.'],
+      [7, 'Line 7 isn\'t a "start", a "leg" or a "lot" line.'],
     ]);
     const clash = parseFieldBook(book(["start,9001,1,2"]), [{ pointId: "9001", e: E0, n: N0 }]);
     expect(clash.issues[0]!.message).toMatch(/^Line 2: point 9001 is already known at other coordinates/);
@@ -65,5 +65,19 @@ describe("the field book", () => {
     expect(looksLikeFieldBook(text)).toBe(true);
     expect(looksLikeFieldBook("leg,1,2,45,10")).toBe(true);
     expect(looksLikeFieldBook("1,700004.21,450012.345,21.43,CP")).toBe(false);
+  });
+});
+
+describe("what counts as a field book, and a lot stated once", () => {
+  it("doesn't take a points file headed Lot for a field book", () => {
+    expect(looksLikeFieldBook("Lot,Easting,Northing\nA,1,2")).toBe(false);
+    expect(looksLikeFieldBook("start,1,1000,1000\nleg,1,2,90 00 00,30,")).toBe(true);
+  });
+
+  it("refuses a lot stated twice", () => {
+    const text = ["# Farbaek field book: bearings and distances, unadjusted", "start,1,1000,1000", "leg,1,2,90 00 00,30,", "leg,2,3,180 00 00,20,", "leg,3,4,270 00 00,30,", "lot,X,,1,2,3,4", "lot,x,,1,2,3,4"].join("\n");
+    const r = parseFieldBook(text);
+    expect(r.issues.filter((i) => i.severity === "error").map((i) => i.message)).toEqual(["Line 7: a lot of that name is stated on an earlier line."]);
+    expect(r.lots).toHaveLength(1);
   });
 });

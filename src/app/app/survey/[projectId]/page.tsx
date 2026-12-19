@@ -15,6 +15,7 @@ import {
   PrinterIcon,
   RulerIcon,
   ScissorsIcon,
+  ScrollIcon,
   SealCheckIcon,
 } from "@/components/icons";
 import type { Icon } from "@/components/icons";
@@ -30,6 +31,10 @@ import { Card, CardTitle, Notice, PageHeader } from "@/components/app/primitives
 import { LotsEditor } from "@/components/survey/boundary-editor";
 import { FindingsList } from "@/components/survey/findings";
 import { DraftPanel } from "@/components/survey/draft-panel";
+import { OldPlanFigures } from "@/components/survey/old-plan-figures";
+import { KeptScans, OldPlanDetails } from "@/components/survey/old-plan-read";
+import { OldPlanGap, OldPlanTransfer } from "@/components/survey/old-plan-transfer";
+import { listGap } from "@/core/survey/oldplan/transfer";
 import { DraftNext } from "@/components/survey/draft-next";
 import { Disclosure } from "@/components/ui/disclosure";
 import { ResumeSketches } from "@/components/survey/resume-sketches";
@@ -43,7 +48,7 @@ import { DrawFromPoints } from "@/components/survey/draw-from-points";
 import { NeedsYou } from "@/components/survey/needs-you";
 import { AddToPlan } from "@/components/survey/add-to-plan";
 import { AssistantProvider } from "@/components/survey/assistant/assistant-context";
-import { PlanEditor } from "@/components/survey/plan-editor";
+import { PlanEditorHost } from "@/components/survey/plan-editor-host";
 import { JobProgress, showJob } from "@/components/survey/job-progress";
 import { ModeChoice } from "@/components/survey/mode-choice";
 import { StepNav } from "@/components/survey/step-nav";
@@ -51,12 +56,15 @@ import { buttonClasses } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { checkSketch } from "@/core/survey/autosurvey/sketch";
-import { crsById } from "@/core/survey/crs";
+import { LOCAL_CRS, crsById } from "@/core/survey/crs";
 import { SURVEY_MODE_COOKIE, parseMode, stepsFor } from "@/core/survey/modes";
 import { autoDoubt, doubtContext, drawnWithoutDoubt, exceptionsFor, planStatus, type PlanStatus } from "@/core/survey/exceptions";
 import { readModelKey } from "@/server/ai/workspace-ai";
 import { fmt } from "@/core/survey/sheet/compose";
 import { printGuide } from "@/core/survey/sheet/print";
+import { printBlockers } from "@/core/survey/sheet/print-ready";
+import { PrintPlan } from "@/components/survey/print-plan";
+import { pageName } from "@/core/survey/export/svg";
 import { compareDocuments, type ChangeArea } from "@/core/survey/compare";
 import { withConstructed } from "@/core/survey/construct";
 import { buildPlan } from "@/core/survey/view";
@@ -65,6 +73,7 @@ import { surveyReadOnlyReason } from "@/server/survey/access";
 import { isoDate, personName, planInputFor } from "@/server/survey/present";
 import { exportName } from "@/server/survey/report";
 import { loadLatestJob } from "@/server/survey/jobs";
+import { loadKeptScans } from "@/server/survey/read-sources";
 import { loadSketchPhotos } from "@/server/survey/sketch-photos";
 import { loadAssistantHistory, loadSurveyDrawing, loadSurveyProject, type SurveyProjectData } from "@/server/survey/read";
 import { SAMPLE_PROJECT_ID, sampleProject } from "@/server/survey/sample";
@@ -135,7 +144,8 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
   const drawn = doc.lots.length > 0 || doc.roads.length > 0 || doc.features.length > 0;
   // A symbol drawn from the sketch (a well) is something to check too.
   const anything = drawn || (doc.symbols ?? []).length > 0;
-  const fallback: StepId = data.points.length === 0 ? "import" : anything ? "plan" : "draft";
+  // A plan started from an old plan alone (stage 360) has no points of its own yet: it opens where what was read waits to be checked.
+  const fallback: StepId = data.points.length === 0 ? (doc.detailsRead ? "draft" : "import") : anything ? "plan" : "draft";
   const step: StepId = STEPS.some((s) => s.id === sp.step) ? (sp.step as StepId) : fallback;
   const base = `/app/survey/${projectId}`;
   const surveyors = data.profiles.map((p) => ({ userId: p.user_id, name: p.full_name, designation: p.designation, registration: p.registration, address: p.address, contact: p.contact }));
@@ -145,6 +155,16 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
   const ws = ctx.current;
   const [draftAi, readAi] = step === "draft" && !readOnly ? await Promise.all([loadAiAvailability(ctx, ws, "survey_draft").catch(() => null), loadAiAvailability(ctx, ws, "survey_read").catch(() => null)]) : [null, step === "plan" && !readOnly && !sample ? await loadAiAvailability(ctx, ws, "survey_read").catch(() => null) : null];
   const aiOff = (a: typeof draftAi) => readOnly ?? (a ? a.disabledReason : "AI isn't available right now. Try again in a minute, or fill in the plan yourself on the Lots and Plan steps.");
+  // Files given to a plan that is already drawn (stage 306; in the assistant too since stage 369): one thing in both places.
+  const addSetup = {
+    projectId,
+    baseVersion: data.drawing.version,
+    crsId: data.project.crsId,
+    known: data.points.map((p) => ({ pointId: p.pointId, e: p.e, n: p.n, z: p.z, code: p.code })),
+    keptSketches: doc.sketch?.files.length ?? 0,
+    readOnly,
+    photosOff: readOnly ?? (readAi ? readAi.disabledReason : "Reading photos isn't available right now. Try again in a minute."),
+  };
   // The drafting assistant on the Plan step (stage 195, ADR 0210): why its AI is off here, if it is. Its local reader works regardless.
   const assistAi = step === "plan" && !readOnly && ctx.mode !== "demo" ? await loadAiAvailability(ctx, ws, "survey_assist").catch(() => null) : null;
   // What the AI costs here (ADR 0212): free on Farbaek's key while Survey Studio is tested; a workspace's own key is its own.
@@ -180,8 +200,22 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
   const job = jobClient ? await loadLatestJob(jobClient, projectId) : null;
   // The photos the current readings came from (ADR 0240), for the Draft step's sketch card.
   const sketchPhotos = step === "draft" && jobClient && doc.sketch ? await loadSketchPhotos(jobClient, projectId, doc.sketch.readAt) : [];
+  // The scans an old plan was read from, where the surveyor chose to keep them (stage 360, ADR 0367): asked of the database, never
+  // read off the plan. And why a plan can't be drawn from the old plan's figures here, when it can't.
+  const keptScans = (step === "draft" || step === "plan") && jobClient ? await loadKeptScans(jobClient, projectId) : { ready: false, scans: [] };
+  // Corners an earlier press worked out from the figures, when the plan couldn't be saved after them, are the one case a plan is
+  // drawn among points: the import's own record says what they are.
+  const onlyFigurePoints = data.sources.length > 0 && data.sources.every((s) => s.settings.oldPlanFigures === true);
+  const figuresDrawOff =
+    data.points.length > 0 && !onlyFigurePoints
+      ? "This project has surveyed points of its own, so nothing is drawn from the old plan's figures. They are kept here as a record to set your survey against."
+      : data.project.crsId !== LOCAL_CRS.id
+        ? "A plan is drawn from an old plan's figures only in a project on local coordinates: the figures don't say where on a grid the land is."
+        : doc.lots.length > 0
+          ? "This plan already has lots drawn."
+          : null;
   // Exported means the approved sheet went out: a PDF or DXF of this version made after its approval, not a points list or a draft.
-  const exported = Boolean(approval) && data.exports.some((e) => e.drawing_version === data.drawing.version && (e.kind === "pdf" || e.kind === "dxf") && approval !== null && e.created_at >= approval.approved_at);
+  const exported = Boolean(approval) && data.exports.some((e) => e.drawing_version === data.drawing.version && (e.kind === "pdf" || e.kind === "dxf") && e.options["content"] !== "unfinished" && approval !== null && e.created_at >= approval.approved_at);
   const status = planStatus({ drawn, findings: view.findings, approved: Boolean(approval), exported });
   const doubtContextNow = doubtContext(view.findings);
   const doubtful = Object.keys(doc.provenance).filter((k) => autoDoubt(doc, data.points, k, doubtContextNow) !== null);
@@ -205,7 +239,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
         {sample ? <StatusBadge status="simulated" label="Sample" /> : null}
         {approval ? <StatusBadge status="done" label={`${status === "exported" ? "Approved and exported" : "Approved by surveyor"}, version ${approval.drawing_version}`} /> : <StatusBadge status={STATUS_BADGE[status].status} label={STATUS_BADGE[status].label} />}
         {sample ? null : data.project.crsConfirmedAt ? <StatusBadge status="verified" label="Coordinate system confirmed" /> : <StatusBadge status="unverified" label="Coordinate system not confirmed" />}
-        {view.blocksExport.length > 0 ? <StatusBadge status="blocked" label={`${view.blocksExport.length} ${view.blocksExport.length === 1 ? "check stops" : "checks stop"} export`} /> : null}
+        {view.blocksExport.length > 0 ? <StatusBadge status="attention" label={`${view.blocksExport.length} ${view.blocksExport.length === 1 ? "check" : "checks"} to settle before it's finished`} /> : null}
       </div>
       {!data.drawing.readable ? <Notice tone="warning">This version&apos;s saved settings couldn&apos;t be read, so the plan shows defaults. Save a new version to replace it.</Notice> : null}
 
@@ -332,7 +366,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
         </div>
       ) : null}
 
-      {step === "boundary" && data.points.length > 0 && doc.lots.length === 0 ? drawFromPointsCard : null}
+      {step === "boundary" && data.points.length > 0 && doc.lots.length === 0 && !input.pointsFromOldPlan ? drawFromPointsCard : null}
 
       {/* The Draft step leads with one next step and the field sketch (stage 300): the ways to draw by hand are folded away below. */}
       {step === "draft" && data.points.length > 0 ? (
@@ -367,10 +401,39 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
         />
       ) : null}
 
+      {/* What was read from an old plan (stage 360): its figures to check and draw from, and its details with where each was read. */}
+      {step === "draft" && !sample && doc.detailsRead?.figures ? (
+        <OldPlanFigures key={`figures-${data.drawing.version}`} projectId={projectId} baseVersion={data.drawing.version} document={doc} kept={keptScans.scans} off={readOnly} drawOff={figuresDrawOff} />
+      ) : null}
+      {/* Scans kept for a read that was never put on the plan: still said, and still removable, with nothing else of the read here. */}
+      {step === "draft" && !sample && !doc.detailsRead && keptScans.scans.length > 0 ? (
+        <Card>
+          <CardTitle icon={ScrollIcon}>Scans kept with this plan</CardTitle>
+          <div className="mt-2">
+            <KeptScans projectId={projectId} kept={keptScans.scans} sources={[]} off={readOnly} />
+          </div>
+        </Card>
+      ) : null}
+      {/* An old plan read with nothing surveyed and no figures printed on it (stage 361): said plainly, with what can be done. */}
+      {step === "draft" && !sample && doc.detailsRead?.inventory && !doc.detailsRead.figures && data.points.length === 0 ? (
+        <Notice tone="info">
+          This old plan gives nothing to draw the land from. No bearings, distances or coordinates were found printed on it, and a shape taken off a picture is not a measurement. Everything written on it is listed below and carried to the new plan. To draw the land, add the survey&apos;s points on the Points step, or read a page of the old plan that prints its schedule of bearings and distances.
+        </Notice>
+      ) : null}
+      {step === "draft" && !sample && doc.detailsRead ? (
+        <OldPlanDetails key={`details-${data.drawing.version}`} projectId={projectId} baseVersion={data.drawing.version} document={doc} kept={keptScans.scans} off={readOnly} />
+      ) : null}
+      {/* The sheet the new plan prints, set beside every line of writing listed from the old plan (stage 361). */}
+      {step === "draft" && !sample && view.transfer ? (
+        <OldPlanTransfer key={`transfer-${data.drawing.version}`} projectId={projectId} baseVersion={data.drawing.version} document={doc} report={view.transfer} kept={keptScans.scans} off={readOnly} />
+      ) : null}
+      {/* An old plan whose writing was never listed has no report: the card says so, and takes the surveyor's word that they compared it. */}
+      {step === "draft" && !sample && !view.transfer && (listGap(doc) !== null || doc.detailsRead?.byHand) ? <OldPlanGap key={`gap-${data.drawing.version}`} projectId={projectId} baseVersion={data.drawing.version} document={doc} off={readOnly} /> : null}
+
       {step === "draft" ? (
         <Disclosure summary="Other ways to draw the plan" hint="From the points' field codes, from a description of the job, or from an old plan.">
           <div className="grid gap-6">
-            {data.points.length > 0 && doc.lots.length === 0 ? drawFromPointsCard : null}
+            {data.points.length > 0 && doc.lots.length === 0 && !input.pointsFromOldPlan ? drawFromPointsCard : null}
             <DraftPanel
               key={data.drawing.version}
               projectId={projectId}
@@ -379,10 +442,12 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
               points={data.points}
               crsId={data.project.crsId}
               crsConfirmation={input.crsConfirmation}
+              pointsFromOldPlan={input.pointsFromOldPlan === true}
               draftOff={draftOff}
               readOff={aiOff(readAi)}
               provider={readAi?.provider ?? null}
               aiCost={draftCost}
+              canKeepScans={keptScans.ready}
               orgId={ctx.current.id}
               userId={ctx.mode === "live" ? me : null}
             />
@@ -429,16 +494,22 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
       {/* Back with more (stage 306, ADR 0311): survey files, another sketch or the deed, added and the plan updated where they change it. */}
       {step === "plan" && data.points.length > 0 ? (
         <Disclosure summary="Add to this plan" hint="More survey files, another sketch or the deed. Only what they change is updated." icon={<FileArrowUpIcon size={20} weight="bold" aria-hidden />}>
-          <AddToPlan projectId={projectId} baseVersion={data.drawing.version} crsId={data.project.crsId} known={data.points.map((p) => ({ pointId: p.pointId, e: p.e, n: p.n, z: p.z, code: p.code }))} keptSketches={doc.sketch?.files.length ?? 0} readOnly={readOnly} photosOff={readOnly ?? (readAi ? readAi.disabledReason : "Reading photos isn't available right now. Try again in a minute.")} />
+          <AddToPlan {...addSetup} />
         </Disclosure>
       ) : null}
 
       {step === "plan" && anything ? <NeedsYou doc={doc} points={data.points} findings={view.findings} base={base} projectId={projectId} baseVersion={data.drawing.version} readOnly={readOnly} approved={Boolean(approval)} /> : null}
 
       {step === "plan" ? (
-        <AssistantProvider earlier={assistHistory}>
-        <PlanEditor
-          key={focusPoint ? `${data.drawing.version}@${focusPoint}` : data.drawing.version}
+        <AssistantProvider
+          earlier={assistHistory}
+          serverDay={now.toISOString().slice(0, 10)}
+          // An old plan uploaded beside the open one (stage 366). On the Sample nothing is sent anywhere: a made-up one can be tried.
+          // Survey files, a sketch or the deed, given in the conversation (stage 369): the same thing as "Add to this plan" above.
+          filesSetup={ctx.current && (sample || !readOnly) ? addSetup : null}
+          oldPlanSetup={ctx.current && (sample || !readOnly) ? { projectId, orgId: ctx.current.id, userId: sample ? null : me, provider: readAi?.provider ?? "Anthropic", off: sample ? "Nothing is sent from the Sample, so your own scans can't be read here. Start a project to read an old plan of yours, or use the sample one." : aiOff(readAi), canKeep: keptScans.ready, sample } : null}
+        >
+        <PlanEditorHost
           focusPoint={focusPoint}
           corrections={data.corrections}
           correctionNames={correctionNames}
@@ -448,10 +519,13 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
           points={data.points}
           crsId={data.project.crsId}
           crsConfirmation={input.crsConfirmation}
+          pointsFromOldPlan={input.pointsFromOldPlan === true}
           surveyors={surveyors}
           approval={input.approval}
           approvedSurveyor={input.approval ? input.surveyor : null}
           readOnly={readOnly}
+          // The Sample and the demo have nobody's plan to spoil: their tools work on this screen, and nothing is saved.
+          tryHere={readOnly !== null && (sample || ctx.mode === "demo")}
           assistantAiOff={assistantAiOff}
           assistantAiCost={assistantCost}
         />
@@ -472,29 +546,37 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
         <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
           <Card>
             <CardTitle icon={DownloadSimpleIcon}>Files</CardTitle>
+            {/* Print and Download PDF, one press each (stage 362). A plan with checks still open prints too, marked "Not finished" (stage
+                369): each check is listed with what to do and a link to where it's fixed, in the words of the mode this person works in. */}
+            <div className="mt-4">
+              <PrintPlan base={base} version={data.drawing.version} blockers={printBlockers(view.blocksExport, { base, mode })} canSettle={!readOnly} />
+            </div>
             {view.blocksExport.length > 0 ? (
-              <div className="mt-4 grid gap-2">
-                <p className="text-sm text-ink-2">{view.blocksData.length > 0 ? "The PDF, DXF and GeoJSON" : "The PDF and DXF"} can&apos;t be made until these are fixed:</p>
-                <ul className="grid list-disc gap-1 pl-5 text-sm text-ink">
-                  {view.blocksExport.map((f, i) => (
-                    <li key={i}>{f.message}</li>
-                  ))}
-                </ul>
-              </div>
+              <p className="mt-3 text-sm text-ink-2">{view.blocksData.length > 0 ? "The SVG, DXF and GeoJSON wait" : "The SVG and DXF wait"} until {view.blocksExport.length === 1 ? "it is" : "they are"} settled: a drawing file can&apos;t carry a mark that stays on it.</p>
             ) : (
-              <div className="mt-4 grid gap-2">
-                <a href={`${base}/export/pdf?version=${data.drawing.version}&inline=1`} target="_blank" rel="noopener" className={buttonClasses("primary", "md", "justify-start")}>
-                  <PrinterIcon size={16} weight="bold" aria-hidden />
-                  Open the PDF to print
-                </a>
-                <a href={`${base}/export/pdf?version=${data.drawing.version}`} className={buttonClasses("secondary", "md", "justify-start")}>
-                  <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
-                  Download the PDF
-                </a>
+              <div className="mt-2 grid gap-2">
                 <a href={`${base}/export/dxf?version=${data.drawing.version}`} className={buttonClasses("secondary", "md", "justify-start")}>
                   <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
                   DXF for CAD (R12, metres)
                 </a>
+                {view.sheet.pages.length === 1 ? (
+                  <a href={`${base}/export/svg?version=${data.drawing.version}`} className={buttonClasses("secondary", "md", "justify-start")}>
+                    <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
+                    SVG<span className="font-normal text-ink-3 max-sm:hidden">(the sheet as a vector drawing, to scale)</span>
+                  </a>
+                ) : (
+                  <div className="mt-1 grid gap-1.5">
+                    <p className="text-sm text-ink-2">SVG, the sheet as a vector drawing to scale, one file a page:</p>
+                    <div className="flex flex-wrap gap-2">
+                      {view.sheet.pages.map((_, i) => (
+                        <a key={i} href={`${base}/export/svg?version=${data.drawing.version}&page=${i + 1}`} aria-label={`SVG of the ${pageName(view.sheet.pages, i).toLowerCase()}`} className={buttonClasses("secondary", "sm")}>
+                          <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
+                          {pageName(view.sheet.pages, i)}
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
             <div className="mt-2 grid gap-2">
@@ -535,7 +617,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                   <li key={s}>{s}</li>
                 ))}
               </ol>
-              <Link href={`${base}?step=plan`} className="mt-2 inline-flex min-h-10 items-center font-medium text-sm text-accent underline-offset-2 hover:underline pointer-coarse:min-h-11">
+              <Link href={`${base}?step=plan&tab=sheet`} className="mt-2 inline-flex min-h-10 items-center font-medium text-sm text-accent underline-offset-2 hover:underline pointer-coarse:min-h-11">
                 Change the paper or scale on the Sheet tab
               </Link>
             </Card>

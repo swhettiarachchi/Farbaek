@@ -238,6 +238,7 @@ export async function loadSurveyProject(client: SupabaseClient, orgId: string, p
 const earlierTurnRow = z.object({
   id: z.string(),
   words: z.string(),
+  reply: z.string().nullable().optional(),
   outcome: z.enum(["suggested", "applied", "discarded", "failed", "reverted"]),
   input_method: z.enum(["voice", "typed"]),
   model: z.string(),
@@ -250,11 +251,11 @@ const earlierTurnRow = z.object({
  */
 export async function loadAssistantHistory(client: SupabaseClient, projectId: string, limit = 40): Promise<EarlierTurn[]> {
   if (!z.string().uuid().safeParse(projectId).success) return [];
-  const { data, error } = await client.from("survey_assistant_turns").select("id, words, outcome, input_method, model, created_at").eq("project_id", projectId).order("created_at", { ascending: false }).limit(limit);
+  const { data, error } = await client.from("survey_assistant_turns").select("id, words, reply, outcome, input_method, model, created_at").eq("project_id", projectId).order("created_at", { ascending: false }).limit(limit);
   if (error || !data) return [];
   return data
     .map((r) => earlierTurnRow.safeParse(r))
     .filter((r) => r.success)
-    .map((r) => ({ id: r.data.id, words: r.data.words, outcome: r.data.outcome, inputMethod: r.data.input_method, at: r.data.created_at, local: r.data.model === "local" }))
+    .map((r) => ({ id: r.data.id, words: r.data.words, outcome: r.data.outcome, inputMethod: r.data.input_method, at: r.data.created_at, local: r.data.model === "local", reply: (r.data.reply ?? "").slice(0, 400) }))
     .reverse();
 }

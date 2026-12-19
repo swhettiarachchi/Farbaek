@@ -114,7 +114,7 @@ describe("the surveyor's list", () => {
       finding({ code: "POINTS_NEAR_DUPLICATE", severity: "warning", target: { kind: "point" }, keep: { key: "dup:a", kept: false } }),
       finding({ code: "RULES_REMINDER", severity: "information" }),
     ]);
-    expect(list.fix.map((e) => [e.code, e.step, e.holds, e.evidence])).toEqual([["BOUNDARY_SELF_INTERSECTS", "boundary", "Holds export and approval until it's resolved.", "Legs 1 and 3 cross."]]);
+    expect(list.fix.map((e) => [e.code, e.step, e.holds, e.evidence])).toEqual([["BOUNDARY_SELF_INTERSECTS", "boundary", 'Until it\'s resolved, a print is marked "Not finished" and approval waits.', "Legs 1 and 3 cross."]]);
     expect(list.confirm.map((e) => [e.code, e.step])).toEqual([["CRS_NOT_CONFIRMED", "settings"]]);
     expect(list.note.map((e) => [e.code, e.holds, e.keep])).toEqual([
       ["POINTS_NEAR_DUPLICATE", null, { key: "dup:a", kept: false }],

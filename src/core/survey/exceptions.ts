@@ -252,14 +252,24 @@ export interface SurveyException {
   clitch?: { offers: ClitchOffer[]; asked?: boolean };
 }
 
-const BLOCK_WORDS: Record<Finding["blocks"][number], string> = { plan: "the plan", export: "export", approval: "approval" };
-const holdsText = (blocks: Finding["blocks"]) => (blocks.length > 0 ? `Holds ${blocks.map((b) => BLOCK_WORDS[b]).join(" and ")} until it's resolved.` : null);
+/** What an open check does: with nothing to draw it holds the plan; a plan made wrong by it prints marked, and approval waits (ADR 0378). */
+export const holdsText = (blocks: Finding["blocks"]) =>
+  blocks.length === 0
+    ? null
+    : blocks.includes("plan")
+      ? "Holds the plan and approval until it's resolved."
+      : blocks.includes("export")
+        ? `Until it's resolved, a print is marked "Not finished"${blocks.includes("approval") ? " and approval waits" : ""}.`
+        : "Holds approval until it's resolved.";
 
-function stepFor(f: Finding): ExceptionStep | null {
+/** The step a finding is corrected on, or null when no one step is. Shared with the Print control's list (stage 362), so both lead the same way. */
+export function stepFor(f: Finding): ExceptionStep | null {
   if (f.code.startsWith("CRS_") || f.code === "AXES_LOOK_SWAPPED") return "settings";
   if (f.code === "NO_POINTS") return "import";
   // A sketch's reading is seen beside its photo on the Draft step (ADR 0240).
   if (f.code.startsWith("SKETCH_")) return "draft";
+  // The old plan's lines are settled in their list on the Draft step (stage 361, ADR 0368).
+  if (f.code === "OLD_PLAN_NOT_CARRIED") return "draft";
   if (f.target.kind === "point" || f.code.startsWith("POINTS_")) return "points";
   if (f.target.kind === "lot" || f.target.kind === "boundary" || f.target.kind === "leg" || f.target.kind === "feature" || f.target.kind === "road") return "boundary";
   if (f.target.kind === "field" || f.target.kind === "sheet") return "plan";

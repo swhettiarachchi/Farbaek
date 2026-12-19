@@ -6,15 +6,48 @@
  * `acceptDraft` before anything is shown. Nothing is saved here: the draft
  * goes back to the screen, where the surveyor saves it as a new version if
  * they want it. One audit event records the run, with counts only.
+ *
+ * A read may also copy the old plan's printed bearings, distances and extents
+ * (stage 360, ADR 0365): two more calls beside the first, all three at once,
+ * under the one reservation. The copies are set side by side by tested code;
+ * a read whose details came back stands even when the figures didn't.
+ *
+ * Every read of a photo or scan also lists the paper's writing line by line
+ * (stage 361, ADR 0368), one more call beside the others under the same
+ * reservation: the list the new plan is checked against. A read stands
+ * without it, and says the list wasn't made.
  */
+import { createHash } from "node:crypto";
 import { approxTokens, reserveUnits } from "@/core/billing/rate-card";
 import { acceptDraft, rawTokens, type DraftResult } from "@/core/survey/ai-draft";
 import { surveyDocumentSchema, type SurveyDocument } from "@/core/survey/document";
+import { INVISIBLE } from "@/core/survey/import/delimited";
+import type { FiguresOutput } from "@/core/survey/oldplan/figures";
+import type { InventorySaid } from "@/core/survey/oldplan/inventory";
+import type { InventoryOutput } from "@/core/survey/oldplan/lines";
+import { figuresCantBeKept, joinRead, type RawRead } from "@/core/survey/oldplan/read";
+import type { FiguresRead } from "@/core/survey/oldplan/start";
+import { failureCode, type ClaudeFailure } from "@/server/ai/claude-status";
+import type { ProviderUsage } from "@/server/ai/contract-drafter";
 import type { SurveyPoint } from "@/core/survey/parcel";
-import { TIERS, tierModels } from "@/core/agent/routing";
-import { routeModel } from "@/server/ai/routing";
-import { platformModels } from "@/server/platform/state";
-import { SURVEY_DRAFT_PROMPT, SURVEY_READ_PROMPT, SURVEY_READ_TOKENS_PER_IMAGE, surveyDraftMessage, surveyReadMessage, type DraftRequest, type ReadRequest, type SurveyDraftOutcome, type SurveyDrafter } from "@/server/ai/survey-drafter";
+import { surveyModel } from "@/server/ai/routing";
+import {
+  SURVEY_DRAFT_PROMPT,
+  SURVEY_FIGURES_PROMPT,
+  SURVEY_INVENTORY_PROMPT,
+  SURVEY_READ_PROMPT,
+  SURVEY_READ_TOKENS_PER_IMAGE,
+  surveyDraftMessage,
+  surveyFiguresMessage,
+  surveyInventoryMessage,
+  surveyReadMessage,
+  type DraftRequest,
+  type ReadRequest,
+  type SurveyDraftOutcome,
+  type SurveyDrafter,
+  type SurveyFiguresOutcome,
+  type SurveyInventoryOutcome,
+} from "@/server/ai/survey-drafter";
 import { refundUsage, reserveMetered, resolveMetering, settleUsage, type AiUsageDeps, type FreeUsageDeps, type ModelSource } from "@/server/workspace/ai-usage";
 import { fail, requireContributor, type RpcResult, type WriteDeps, type WriteResult } from "@/server/workspace/use-cases";
 
@@ -39,9 +72,35 @@ const FAILURES = {
   INCOMPLETE: "The draft came back incomplete, so it wasn't counted. Try again.",
   PROVIDER_BUSY: "The AI provider is busy, so it wasn't counted. Try again in a minute.",
   PROVIDER_ERROR: "The draft didn't finish, so it wasn't counted. Try again.",
-} as const;
+  PROVIDER_OFF: "Farbaek's AI is off right now, so nothing was read or counted. The cause is on Farbaek's side: trying again won't help until it's put right. Everything you enter by hand still works.",
+  OWN_KEY_OFF: "Claude didn't accept this workspace's own AI key, so nothing was read or counted. An owner or admin can check the key, and its credit, in Settings.",
+} as const satisfies Record<ClaudeFailure, string>;
 
-export type SurveyDraftValue = DraftResult & { model: string };
+/** What a read says of an old plan's figures (stage 360): counts of what was copied, never the figures themselves. */
+export type FiguresSaid = FiguresRead;
+
+export type SurveyDraftValue = DraftResult & { model: string; figures?: FiguresSaid; /** What the list of the paper's writing came to (stage 361): present on every read of a photo or scan. */ inventory?: InventorySaid };
+
+/** The parts of a read of a photo or scan, each said as it comes back: the plan's details, its writing, and its figures copied twice. */
+export type ReadPart = "details" | "writing" | "figures";
+
+/** A scan as the plan's list names it: the surveyor's file name without anything unseen in it, or its place in the read. */
+export function scanName(name: string | undefined, index: number): string {
+  const seen = [...(name ?? "")].filter((c) => !INVISIBLE.test(c)).join("").replace(/\s+/g, " ").trim().slice(0, 200);
+  return seen || `Scan ${index + 1}`;
+}
+
+const sumUsage = (list: readonly (ProviderUsage | null)[]): ProviderUsage | null => {
+  const got = list.filter((u): u is ProviderUsage => u !== null);
+  if (got.length === 0) return null;
+  return got.reduce((a, b) => ({
+    model: a.model,
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cacheWriteTokens: (a.cacheWriteTokens ?? 0) + (b.cacheWriteTokens ?? 0),
+    cacheReadTokens: (a.cacheReadTokens ?? 0) + (b.cacheReadTokens ?? 0),
+  }));
+};
 
 interface Common {
   orgId: string;
@@ -60,18 +119,15 @@ export function namedPoints(brief: string, points: readonly SurveyPoint[]): Draf
 async function run(
   deps: Deps,
   source: ModelSource<SurveyDrafter>,
-  input: Common & { operation: "survey_draft" | "survey_read"; promptTokens: number; manual: string },
+  input: Common & { operation: "survey_draft" | "survey_read"; promptTokens: number; manual: string; /** How many answers the one reservation pays for: three when the figures are copied too. */ answers?: number },
   call: (drafter: SurveyDrafter) => Promise<SurveyDraftOutcome>,
-  check: (outcome: Extract<SurveyDraftOutcome, { ok: true }>) => DraftResult,
+  check: (outcome: Extract<SurveyDraftOutcome, { ok: true }>) => DraftResult & { figures?: FiguresSaid; inventory?: InventorySaid },
 ): Promise<WriteResult<SurveyDraftValue>> {
   // Free while Survey Studio is tested (ADR 0212): no plan is read, and nothing is drawn from the workspace.
   const metering = await resolveMetering(deps, input.orgId, input.operation);
   if (!metering.ok) return metering;
-  // A deed or an old plan read from its photos (stage 304, ADR 0310) gives the plan's title, description and boundaries: the strongest model
-  // the plan allows, never below the standard tier, as a sketch's read. A typed description stays at the standard model.
-  const choice = routeModel({ plan: metering.value.plan, family: source.family, step: "review", effort: input.operation === "survey_read" ? "deep" : "balanced" });
-  const drafter = source.create(input.operation === "survey_read" && TIERS.indexOf(choice.tier) < TIERS.indexOf("standard") ? { ...choice, model: tierModels(source.family, platformModels())["standard"] } : choice);
-  const units = reserveUnits(drafter.model, input.promptTokens + 500, drafter.maxOutputTokens);
+  const drafter = source.create(surveyModel(source.family));
+  const units = reserveUnits(drafter.model, input.promptTokens + 500, drafter.maxOutputTokens * (input.answers ?? 1));
   const reserved = await reserveMetered(deps, metering.value, { orgId: input.orgId, userId: input.userId, taskId: null, operation: input.operation, units, manual: input.manual });
   if (!reserved.ok) return reserved;
 
@@ -83,9 +139,9 @@ async function run(
   }
   if (!outcome.ok) {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
-    return fail(outcome.failure === "PROVIDER_BUSY" ? "AI_BUSY" : outcome.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", FAILURES[outcome.failure]);
+    return fail(failureCode(outcome.failure), FAILURES[outcome.failure]);
   }
-  let result: DraftResult;
+  let result: DraftResult & { figures?: FiguresSaid };
   try {
     result = check(outcome);
   } catch {
@@ -129,8 +185,11 @@ export async function draftSurveyPlan(deps: Deps, source: ModelSource<SurveyDraf
   );
 }
 
-/** "Read an old plan": photos of an earlier plan or deed, read into the title fields only. */
-export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDrafter>, input: Common & { images: ReadRequest["images"] }): Promise<WriteResult<SurveyDraftValue>> {
+/**
+ * "Read an old plan": photos or scans of an earlier plan or deed, read into the plan's details, each with where it was read (stage
+ * 360). With `figures`, the old plan's printed bearings, distances and extents are copied too, twice, and kept as a record.
+ */
+export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDrafter>, input: Common & { images: ReadRequest["images"]; figures?: boolean; /** Ends the read when the surveyor stops it or leaves the page. */ signal?: AbortSignal; /** Told of each part as it comes back, with whether it did. */ onPart?: (part: ReadPart, came: boolean) => void }): Promise<WriteResult<SurveyDraftValue & { raw: RawRead }>> {
   const role = await requireContributor(deps, input.orgId);
   if (!role.ok) return role;
   if (input.images.length < 1 || input.images.length > PHOTO_LIMITS.count) return fail("INVALID_REQUEST", `Choose one to ${PHOTO_LIMITS.count} photos or PDF scans.`);
@@ -140,13 +199,53 @@ export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDra
   // A PDF is charged by its pages: refused past a deed's few, and reserved page by page.
   const pages = input.images.map((i) => (i.mediaType === "application/pdf" ? pdfPages(i.data) : 1));
   if (pages.some((n) => n > PHOTO_LIMITS.pdfPages)) return fail("INVALID_REQUEST", `A PDF scan can have up to ${PHOTO_LIMITS.pdfPages} pages. Send only the pages with the title, the place and the boundaries.`);
-  return run(
+  // What the plan will say each detail was read from: the file's name, the hash of the bytes that were read, its kind and pages.
+  const sent = input.images.map((img, i) => ({ name: scanName(img.name, i), sha256: createHash("sha256").update(img.data).digest("hex"), kind: img.mediaType, pages: Math.min(pages[i]!, 60) }));
+  const scanTokens = SURVEY_READ_TOKENS_PER_IMAGE * pages.reduce((a, b) => a + b, 0);
+  const detailTokens = approxTokens(SURVEY_READ_PROMPT) + approxTokens(surveyReadMessage()) + scanTokens;
+  // The figures aren't asked for, or paid for, where they couldn't be kept: a plan already drawn from its figures, or one whose
+  // list of scans is full.
+  const notCopied = input.figures ? figuresCantBeKept(input.document, sent) : null;
+  const copy = input.figures === true && notCopied === null;
+  const figureTokens = copy ? 2 * (approxTokens(SURVEY_FIGURES_PROMPT) + approxTokens(surveyFiguresMessage(2)) + scanTokens) : 0;
+  const listTokens = approxTokens(SURVEY_INVENTORY_PROMPT) + approxTokens(surveyInventoryMessage()) + scanTokens;
+  let copies: (FiguresOutput | null)[] = [];
+  let list: InventoryOutput | null = null;
+  const came: { raw?: RawRead } = {};
+  const read = await run(
     deps,
     source,
-    { ...input, operation: "survey_read", promptTokens: approxTokens(SURVEY_READ_PROMPT) + approxTokens(surveyReadMessage()) + SURVEY_READ_TOKENS_PER_IMAGE * pages.reduce((a, b) => a + b, 0), manual: MANUAL_SURVEY_READ },
-    (d) => d.read({ images: input.images }),
-    (o) => acceptDraft(o.output, { document: input.document, points: input.points, source: "ai_photo", brief: "", now: new Date() }),
+    { ...input, operation: "survey_read", promptTokens: detailTokens + listTokens + figureTokens, manual: MANUAL_SURVEY_READ, answers: copy ? 4 : 2 },
+    async (d) => {
+      // The details, the list of the paper's writing and the two copies of the figures at once: one of the others that fails is left
+      // out, never the read with it.
+      const lost = { ok: false as const, failure: "PROVIDER_ERROR" as const, usage: null };
+      const figures = (pass: 1 | 2): Promise<SurveyFiguresOutcome | null> => (copy ? Promise.resolve().then(() => d.figures({ images: input.images, pass }, input.signal)).catch(() => lost) : Promise.resolve(null));
+      const told = <T extends { ok: boolean }>(part: ReadPart, outcome: T): T => {
+        input.onPart?.(part, outcome.ok);
+        return outcome;
+      };
+      const [details, listed, [first, second]] = await Promise.all([
+        Promise.resolve().then(() => d.read({ images: input.images }, input.signal)).catch((): SurveyDraftOutcome => lost).then((o) => told("details", o)),
+        Promise.resolve().then(() => d.inventory({ images: input.images }, input.signal)).catch((): SurveyInventoryOutcome => lost).then((o) => told("writing", o)),
+        Promise.all([figures(1), figures(2)]).then(([a, b]) => {
+          if (copy) input.onPart?.("figures", a?.ok === true || b?.ok === true);
+          return [a, b] as const;
+        }),
+      ]);
+      copies = [first, second].map((f) => (f?.ok ? f.output : null));
+      list = listed.ok ? listed.output : null;
+      const usage = sumUsage([details.usage, listed.usage, first?.usage ?? null, second?.usage ?? null]);
+      return details.ok ? { ...details, usage: usage ?? details.usage } : { ...details, usage };
+    },
+    (o) => {
+      const raw: RawRead = { at: new Date().toISOString(), model: o.usage.model, sources: sent, details: o.output, copies: copy ? copies : null, ...(notCopied !== null ? { notCopied } : {}), list };
+      came.raw = raw;
+      return joinRead(raw, input.document, input.points);
+    },
   );
+  if (!read.ok) return read;
+  return { ok: true, value: { ...read.value, raw: came.raw! } };
 }
 
 /**

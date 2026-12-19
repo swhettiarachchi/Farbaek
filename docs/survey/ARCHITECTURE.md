@@ -68,7 +68,7 @@ Point file ──► import panel (preview in the browser, same tested reader)
                     ▼
             app_survey_import ──► survey_sources (file, hash) + survey_points (immutable)
 
-Boundary editor / plan editor ──► saveSurveyDrawingAction ──► zod schema, known points,
+Boundary editor / plan editor ──► POST …/drawing ──► saveSurveyDrawingAction ──► zod schema, known points,
                                                              surveyor has a profile
                                         │
                                         ▼

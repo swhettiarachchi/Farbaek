@@ -4,6 +4,7 @@
  * - the version, its coordinate system and who confirmed it, and its approval when there is one;
  * - the engines that made it;
  * - every source file with its SHA-256, and what was worked out from it (observations reduced, a traverse's closure, a rule chosen);
+ * - the old plan it was read from, when there is one (stage 366): what came over, what is missing, what differs, and what is open;
  * - every check on the version, most serious first, with its evidence, what to do and what it holds back;
  * - the version history and the files exported, with their fingerprints.
  * It certifies nothing, and says so: the licensed surveyor certifies a plan by signing the printed sheet.
@@ -12,6 +13,7 @@ import { z } from "zod";
 import { ADJUST_NAMES, ADJUST_METHODS, precisionText, weighedBy } from "../adjust";
 import { HALF_MM } from "../import/closure";
 import type { SurveyDocument } from "../document";
+import { SECTION_WORDS, reportRowText, type OldPlanReport } from "../oldplan/import-report";
 import type { Finding, Severity } from "../qc";
 import { textWidth, wrap, type SceneColor, type SceneItem, type SheetPage } from "../sheet/scene";
 
@@ -48,6 +50,11 @@ export interface ReportInput {
     /** The lines whose pen ink was measured on the photos (stage 347), by what was found; absent when none was. */
     ink?: { ink: number; bare: number; unclear: number };
   } | null;
+  /**
+   * The old plan this one was set against (stage 366), counted from the plan as it stands, and the scans it was read from by the hash of
+   * the bytes that were read; null when none was read.
+   */
+  oldPlan: { report: OldPlanReport; scans: readonly { name: string; sha256: string }[] } | null;
   findings: readonly Finding[];
   versions: readonly { version: number; note: string | null; at: string }[];
   /** True when the project holds more versions or exports than were read, so the lists stop short of the oldest. */
@@ -270,6 +277,22 @@ export function reportPages(r: ReportInput): SheetPage[] {
       w.text(`Farbaek measured the pen ink on the photos along ${plural(n, "line", "lines")} drawn from them, from the photos' pixels with no model: ${said}.`);
     }
     w.text("Sketches are read only to check the survey: nothing on the plan was drawn or measured from them.", { size: SIZE.small, color: "muted" });
+  }
+
+  if (r.oldPlan) {
+    const { report, scans } = r.oldPlan;
+    w.heading("The old plan beside this one");
+    w.text(`${report.read} Read on ${utcText(report.at)}. ${report.verdict}`);
+    for (const s of scans) w.text(`${s.name}, SHA-256 ${s.sha256}`, { font: "mono", size: SIZE.small, color: "muted", indent: 4 });
+    for (const f of report.figures) w.text(f, { indent: 4 });
+    if (report.gap) w.text(report.gap, { indent: 4 });
+    for (const s of report.sections) {
+      w.gap(0.6);
+      w.text(`${SECTION_WORDS[s.id]} (${s.rows.length})`, { weight: "bold" });
+      for (const row of s.rows) w.text(reportRowText(row), { size: SIZE.small, indent: 4 });
+    }
+    w.gap(0.6);
+    w.text("Read from the scans by AI and set against this plan by tested code. The old plan's figures are only compared: none of them replaces the survey's. Reading or bringing a thing over doesn't verify it; the surveyor confirms each one, and the plan.", { size: SIZE.small, color: "muted" });
   }
 
   w.heading("Checks");

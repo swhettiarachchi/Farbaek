@@ -54,15 +54,21 @@ interface Facts {
   provider: ModelProvider;
   makes: ModelMakes;
   roles: readonly ModelRole[];
+  /** Said in place of a job for a model Farbaek doesn't ask, when there is more to say than that. */
+  note?: string;
   /** The day (UTC) its price was last read from the provider's pricing page, where rate-card.ts records one. */
   priceReadOn: string | null;
 }
 
 const FACTS: Record<ModelId, Facts> = {
-  "claude-haiku-5-5": { provider: "anthropic", makes: "text", roles: ["chat", "build"], priceReadOn: null },
+  // Not used since 2026-12-19 (ADR 0377): kept so older answers and usage keep their name and price.
+  "claude-haiku-5-5": { provider: "anthropic", makes: "text", roles: [], priceReadOn: null },
   "claude-sonnet-5-5": { provider: "anthropic", makes: "text", roles: ["chat", "build"], priceReadOn: null },
-  "claude-opus-5-5": { provider: "anthropic", makes: "text", roles: ["chat", "build"], priceReadOn: null },
-  "claude-fable-5-1": { provider: "anthropic", makes: "text", roles: ["chat", "build"], priceReadOn: null },
+  // Only where Anthropic hands it a question Sonnet 5.5 declined.
+  "claude-sonnet-5": { provider: "anthropic", makes: "text", roles: [], note: "Only when Anthropic hands it a question Sonnet 5.5 declined", priceReadOn: "2026-12-19" },
+  // Opus and Fable answer only when a person picks them in Chat (ADR 0377).
+  "claude-opus-5-5": { provider: "anthropic", makes: "text", roles: ["chat"], priceReadOn: null },
+  "claude-fable-5-1": { provider: "anthropic", makes: "text", roles: ["chat"], priceReadOn: null },
   "gemini-3.5-flash-lite": { provider: "gemini", makes: "text", roles: ["build"], priceReadOn: null },
   "gemini-3.8-flash": { provider: "gemini", makes: "text", roles: ["build"], priceReadOn: null },
   "gemini-4-argon": { provider: "gemini", makes: "text", roles: ["build"], priceReadOn: null },

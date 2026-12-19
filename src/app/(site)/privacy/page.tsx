@@ -102,7 +102,7 @@ const SECTIONS: LegalSection[] = [
           requires it or to protect people from harm, and we ask it not to store the answers.
         </p>
         <p>
-          When you use Farbaek AI&apos;s chat, your messages and the files you attach go to Anthropic (Claude) or OpenAI, whichever model Farbaek AI chooses for the question; if one can&apos;t answer, the other may take the same question. Pictures you make in the chat or the image studio go to OpenAI or Google (Gemini), with any of your own pictures you chose to work from; videos go to Google (Gemini). Each provider receives only that request, under the API terms above. What you make is kept in your workspace, private to you, until you delete it or leave the workspace.
+          When you use Farbaek AI&apos;s chat, your messages and the files you attach go to Anthropic (Claude). They go to OpenAI instead when you pick one of its models, or when Claude can&apos;t answer and OpenAI takes the question. Pictures you make in the chat or the image studio go to OpenAI or Google (Gemini), with any of your own pictures you chose to work from; videos go to Google (Gemini). Each provider receives only that request, under the API terms above. What you make is kept in your workspace, private to you, until you delete it or leave the workspace.
         </p>
         <p>
           When a question in the chat needs current information, Farbaek AI checks the live web before it answers. Short search queries written from your question go from Farbaek&apos;s own server to search engines (Bing, DuckDuckGo, Brave, Qwant and

@@ -32,6 +32,9 @@ export interface ModelRate {
 export const RATE_CARD: Record<ModelId, ModelRate> = {
   "claude-haiku-5-5": { label: MODEL_NAMES["claude-haiku-5-5"], provider: "anthropic", input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01, longPrompt: { aboveTokens: 100_000, multiplier: 5 } },
   "claude-sonnet-5-5": { label: MODEL_NAMES["claude-sonnet-5-5"], provider: "anthropic", input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
+  // Never asked for by Farbaek: Anthropic may hand it a question Sonnet 5.5 declined (ADR 0377), and the reply then names it. Listed so
+  // that answer has its name and its price. Anthropic's model page, 2026-12-19. After Sonnet 5.5, whose ids it is the beginning of.
+  "claude-sonnet-5": { label: MODEL_NAMES["claude-sonnet-5"], provider: "anthropic", input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2 },
   "claude-opus-5-5": { label: MODEL_NAMES["claude-opus-5-5"], provider: "anthropic", input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
   "claude-fable-5-1": { label: MODEL_NAMES["claude-fable-5-1"], provider: "anthropic", input: 10, output: 50, cacheWrite: 12.5, cacheRead: 0.25 },
   "gemini-3.5-flash-lite": { label: MODEL_NAMES["gemini-3.5-flash-lite"], provider: "gemini", input: 0.3, output: 2.5, cacheWrite: 0.3, cacheRead: 0.03 },

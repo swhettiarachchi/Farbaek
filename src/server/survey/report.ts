@@ -5,6 +5,7 @@ import { liveInk } from "@/core/survey/sketchintel/verify";
 import { correctionReportLines } from "@/core/survey/corrections";
 import { provenanceLive } from "@/core/survey/document";
 import { filledCounts, sourceNotes, type ReportInput } from "@/core/survey/export/report";
+import { oldPlanReport } from "@/core/survey/oldplan/import-report";
 import { SURVEY_ENGINE_VERSION } from "@/core/survey/version";
 import type { PlanView } from "@/core/survey/view";
 import { personName, type ApprovalStatus } from "./present";
@@ -16,6 +17,12 @@ export function exportName(x: Pick<SurveyExport, "kind" | "options">): string {
   if (content === "lots") return "Lot schedule (CSV)";
   if (content === "blockout") return "Block-out plan (PDF)";
   if (content === "report") return "Checks and sources report (PDF)";
+  // One page of the plan as an SVG (stage 359): recorded with the plan's PDFs, since the record's kinds are the database's four.
+  if (content === "svg") {
+    const page = x.options["name"];
+    return typeof page === "string" && page !== "Plan" && /^(?:Sheet|Schedule)(?: \d+)?$/.test(page) ? `Plan, ${page.toLowerCase()} (SVG)` : "Plan (SVG)";
+  }
+  if (content === "unfinished") return "Plan marked not finished (PDF)";
   if (x.kind === "pdf") return "Plan (PDF)";
   if (x.kind === "dxf") return "Drawing (DXF)";
   if (x.kind === "csv") return "Points (CSV)";
@@ -40,6 +47,7 @@ export function reportInputFor(data: SurveyProjectData, input: { crsConfirmation
     sketch = { reader: readerName(doc.sketch.model), at: doc.sketch.readAt, photos: doc.sketch.files.length, readings: doc.sketch.readings.length, agree, close, differ, unmatched, unchecked: doc.sketch.readings.length - agree - close - differ - unmatched, unreadable: doc.sketch.unreadable.length, ...inkSaid(liveInk(doc, data.points)) };
   }
   const current = input.approvalStatus.current;
+  const old = oldPlanReport({ doc, transfer: view.transfer, against: view.against, findings: view.findings });
   return {
     projectName: data.project.name,
     version: data.drawing.version,
@@ -54,6 +62,7 @@ export function reportInputFor(data: SurveyProjectData, input: { crsConfirmation
     sources: data.sources.map((s) => ({ name: s.file_name, format: s.format, sha256: s.sha256, sizeBytes: s.size_bytes, points: s.point_count, at: s.created_at, notes: sourceNotes(s.settings) })),
     filled,
     sketch,
+    oldPlan: old ? { report: old, scans: (doc.detailsRead?.sources ?? []).map((s) => ({ name: s.name, sha256: s.sha256 })) } : null,
     findings: view.findings,
     versions: [...data.versions].sort((a, b) => b.version - a.version).map((v) => ({ version: v.version, note: v.note, at: v.createdAt })),
     versionsCut: data.versions.length >= VERSIONS_READ,

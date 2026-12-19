@@ -48,7 +48,8 @@ Each is walked in a real browser with a fresh profile, against the demo.
 | `chat-sample` | A saved chat opens with its answer |
 | `scheduled` | Scheduled work is listed as samples with its controls off; the Agents tab can be read |
 | `all-work` | All work and the assistant's answer are one board; every row opens a page of the app |
-| `survey` | Survey Studio's sample opens, its plan is drawn, and its export step opens |
+| `survey` | Survey Studio's sample opens, its plan is drawn, and its export step opens and offers the PDF, DXF and SVG; the SVG is the paper's size in millimetres and comes as a download (stage 359) |
+| `survey-data-in` | Survey data left by Chat arrives on the start screen as a read file and is taken from the tab's storage once; rows and files that weren't brought are said; an empty hand-off says so and one that waited too long is never shown; an Excel workbook's sheets are read as files and a left-out sheet is said; an older `.xls` is refused with what to do; nothing is generated (stage 359) |
 | `look` | Dark is kept across pages and a reload, and Light turns it back |
 | `level` | A fuller level lists more tools with no reload; a tool the menu doesn't list still opens from the palette |
 | `phone` | Five tabs, the palette from the header, nothing scrolling sideways |

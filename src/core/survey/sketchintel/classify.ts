@@ -105,7 +105,7 @@ const WORDS: { kind: LineKind; re: RegExp; why: string }[] = [
 ];
 
 /** A library entry's kind of line, from its meaning. */
-function kindOfEntry(e: CodeEntry): LineKind {
+export function kindOfEntry(e: CodeEntry): LineKind {
   const m = e.meaning.toLowerCase();
   if (/\bwall\b/.test(m)) return "wall";
   // A building's outline code on a line is a wall of that building (P, Permanent Building), never a free-standing wall.

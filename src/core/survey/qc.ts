@@ -13,6 +13,7 @@ import { sideWords } from "./autosurvey/details-placement";
 import { neighbourFindings } from "./sketchintel/neighbours";
 import { cornerFits, neighbours } from "./construct";
 import { clitchFindings } from "./clitch-checks";
+import { drawnFindings } from "./drawn";
 import { stripFindings } from "./strips";
 import { sketchClitchFindings, type ClitchOffer } from "./sketchintel/clitch-reads";
 import { unsaidClitchFindings } from "./clitch-unsaid";
@@ -34,6 +35,7 @@ import { readStatedExtent } from "./extent";
 import { deedExtentFace } from "./deed-extent";
 import type { SurveyPoint } from "./parcel";
 import { fmt, PERCH_M2 } from "./units";
+import { oldFigureFindings } from "./oldplan/findings";
 
 export type Severity = "error" | "warning" | "information" | "professional_review";
 
@@ -70,6 +72,8 @@ export interface QcInput {
   lots: PlanLots;
   /** Whether the chosen surveyor has a profile in this workspace. */
   surveyorProfile: boolean;
+  /** The server's record that the points were imported from an old plan's printed figures (stage 360). */
+  pointsFromOldPlan?: boolean;
 }
 
 export const SEVERITY_ORDER: Severity[] = ["error", "professional_review", "warning", "information"];
@@ -418,8 +422,9 @@ export function checkSurvey(input: QcInput): Finding[] {
   const numbers = new Set(input.points.filter((p) => !recipes.has(p.id)).map((p) => p.pointId.toLowerCase()));
   for (const c of doc.constructed ?? [])
     if (c.kind !== "square" && numbers.has(c.name.toLowerCase()))
-      add({ code: "CONSTRUCTED_NAME_TAKEN", severity: "error", message: `The point ${c.name}, worked out by hand, has a surveyed point's number as its name.`, target: { kind: "project" }, action: "Type its line's points again without it, then add it again under another name.", blocks: ["export", "approval"] });
-  const made = (doc.constructed ?? []).filter((c) => known.has(c.id) && doc.features.some((f) => f.points.includes(c.id)));
+      add({ code: "CONSTRUCTED_NAME_TAKEN", severity: "error", message: `The point ${c.name}, ${c.kind === "drawn" ? "drawn" : "worked out"} by hand, has a surveyed point's number as its name.`, target: { kind: "project" }, action: c.kind === "drawn" ? "Select the point on the sheet and give it another name." : "Type its line's points again without it, then add it again under another name.", blocks: ["export", "approval"] });
+  // Those drawn by hand are said on their own (stage 365, drawn.ts): they're worked out from nothing.
+  const made = (doc.constructed ?? []).filter((c): c is Exclude<typeof c, { kind: "drawn" }> => c.kind !== "drawn" && known.has(c.id) && doc.features.some((f) => f.points.includes(c.id)));
   // A lot runs straight between two of its corners where a line turns a square corner that wasn't surveyed: the lot leaves that land out.
   for (const c of made)
     for (const lot of c.kind === "square" ? doc.lots : []) {
@@ -475,6 +480,8 @@ export function checkSurvey(input: QcInput): Finding[] {
   for (const f of clitchFindings(doc, points)) add(f);
   // Reservation strips (stage 336, ADR 0339): each said, one that can't be drawn stops the plan, and no other worked-out lot corner.
   for (const f of stripFindings(doc, points)) add(f);
+  // Points drawn by hand (stage 365, ADR 0373): a lot with one waits for the surveyor's word, and the others are said once.
+  for (const f of drawnFindings(doc, points)) add(f);
   // The clitches the sketch draws (stage 333, ADR 0336): offered for a press, never drawn by themselves.
   for (const f of sketchClitchFindings(doc, points)) add(f);
   // Every boundary wall or fence, strip and line drawn double without a clitch (stage 337, ADR 0340): asked, never guessed.
@@ -615,6 +622,8 @@ export function checkSurvey(input: QcInput): Finding[] {
     const how = t.kind === "gate" || t.kind === "well" ? "Place it from the Symbols tab beside the drawing." : t.kind === "building" ? "Draw it from its surveyed corners, if this survey measured it." : "Add it as a note if it belongs on the new plan.";
     out.push({ code: "DETAILS_TO_PLACE", severity: "information", message: `The old plan shows ${t.text}${where ? ` ${where}` : ""}. Farbaek doesn't place it, since where it stands isn't measured.`, target: { kind: "project" }, action: how, blocks: [], keep: { key, kept: false } });
   }
+  // An old plan's printed figures (stage 360, ADR 0365): a plan drawn from them says so, with how they close, on every page.
+  out.push(...oldFigureFindings(doc, points.length, input.pointsFromOldPlan === true));
   // Neighbours' lines the sketch draws that the plan leaves off, as a plan shows only the boundary (stage 336, ADR 0339): said.
   out.push(...neighbourFindings(doc, points));
   // Farbaek's own audit of the lots it drew (stage 313, ADR 0317): a lot the evidence says can't be right is a must-fix.

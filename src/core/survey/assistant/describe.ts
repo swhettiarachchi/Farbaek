@@ -11,6 +11,7 @@ import { computeLots } from "../lots";
 import { toArp } from "../units";
 import type { SurveyPoint } from "../parcel";
 import type { AssistField, PlanOp } from "./ops";
+import { fieldWarnings } from "./proactive";
 import { speakBearing, speakDigits, speakPointNumbers } from "./spoken";
 import { parseBearing } from "../angles";
 
@@ -128,7 +129,7 @@ export function describeTurn(ops: readonly PlanOp[], ctx: { doc: SurveyDocument;
 
 const FEATURE_WORDS: Record<string, string> = { BUILDINGS: "building outline", WALLS: "wall", FENCES: "fence", DRAINS: "drain", ROADS: "road line", UTILITIES: "utility line" };
 
-export function describeOp(op: PlanOp, ctx: { doc: SurveyDocument; points: readonly SurveyPoint[] }): Described {
+export function describeOp(op: PlanOp, ctx: { doc: SurveyDocument; points: readonly SurveyPoint[]; todaySure?: boolean }): Described {
   const number = new Map(ctx.points.map((p) => [p.id, p.pointId]));
   const nums = (ids: readonly string[]) => ids.map((id) => number.get(id) ?? "?").join(", ");
   const lotById = (id: string) => ctx.doc.lots.find((l) => l.id === id);
@@ -192,9 +193,20 @@ export function describeOp(op: PlanOp, ctx: { doc: SurveyDocument; points: reado
       return { text: `Write "${op.adjoining.text}" beside lot ${lotName(lotById(op.adjoining.lot) ?? { label: "?", sup: "" })}`, values: [{ role: "Along the leg", value: `${number.get(op.adjoining.from) ?? "?"} to ${number.get(op.adjoining.to) ?? "?"}`, mono: true }] };
     case "feature_add":
       return { text: `Draw a ${op.feature.closed ? "closed " : ""}${FEATURE_WORDS[op.feature.layer] ?? "line"}${op.feature.code ? ` (${op.feature.code})` : ""}`, values: [{ role: "Through points", value: nums(op.feature.points), mono: true }] };
-    case "field":
-      // The line already names the field, so the value stands alone under it.
-      return { text: `Fill in the title: ${FIELD_NAMES[op.field].toLowerCase()}`, values: [{ role: "", value: typeof op.value === "boolean" ? (op.value ? "Yes" : "No") : /^\d{4}-\d{2}-\d{2}$/.test(op.value) ? dotDate(op.value) : op.value, mono: false }] };
+    case "field": {
+      // The line already names the field, so the value stands alone under it. What it would replace is said before the press
+      // (stage 363): a date that stands is never swapped for today's without the surveyor seeing both.
+      const shown = (v: string) => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? dotDate(v) : `"${v}"`);
+      const warnings = fieldWarnings(op, ctx.doc, shown);
+      // Today is the device's day. Where that can't be checked against the server's, the date is to be looked at before it is used.
+      if (op.today && ctx.todaySure === false) warnings.push("This is today by this device's clock, which doesn't agree with Farbaek's. Check the date before you use it.");
+      return {
+        // The date itself is said with the change, so a change made at once never leaves the surveyor guessing what was written.
+        text: `${op.today && typeof op.value === "string" ? `Put today's date, ${shown(op.value)}, in` : "Fill in"} the title: ${FIELD_NAMES[op.field].toLowerCase()}`,
+        values: [{ role: "", value: typeof op.value === "boolean" ? (op.value ? "Yes" : "No") : /^\d{4}-\d{2}-\d{2}$/.test(op.value) ? dotDate(op.value) : op.value, mono: false }],
+        ...(warnings.length ? { warnings } : {}),
+      };
+    }
     case "note_add":
       return { text: "Add a note to the plan", values: [{ role: "Note", value: op.text, mono: false }] };
     case "remove":

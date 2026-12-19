@@ -9,26 +9,26 @@ import { sideWords } from "@/core/survey/autosurvey/details-placement";
 import { itemLabel } from "@/core/survey/compare";
 import { lotName, type SurveyDocument } from "@/core/survey/document";
 import { bringBack, keepReview } from "@/core/survey/kept-review";
+import { figuresSentence } from "@/core/survey/oldplan/start";
+import { inventorySentence } from "@/core/survey/oldplan/inventory";
+import { detailsTrust, trustCounts, waitingSentence, type Trust } from "@/core/survey/oldplan/trust";
+import { figuresCount, whereDetail } from "@/core/survey/oldplan/where";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { buildPlan } from "@/core/survey/view";
 import { draftSurveyPlanAction, readOldPlanAction, type SurveyDraftState } from "@/app/app/survey/ai-actions";
-import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
+import { forgetUnusedScansAction } from "@/app/app/survey/actions";
 import { Card, CardTitle } from "@/components/app/primitives";
 import { ReportResult } from "@/components/tasks/report-result";
 import { buttonClasses } from "@/components/ui/button";
 import { LABEL_CLASSES, inputClasses, textareaClasses } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { shrink } from "./photo";
+import { TrustBadge } from "./old-plan-read";
+import { sendDrawing } from "./save-drawing";
+import { SCANS_MOST as PHOTO_MAX, SCANS_TOTAL as TOTAL_MAX, TOO_LARGE_TOGETHER, readyScan } from "./scan-files";
 import { SheetSvg } from "./sheet-svg";
 import { reviewKey, stage, staged, unstage } from "./staging";
 
 const BRIEF_MAX = 4_000;
-/** Photos of an old plan or deed at a time (PHOTO_LIMITS.count): a plan is often photographed in parts. */
-const PHOTO_MAX = 6;
-/** A scanned PDF's size, as the server takes it (PHOTO_LIMITS.pdfBytes). */
-const PDF_MAX = 3_000_000;
-/** Everything in one read, as the server takes it (PHOTO_LIMITS.totalBytes), under the 6 MB a request carries. */
-const TOTAL_MAX = 5_500_000;
 
 export interface DraftPanelProps {
   projectId: string;
@@ -37,6 +37,8 @@ export interface DraftPanelProps {
   points: SurveyPoint[];
   crsId: string;
   crsConfirmation: string | null;
+  /** The project's points were worked out from an old plan's figures (the server's record of the import). */
+  pointsFromOldPlan?: boolean;
   /** Why drafting from a description is off, or null when it works. */
   draftOff: string | null;
   /** Why reading a photo is off, or null when it works. */
@@ -45,6 +47,8 @@ export interface DraftPanelProps {
   provider: string | null;
   /** What the AI costs here, in a sentence (ADR 0212): free while Survey Studio is tested, or the workspace's own key. */
   aiCost: string;
+  /** Whether this Farbaek can keep an old plan's scans with the plan (schema v113): the choice is offered only where it can. */
+  canKeepScans?: boolean;
   /** The workspace, and the signed-in person (null in the demo): whose browser keeps a review while it's open (stage 353). */
   orgId: string;
   userId: string | null;
@@ -95,6 +99,10 @@ export function DraftPanel(props: DraftPanelProps) {
   const [running, startRunning] = useTransition();
   const [saving, startSaving] = useTransition();
   const [which, setWhich] = useState<"draft" | "read" | null>(null);
+  // An old plan's printed bearings and distances (stage 360): asked for by default where the project has no survey of its own to draw from.
+  const [figures, setFigures] = useState(props.points.length === 0);
+  // Its scans kept with the plan, so each detail can be shown where it was read: only when the surveyor chooses it.
+  const [keep, setKeep] = useState(false);
 
   // The review is kept in this browser while it's open (stage 353, ADR 0356): a deploy that fails a save, or a reload, brings it back
   // as it was left, on the same version of the plan.
@@ -181,7 +189,7 @@ export function DraftPanel(props: DraftPanelProps) {
 
   const review = useMemo(() => ({ removed, confirmed, adopted, redraw }), [removed, confirmed, adopted, redraw]);
   const proposal = useMemo(() => (result ? withEdits(applyReview(props.document, result, review), edits) : null), [result, props.document, review, edits]);
-  const preview = useMemo(() => (proposal ? buildPlan({ points: props.points, document: proposal, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: null, approval: null }) : null), [proposal, props.points, props.crsId, props.crsConfirmation]);
+  const preview = useMemo(() => (proposal ? buildPlan({ points: props.points, document: proposal, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: null, approval: null, pointsFromOldPlan: props.pointsFromOldPlan === true }) : null), [proposal, props.points, props.crsId, props.crsConfirmation, props.pointsFromOldPlan]);
 
   const take = (r: SurveyDraftState) => {
     if (r.status === "error") return setError(r.message);
@@ -220,12 +228,17 @@ export function DraftPanel(props: DraftPanelProps) {
     setError(null);
     setNotice(null);
     // Within what one request carries (stage 296): checked here, so a request too large to send is said, not lost.
-    if (photos.reduce((sum, p) => sum + p.blob.size, 0) > TOTAL_MAX) return setError("The photos and scans are too large together. Remove one, or use a smaller scan.");
+    if (photos.reduce((sum, p) => sum + p.blob.size, 0) > TOTAL_MAX) return setError(TOO_LARGE_TOGETHER);
     startRunning(async () => {
       const form = new FormData();
       form.set("projectId", props.projectId);
       form.set("baseVersion", String(props.baseVersion));
-      photos.forEach((p, i) => form.append("photo", p.pdf ? new File([p.blob], `scan-${i + 1}.pdf`, { type: "application/pdf" }) : new File([p.blob], `photo-${i + 1}.jpg`, { type: "image/jpeg" })));
+      // The press on "Read" under the line that says where the scans go is the say-so.
+      form.set("consent", "yes");
+      if (figures) form.set("figures", "yes");
+      if (keep && props.canKeepScans) form.set("keep", "yes");
+      // Under the surveyor's own file names, so the plan can say which scan each detail was read from.
+      photos.forEach((p, i) => form.append("photo", p.pdf ? new File([p.blob], p.name || `scan-${i + 1}.pdf`, { type: "application/pdf" }) : new File([p.blob], p.name || `photo-${i + 1}.jpg`, { type: "image/jpeg" })));
       take(
         await readOldPlanAction(form).catch(
           (): SurveyDraftState => ({ status: "error", message: "The photos couldn't be sent, or their answer didn't come back. They may be too large together: remove one, or use a smaller scan. Or Farbaek may be updating: read them again in a minute." }),
@@ -244,19 +257,15 @@ export function DraftPanel(props: DraftPanelProps) {
     const added: Photo[] = [];
     for (const f of files.slice(0, room)) {
       // A scanned PDF goes as it is, within its size: the server reads it by its own bytes (stage 296).
-      if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) {
-        if (f.size > PDF_MAX) setError(`${f.name} is larger than ${PDF_MAX / 1_000_000} MB. Scan it at a lower resolution, or photograph its pages.`);
-        else added.push({ name: f.name, blob: f, url: "", pdf: true });
+      const r = await readyScan(f);
+      if (!r.ok) {
+        setError(r.why);
         continue;
       }
-      try {
-        const blob = await shrink(f);
-        const url = URL.createObjectURL(blob);
-        urls.current.push(url);
-        added.push({ name: f.name, blob, url });
-      } catch {
-        setError(`Farbaek couldn't open ${f.name}. Use a JPEG or PNG photo or scan.`);
-      }
+      const { name, blob, pdf } = r.scan;
+      const url = pdf ? "" : URL.createObjectURL(blob);
+      if (url) urls.current.push(url);
+      added.push({ name, blob, url, ...(pdf ? { pdf: true } : {}) });
     }
     setPhotos((p) => [...p, ...added].slice(0, PHOTO_MAX));
     setShrinking(false);
@@ -279,7 +288,7 @@ export function DraftPanel(props: DraftPanelProps) {
       const choices = { removed, confirmed, adopted, redraw, edits };
       const kept = keptAt !== null && (await serial(writes, () => stage(keptAt, keepReview(props.projectId, result, choices, { since: since.current, sent: true })))) === true;
       // A deploy restarts the server: a save sent while one lands fails, and the review stays as it is.
-      const r = await saveSurveyDrawingAction({ projectId: props.projectId, baseVersion: result.baseVersion, document: proposal, note }).catch(() => null);
+      const r = await sendDrawing(props.projectId, { baseVersion: result.baseVersion, document: proposal, note });
       if (r === null) {
         setUnsent(kept);
         return setError(
@@ -295,12 +304,21 @@ export function DraftPanel(props: DraftPanelProps) {
       }
       settled.current = true;
       if (keptAt) await serial(writes, () => unstage(keptAt));
-      router.push(`/app/survey/${props.projectId}?step=plan`);
+      // Figures copied from the old plan wait on this step, to be checked before anything is drawn from them.
+      router.push(newFigures ? `/app/survey/${props.projectId}?step=draft#old-plan-figures` : `/app/survey/${props.projectId}?step=plan`);
       router.refresh();
     });
   };
 
+  // Whether this read brought figures the plan doesn't keep yet, and what they came to: from the read itself, or from the record when
+  // the review was brought back without it.
+  const readFigures = proposal?.detailsRead?.figures;
+  const newFigures = Boolean(readFigures && readFigures.at !== props.document.detailsRead?.figures?.at);
+  const figuresSaid = result?.figures ? figuresSentence(result.figures) : newFigures && readFigures ? figuresSentence({ reads: readFigures.reads === 2 ? 2 : 1, ...figuresCount(readFigures), replaces: false, dropped: [], questions: [] }) : "";
+
   const discard = () => {
+    // A read that is thrown away takes its kept scans with it: none stays for a read that isn't on the plan.
+    if (result?.scansKept === true) void forgetUnusedScansAction({ projectId: props.projectId }).catch(() => null);
     settled.current = true;
     if (keptAt) void serial(writes, () => unstage(keptAt));
     setBroughtBack(false);
@@ -333,8 +351,13 @@ export function DraftPanel(props: DraftPanelProps) {
       gone.adjoining > 0 ? count(gone.adjoining, "adjoining land", "adjoining lands") : null,
     ].filter(Boolean);
     const page = preview?.sheet.pages[0];
+    // How sure each detail's read is, from tested rules, and where on which scan it was read (stage 360).
+    const trust: Map<string, Trust> = fromPhoto ? detailsTrust(proposal) : new Map();
+    const trustSaid = waitingSentence(trustCounts(items.flatMap((a) => (trust.has(a.key) && proposal.provenance[a.key]?.reviewed !== true ? [trust.get(a.key)!] : []))));
     const row = (a: AcceptedItem) => {
       const checked = proposal.provenance[a.key]?.reviewed === true;
+      const sure = trust.get(a.key);
+      const where = fromPhoto ? whereDetail(proposal, a.key) : null;
       const canEdit = fromPhoto && editableKey(a.key);
       // A title field said as its name and its words now, so a change shows at once; a label or a word as read, with its words now.
       const name = canEdit && a.key.startsWith("sheet.") ? itemLabel(a.key) : null;
@@ -375,6 +398,8 @@ export function DraftPanel(props: DraftPanelProps) {
           <span className="grid min-w-0 gap-0.5">
             <span className="break-words text-sm text-ink">{shown}</span>
             {fromPhoto && a.evidence && a.evidence !== words ? <span className="break-words text-sm text-ink-3">Read as: {a.evidence}</span> : null}
+            {where ? <span className="break-words text-sm text-ink-3">From {where.said}.</span> : null}
+            {sure && !checked && sure.level !== "sure" ? <span className="text-sm text-ink-2">{sure.why.join(" ")}</span> : null}
           </span>
           <span className="flex flex-wrap items-center gap-2">
             {canEdit ? (
@@ -382,6 +407,7 @@ export function DraftPanel(props: DraftPanelProps) {
                 <PencilSimpleIcon size={16} weight="bold" aria-hidden />
               </button>
             ) : null}
+            {sure && !checked ? <TrustBadge trust={sure} /> : null}
             {checked ? (
               <StatusBadge status="done" label="Checked" />
             ) : (
@@ -420,7 +446,27 @@ export function DraftPanel(props: DraftPanelProps) {
 
         <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
           <div className="grid content-start gap-5">
-            {groups.length === 0 ? <p className="text-sm text-ink-2">Nothing from the draft is left. Discard it, or draft again.</p> : null}
+            {groups.length === 0 ? <p className="text-sm text-ink-2">{newFigures ? "No title details are left from this read. Save it to keep the figures copied from the old plan." : "Nothing from the draft is left. Discard it, or draft again."}</p> : null}
+            {trustSaid ? <p className="text-sm text-ink">{trustSaid}</p> : null}
+            {figuresSaid ? (
+              <p className="flex items-start gap-2 text-sm text-ink-2">
+                <InfoIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-info" aria-hidden />
+                <span>
+                  {figuresSaid}
+                  {newFigures ? " Once you save, they wait on this step for you to check against the paper. Nothing is drawn from them until you say so." : ""}
+                </span>
+              </p>
+            ) : null}
+            {result.inventory ? (
+              <p className="flex items-start gap-2 text-sm text-ink-2">
+                <InfoIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-info" aria-hidden />
+                <span>
+                  {inventorySentence(result.inventory)}
+                  {result.inventory.missed ? "" : " Once you save, this step shows each line with whether the new plan has it."}
+                </span>
+              </p>
+            ) : null}
+            {result.scansKept === true ? <p className="text-sm text-ink-2">The scans are kept with this plan, so each detail can be shown where it was read.</p> : result.scansKept === false ? <p className="text-sm text-ink-2">The scans couldn&apos;t be kept this time. Everything read is here, with its words as printed.</p> : null}
             {groups.map((g) => (
               <section key={g.kind} aria-label={g.title} className="grid gap-2">
                 <h3 className="text-sm font-medium text-ink">{g.title}</h3>
@@ -544,7 +590,7 @@ export function DraftPanel(props: DraftPanelProps) {
                 <SheetSvg page={page} label="The drafted plan sheet" className="h-full w-full" />
               </div>
             ) : null}
-            <p className="text-sm text-ink-3">The sheet as it would print. Checks that stop export are on the Check step after you save.</p>
+            <p className="text-sm text-ink-3">The sheet as it would print. Checks that mark a print &ldquo;Not finished&rdquo; are on the Check step after you save.</p>
           </div>
         </div>
 
@@ -661,8 +707,24 @@ export function DraftPanel(props: DraftPanelProps) {
               }}
             />
           </label>
+          <label className="flex min-h-11 items-start gap-3 text-sm text-ink">
+            <input type="checkbox" checked={figures} disabled={running} onChange={(e) => setFigures(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" />
+            <span className="grid gap-0.5">
+              <span>Also copy its bearings, distances and extents</span>
+              <span className="text-ink-3">Copied twice and set side by side, then checked by Farbaek&apos;s own code: whether each lot closes, and its area beside the printed extent. It takes a minute or two longer.</span>
+            </span>
+          </label>
+          {props.canKeepScans ? (
+            <label className="flex min-h-11 items-start gap-3 text-sm text-ink">
+              <input type="checkbox" checked={keep} disabled={running} onChange={(e) => setKeep(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" />
+              <span className="grid gap-0.5">
+                <span>Keep the scans with this plan</span>
+                <span className="text-ink-3">Everyone in this workspace can then see where on the page each detail was read. You can remove them at any time.</span>
+              </span>
+            </label>
+          ) : null}
           <p className="text-sm text-ink-3">
-            Up to {PHOTO_MAX} photos. They&apos;re sent to {props.provider ?? "the AI provider"} to be read, and Farbaek doesn&apos;t keep them.
+            Up to {PHOTO_MAX} photos. They&apos;re sent to {props.provider ?? "the AI provider"} to be read{keep && props.canKeepScans ? "." : ", and Farbaek doesn't keep them."}
           </p>
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">

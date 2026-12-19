@@ -8,6 +8,7 @@ import { sketchFileNames } from "@/core/survey/autosurvey/sketch";
 import { START_LIMITS, notReadYet, type FileRead } from "@/core/survey/autosurvey/start";
 import { LIBRARY_LIMITS, parseCodeLibrary, type LibraryRead } from "@/core/survey/codelib";
 import { IMPORT_LIMITS } from "@/core/survey/import/delimited";
+import { WORKBOOK_LIMITS, pointSheets, readWorkbook, sheetNote, sheetSourceName } from "@/core/survey/import/workbook";
 
 /** Photos or scans of the deed or an old plan read at a time, and a scanned PDF's limits: the server's PHOTO_LIMITS (drafting.ts). */
 export const DEED_LIMITS = { photos: 6, pdfBytes: 3_000_000, totalBytes: 5_500_000 } as const;
@@ -26,10 +27,51 @@ export async function decodeSurveyText(file: Blob): Promise<{ content: string; e
 export type Upload =
   | { key: string; name: string; size: number; kind: "survey-data"; content: string; read: FileRead | null; problem: string | null; encoding: string | null; adjust: AdjustMethod | null }
   /** A field sketch, shrunk as it's added so a photo this device can't open is said at once, not after the plan exists. */
-  | { key: string; name: string; size: number; kind: "sketch"; photo: Blob | null; problem: string | null; deed?: true; pdf?: true }
+  | { key: string; name: string; size: number; kind: "sketch"; photo: Blob | null; problem: string | null; deed?: true; pdf?: true; /** Taken as an old plan or deed by `sortPhotos`, not by the surveyor's own press (stage 361). */ guessed?: true }
   | { key: string; name: string; size: number; kind: "document"; reason: string }
   /** An office code library (ADR 0237): read here to show, and again on the server. */
   | { key: string; name: string; size: number; kind: "code-library"; content: string; read: LibraryRead };
+
+/**
+ * What a photo is taken as before the surveyor says (stage 361). A field sketch is read against the survey's points, so with no
+ * survey file on the screen a photo can only be an earlier plan or a deed: it is taken as one, and its card says so. Once a survey
+ * file is there, a photo taken that way goes back to being a sketch, as every photo added beside survey data is. A photo the
+ * surveyor marked themselves is never changed. No picture is looked at here: this is only which of the two reads a photo gets.
+ */
+export function sortPhotos(list: readonly Upload[]): Upload[] {
+  if (!list.some((u) => u.kind === "survey-data")) return [...list];
+  return list.map((u) => (u.kind === "sketch" && !u.pdf && u.guessed ? { key: u.key, name: u.name, size: u.size, kind: u.kind, photo: u.photo, problem: u.problem } : u));
+}
+
+/** Photos just added, each taken as an old plan or deed when the screen holds no survey file (see `sortPhotos`). */
+export function withNewPhotos(now: readonly Upload[], added: readonly Upload[]): Upload[] {
+  const hasData = [...now, ...added].some((u) => u.kind === "survey-data");
+  const fresh = added.map((u): Upload => (u.kind === "sketch" && !u.pdf && !u.deed && u.photo && !hasData ? { ...u, deed: true, guessed: true } : u));
+  return sortPhotos([...now, ...fresh]);
+}
+
+/**
+ * An Excel workbook as the start screen's files (stage 359, ADR 0361): each sheet that could hold points is its own survey file, its
+ * cells as text, read by the same readers as a CSV and again by the server. A sheet that can't be read keeps its reason, and a
+ * workbook with no table of points says so. What is kept and sent is the text, named after the workbook and the sheet.
+ */
+export async function workbookUploads(file: File, nextKey: () => string): Promise<Upload[]> {
+  const unread = (name: string, problem: string): Upload => ({ key: nextKey(), name, size: file.size, kind: "survey-data", content: "", read: null, problem, encoding: null, adjust: null });
+  if (file.size > WORKBOOK_LIMITS.fileBytes) return [unread(file.name, `This workbook is larger than ${WORKBOOK_LIMITS.fileBytes / 1024 / 1024} MB. Keep only the sheet with this survey's points, or save that sheet as CSV.`)];
+  const book = await readWorkbook(new Uint8Array(await file.arrayBuffer()));
+  if (!book.ok) return [unread(file.name, book.problem)];
+  const sheets = pointSheets(book.sheets);
+  if (sheets.length === 0) return [unread(file.name, "No sheet of this workbook has a table of points: each row needs at least a point number, an easting and a northing.")];
+  // Sheets too narrow to hold points (a cover page, a list of notes) are left out, and said on the first sheet's card.
+  const left = book.sheets.filter((s) => s.rows > 0 && !sheets.includes(s)).map((s) => `"${s.name}"`);
+  const leftOut = left.length === 0 ? "" : left.length === 1 ? ` The sheet ${left[0]} has no row of three cells, so it holds no points and isn't read.` : ` The sheets ${left.join(", ")} have no row of three cells, so they hold no points and aren't read.`;
+  return sheets.map((s, i) => {
+    const name = sheetSourceName(file.name, s.name);
+    if (s.problem) return unread(name, s.problem);
+    if (s.csv.length > IMPORT_LIMITS.maxBytes) return unread(name, `The sheet "${s.name}" is larger than ${IMPORT_LIMITS.maxBytes / 1024 / 1024} MB as text. Keep only this survey's points on it.`);
+    return { key: nextKey(), name, size: s.csv.length, kind: "survey-data", content: s.csv, read: null, problem: null, encoding: sheetNote(s) + (i === 0 ? leftOut : ""), adjust: null };
+  });
+}
 
 /** One file as it's kept: nothing worked out from it, and nothing that couldn't be used. */
 export type KeptUpload =
@@ -82,7 +124,8 @@ export function fromKept(value: unknown, nextKey: () => string): { title: string
     const base = { key: nextKey(), name: u.name, size: u.size };
     if (u.kind === "survey-data" && str(u.content, IMPORT_LIMITS.maxBytes)) {
       const adjust = typeof u.adjust === "string" && (ADJUST_METHODS as readonly string[]).includes(u.adjust) ? (u.adjust as AdjustMethod) : null;
-      uploads.push({ ...base, kind: "survey-data", content: u.content, read: null, problem: null, encoding: str(u.encoding, 300) ? u.encoding : null, adjust });
+      // A workbook sheet's note (stage 359) is longer than an encoding's.
+      uploads.push({ ...base, kind: "survey-data", content: u.content, read: null, problem: null, encoding: str(u.encoding, 900) ? u.encoding : null, adjust });
     } else if (u.kind === "sketch" && isBlob(u.photo)) {
       // A PDF is only ever the deed (stage 296): kept without its mark, it comes back as the deed, never as a sketch.
       uploads.push({

@@ -8,21 +8,21 @@ Internal reference (ADR 0020). People never see units: they see the share of thi
 
 | Model | Input | Output | Cache write | Cache read | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Claude Haiku 5.5 | $0.10 | $0.50 | $0.125 | $0.01 | 5x for any request whose prompt is over 100K tokens |
+| Claude Haiku 5.5 | $0.10 | $0.50 | $0.125 | $0.01 | 5x for any request whose prompt is over 100K tokens. Not used since stage 368 (ADR 0377) |
 | Claude Sonnet 5.5 | $2 | $10 | $2.50 | $0.10 | |
 | Claude Opus 5.5 | $4 | $20 | $5 | $0.20 | |
 | Claude Fable 5.1 | $10 | $50 | $12.50 | $0.25 | |
 | Gemini 3.5 Flash-Lite | $0.30 | $2.50 | | $0.03 | |
 | Gemini 3.8 Flash | $1.50 | $7.50 | | $0.15 | 2027 price (doubles 2027-01-01) |
 | Gemini 4 Argon | $4 | $20 | | $0.20 | December price (doubles 2026-12-01) |
-| GPT-6 Luna | $0.10 | $0.50 | | $0.01 | Farbaek AI's default chat model (ADR 0220). Above 272K prompt tokens metered at 2x |
+| GPT-6 Luna | $0.10 | $0.50 | | $0.01 | Farbaek AI's default chat model until stage 368 (ADR 0220); now a person's own pick in Chat, and standing by for Claude (ADR 0377). Above 272K prompt tokens metered at 2x |
 | GPT-6.1 Terra | $1 | $5 | | $0.05 | Writing and pictures in chat; the second check (ADR 0121). Above 272K, 2x |
 | GPT-6.1 Sol | $2 | $10 | | $0.10 | Hard questions in chat (ADR 0220). Above 272K, 2x |
 | GPT-6 Astra | $10 | $50 | | $1 | Chat on plans with the frontier tier (ADR 0220). Above 272K, 2x |
 
 USD per million tokens, list prices retrieved 2026-10-18 (sources in `reports/AI coding platform costs and pricing.md`). A model id the rate card doesn't know is priced as Fable, so nothing is under-metered. Gemini is listed at its announced higher prices so allowances stay profitable when they land.
 
-**Live web search in chat (stage 205, ADR 0222)** has no per-search fee: SearXNG and the page reader run on Farbaek's own server. What it costs is tokens, metered like the rest of the answer: the web text the model reads (at most about 3,000 tokens on the fast tier, 6,000 on standard and 8,000 above, all reserved before the answer starts) and, for follow-up questions, one small planning call on the answering provider's fast model, reserved and settled as its own `chat` entry. A paid search provider added later would add its own fee per search here.
+**Live web search in chat (stage 205, ADR 0222)** has no per-search fee: SearXNG and the page reader run on Farbaek's own server. What it costs is tokens, metered like the rest of the answer: the web text the model reads (at most about 3,000 tokens for an everyday question, 6,000 for a hard one and 8,000 for a stronger model picked by hand, all reserved before the answer starts) and, for follow-up questions, one small planning call on the answering provider's everyday model (Claude Sonnet, ADR 0377), reserved and settled as its own `chat` entry. A paid search provider added later would add its own fee per search here.
 
 ## Allowances
 
@@ -83,9 +83,9 @@ The trial gets Pro's features with Starter's AI usage (16,070 units across the 1
 | Second check of a change | `second_check` | One model call, asked for on a proposal in review, in which a second model reads the change against its contract (ADR 0121). On OpenAI's GPT-6.1 Terra ($1 input, $0.05 cached input, $5 output per million tokens, OpenAI's pricing page, 2026-10-30) when the server has an OpenAI key, otherwise a different Claude model. Advisory; refunded if it fails or is refused. |
 | Explain or audit a task | `task_note` | One Claude call, asked for on a Learn or Audit task, that writes an explanation or an audit report of the task's contract and up to 8 of its files (ADR 0131). The plan's review model. Changes nothing in the project; refunded if it fails or is refused. |
 | Write a failure trial's test | `failure_test` | One Claude call, asked for on a change waiting for review, that writes one test simulating a failure scenario the change suggests (ADR 0135). The plan's write model. The test then runs in a disposable sandbox, counted as sandbox time. Changes nothing in the project; refunded if it fails or is refused. |
-| Draft a survey plan from your description | `survey_draft` | **Free while Survey Studio is tested** (ADR 0212): a free ledger entry, nothing drawn from the workspace, 20 a day per person. One Claude call on a Survey Studio project's Draft step that reads the surveyor's own description into lots, roads, adjoining lands and title fields (ADR 0202). Only the points the description names are sent. Nothing is saved until the surveyor saves the checked draft as a new version; refunded if it fails or is refused. |
-| Drafting assistant instruction | `survey_assist` | **Free while Survey Studio is tested** (ADR 0212): a free ledger entry, nothing drawn from the workspace, 300 a day per person. One Claude call (the fast tier, low effort) for a spoken or typed instruction on a Survey Studio project's Plan step that the assistant's local reader doesn't handle (ADR 0210). The plan goes as refs, names and point numbers, never coordinates. Nothing changes the plan until the surveyor applies it. Refunded if it fails, is refused, or nothing in the answer survives the checks; 20 a minute per person. |
-| Read an old survey plan from a photo | `survey_read` | **Free while Survey Studio is tested** (ADR 0212): a free ledger entry, nothing drawn from the workspace, 20 a day per person. One Claude call on the Draft step that reads one to three photos of an earlier plan or deed into the title fields (ADR 0202). The photos are shrunk in the browser and not stored. Nothing is saved until the surveyor saves the checked draft; refunded if it fails or is refused. |
+| Draft a survey plan from your description | `survey_draft` | **Free while Survey Studio is tested** (ADR 0212): a free ledger entry, nothing drawn from the workspace, 20 a day per person. One call to Claude Sonnet 5.5, the model every Survey Studio job uses (ADR 0376), on a Survey Studio project's Draft step that reads the surveyor's own description into lots, roads, adjoining lands and title fields (ADR 0202). Only the points the description names are sent. Nothing is saved until the surveyor saves the checked draft as a new version; refunded if it fails or is refused. |
+| Drafting assistant instruction | `survey_assist` | **Free while Survey Studio is tested** (ADR 0212): a free ledger entry, nothing drawn from the workspace, 300 a day per person. One call to Claude Sonnet 5.5 (low effort, ADR 0376) for a spoken or typed instruction on a Survey Studio project's Plan step that the assistant's local reader doesn't handle (ADR 0210). The plan goes as refs, names and point numbers, never coordinates. Nothing changes the plan until the surveyor applies it. Refunded if it fails, is refused, or nothing in the answer survives the checks; 20 a minute per person. |
+| Read an old survey plan from a photo | `survey_read` | **Free while Survey Studio is tested** (ADR 0212): a free ledger entry, nothing drawn from the workspace, 20 a day per person. Calls to Claude Sonnet 5.5 (ADR 0376) on the Draft step or in the assistant that read one to three photos of an earlier plan or deed into the title fields (ADR 0202). The photos are shrunk in the browser and not stored. Nothing is saved until the surveyor saves the checked draft; refunded if it fails or is refused. |
 
 ## A run's own cap (ADR 0040)
 

@@ -222,84 +222,89 @@ export function Sidebar({
         </div>
       </div>
 
-      <div className="mt-3 px-3">
-        {/* The places, as every frame lists them (stage 287, ADR 0295). The pictures page has its own row below, so it isn't "Chat". */}
-        {/* Home and the four spaces as rows, the rest as a strip of icons: the conversations below keep their room. */}
-        <PlacesNav more rows={5} onNavigate={onNavigate} lit={(item, path) => (item.href === "/app/chat" && path === "/app/chat/images" ? false : undefined)} />
-      </div>
-
-      <div className="mt-3 grid gap-0.5 px-3">
-        <Link
-          href="/app/chat/images"
-          onClick={onNavigate}
-          aria-current={pathname === "/app/chat/images" ? "page" : undefined}
-          className="flex min-h-10 items-center gap-3 rounded-full px-3.5 text-sm text-ink hover:bg-surface aria-[current=page]:bg-surface aria-[current=page]:shadow-e1 pointer-coarse:min-h-12 max-md:text-base max-md:font-medium"
-        >
-          <ImagesIcon size={20} weight="bold" className="shrink-0 max-md:size-6" aria-hidden /> Pictures from chats
-        </Link>
-        {view === "archived" ? (
-          <button type="button" onClick={() => setView("recent")} className="flex min-h-10 items-center gap-3 rounded-full px-3.5 text-left text-sm text-ink hover:bg-surface pointer-coarse:min-h-12 max-md:text-base max-md:font-medium">
-            <ArrowLeftIcon size={20} weight="bold" className="shrink-0 max-md:size-6" aria-hidden /> Back to your chats
-          </button>
-        ) : (
-          <button type="button" onClick={() => void openArchived()} className="flex min-h-10 items-center gap-3 rounded-full px-3.5 text-left text-sm text-ink hover:bg-surface pointer-coarse:min-h-12 max-md:text-base max-md:font-medium">
-            <ArchiveIcon size={20} weight="bold" className="shrink-0 max-md:size-6" aria-hidden /> Archived
-          </button>
-        )}
-      </div>
-
-      {projectsWithChats.length > 0 && view === "recent" ? (
-        <div className="mt-3 px-3">
-          <p className="px-3.5 pb-1 text-xs font-medium text-ink-3">Projects</p>
-          <div className="flex flex-wrap gap-1.5 px-2">
-            {projectsWithChats.slice(0, 8).map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={project === p.id}
-                onClick={() => setProject(project === p.id ? null : p.id)}
-                className="tap inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-xs font-medium text-ink-2 hover:border-line-2 aria-pressed:border-accent aria-pressed:text-accent"
-              >
-                <FolderSimpleIcon size={14} weight="bold" aria-hidden />
-                <span className="truncate">{p.name}</span>
-              </button>
-            ))}
-          </div>
+      {/* On a tall window the chats scroll under the places, which stay. On a shorter one (a laptop, a small phone, a phone held
+          sideways) that would leave the chats no room, so the places and the chats scroll as one, and the account below is
+          always in view (stage 370). */}
+      <div className="chat-more-below mt-3 flex min-h-0 flex-1 flex-col [@media(max-height:54rem)]:block [@media(max-height:54rem)]:overflow-y-auto [@media(max-height:54rem)]:overscroll-contain [scrollbar-width:thin]">
+        <div className="px-3">
+          {/* The places, as every frame lists them (stage 287, ADR 0295). The pictures page has its own row below, so it isn't "Chat". */}
+          {/* Home and the four spaces as rows, the rest as a strip of icons: the conversations below keep their room. */}
+          <PlacesNav more rows={5} onNavigate={onNavigate} lit={(item, path) => (item.href === "/app/chat" && path === "/app/chat/images" ? false : undefined)} />
         </div>
-      ) : null}
 
-      <div className="mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 [scrollbar-width:thin]">
-        {view === "archived" && archived === null && !chat.demo ? <p className="px-3.5 py-2 text-sm text-ink-3">Reading archived chats…</p> : null}
-        {pinned.length > 0 ? <Group label="Pinned" items={pinned} active={pathname} onNavigate={onNavigate} onMove={setMoving} archivedView={false} /> : null}
-        {groups.map((g) => (
-          <Group key={g.label} label={g.label} items={g.items} active={pathname} onNavigate={onNavigate} onMove={setMoving} archivedView={view === "archived"} />
-        ))}
-        {matches.length > 0 ? (
-          <div className="mt-3">
-            <p className="px-3.5 pb-1 text-xs font-medium text-ink-3">In messages</p>
-            <ul className="grid gap-0.5">
-              {matches.map((m) => {
-                const c = [...chat.conversations, ...(found?.chats ?? [])].find((x) => x.id === m.conversationId);
-                return (
-                  <li key={m.conversationId}>
-                    <Link href={`/app/chat/${m.conversationId}`} onClick={onNavigate} className="block rounded-sm px-3.5 py-2 hover:bg-surface">
-                      <span className="block truncate text-sm text-ink">{c?.title ?? "A chat"}</span>
-                      <span className="line-clamp-2 text-xs text-ink-3">{m.snippet}</span>
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
+        <div className="mt-3 grid gap-0.5 px-3">
+          <Link
+            href="/app/chat/images"
+            onClick={onNavigate}
+            aria-current={pathname === "/app/chat/images" ? "page" : undefined}
+            className="flex min-h-10 items-center gap-3 rounded-full px-3.5 text-sm text-ink hover:bg-surface aria-[current=page]:bg-surface aria-[current=page]:shadow-e1 pointer-coarse:min-h-12 max-md:text-base max-md:font-medium"
+          >
+            <ImagesIcon size={20} weight="bold" className="shrink-0 max-md:size-6" aria-hidden /> Pictures from chats
+          </Link>
+          {view === "archived" ? (
+            <button type="button" onClick={() => setView("recent")} className="flex min-h-10 items-center gap-3 rounded-full px-3.5 text-left text-sm text-ink hover:bg-surface pointer-coarse:min-h-12 max-md:text-base max-md:font-medium">
+              <ArrowLeftIcon size={20} weight="bold" className="shrink-0 max-md:size-6" aria-hidden /> Back to your chats
+            </button>
+          ) : (
+            <button type="button" onClick={() => void openArchived()} className="flex min-h-10 items-center gap-3 rounded-full px-3.5 text-left text-sm text-ink hover:bg-surface pointer-coarse:min-h-12 max-md:text-base max-md:font-medium">
+              <ArchiveIcon size={20} weight="bold" className="shrink-0 max-md:size-6" aria-hidden /> Archived
+            </button>
+          )}
+        </div>
+
+        {projectsWithChats.length > 0 && view === "recent" ? (
+          <div className="mt-3 px-3">
+            <p className="px-3.5 pb-1 text-xs font-medium text-ink-3">Projects</p>
+            <div className="flex flex-wrap gap-1.5 px-2">
+              {projectsWithChats.slice(0, 8).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-pressed={project === p.id}
+                  onClick={() => setProject(project === p.id ? null : p.id)}
+                  className="tap inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-xs font-medium text-ink-2 hover:border-line-2 aria-pressed:border-accent aria-pressed:text-accent"
+                >
+                  <FolderSimpleIcon size={14} weight="bold" aria-hidden />
+                  <span className="truncate">{p.name}</span>
+                </button>
+              ))}
+            </div>
           </div>
         ) : null}
-        {list.length === 0 && !(view === "archived" && archived === null && !chat.demo) ? (
-          <p className="px-3.5 py-3 text-sm leading-relaxed text-ink-3">{q ? "No chats match those words." : view === "archived" ? "Nothing is archived. Archived chats wait here, out of the way." : "Your chats will show here."}</p>
-        ) : null}
-        {view === "recent" && !q && !project && !moreDone && !chat.demo ? (
-          <button type="button" onClick={() => void loadMore()} disabled={loadingMore} className={buttonClasses("ghost", "sm", "mt-2 w-full")}>
-            {loadingMore ? "Reading older chats…" : "Show older chats"}
-          </button>
-        ) : null}
+
+        <div className="mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 [scrollbar-width:thin] [@media(max-height:54rem)]:overflow-visible">
+          {view === "archived" && archived === null && !chat.demo ? <p className="px-3.5 py-2 text-sm text-ink-3">Reading archived chats…</p> : null}
+          {pinned.length > 0 ? <Group label="Pinned" items={pinned} active={pathname} onNavigate={onNavigate} onMove={setMoving} archivedView={false} /> : null}
+          {groups.map((g) => (
+            <Group key={g.label} label={g.label} items={g.items} active={pathname} onNavigate={onNavigate} onMove={setMoving} archivedView={view === "archived"} />
+          ))}
+          {matches.length > 0 ? (
+            <div className="mt-3">
+              <p className="px-3.5 pb-1 text-xs font-medium text-ink-3">In messages</p>
+              <ul className="grid gap-0.5">
+                {matches.map((m) => {
+                  const c = [...chat.conversations, ...(found?.chats ?? [])].find((x) => x.id === m.conversationId);
+                  return (
+                    <li key={m.conversationId}>
+                      <Link href={`/app/chat/${m.conversationId}`} onClick={onNavigate} className="block rounded-sm px-3.5 py-2 hover:bg-surface">
+                        <span className="block truncate text-sm text-ink">{c?.title ?? "A chat"}</span>
+                        <span className="line-clamp-2 text-xs text-ink-3">{m.snippet}</span>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
+          {list.length === 0 && !(view === "archived" && archived === null && !chat.demo) ? (
+            <p className="px-3.5 py-3 text-sm leading-relaxed text-ink-3">{q ? "No chats match those words." : view === "archived" ? "Nothing is archived. Archived chats wait here, out of the way." : "Your chats will show here."}</p>
+          ) : null}
+          {view === "recent" && !q && !project && !moreDone && !chat.demo ? (
+            <button type="button" onClick={() => void loadMore()} disabled={loadingMore} className={buttonClasses("ghost", "sm", "mt-2 w-full")}>
+              {loadingMore ? "Reading older chats…" : "Show older chats"}
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <div className="border-t border-line px-3 py-3">

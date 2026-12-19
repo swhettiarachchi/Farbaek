@@ -27,7 +27,8 @@ function onPage(ctx: DrawCtx, at: Pick<SurveyPoint, "e" | "n">, de: number, dn: 
 
 /** A clitch's stroke on the page and the layer it's drawn on, or null when its line or well isn't there to draw it on. */
 export function clitchOnPage(ctx: DrawCtx, c: Clitch): { points: Page[]; layer: LayerId } | null {
-  const h = clitchHalfHeight(ctx.sizes.small, c);
+  // A symbol, not lettering: it keeps the template's measure when the drawing's words are made larger or smaller (ADR 0363).
+  const h = clitchHalfHeight(ctx.markSize ?? ctx.sizes.small, c);
   if (onWell(c)) {
     const p = ctx.byId.get(c.point);
     if (!p) return null;

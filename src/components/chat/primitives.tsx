@@ -8,6 +8,7 @@
 import { CheckCircleIcon, WarningCircleIcon, XIcon, type Icon } from "@/components/icons";
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { placeMenu, type MenuPlace } from "./menu-place";
 
 const noSubscribe = () => () => {};
 
@@ -88,11 +89,12 @@ export interface MenuItem {
 
 /**
  * A menu button and its list. The list is placed on the page (not inside the button's scrolling parent), beside the button, and
- * flips above it when there isn't room below. Arrow keys move through it, Escape closes it and focus returns to the button.
+ * flips above it when there isn't room below. It is never taller than the room it opens into, so its first row can always be
+ * reached. Arrow keys move through it, Escape closes it and focus returns to the button.
  */
 export function Menu({ label, trigger, items, align = "end", children }: { label: string; trigger: (props: { ref: React.Ref<HTMLButtonElement>; open: boolean; toggle: () => void; id: string }) => ReactNode; items?: MenuItem[]; align?: "start" | "end"; children?: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const [place, setPlace] = useState<{ top: number | null; bottom: number | null; left: number; host: Element } | null>(null);
+  const [place, setPlace] = useState<(MenuPlace & { host: Element }) | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const id = useId();
@@ -101,7 +103,7 @@ export function Menu({ label, trigger, items, align = "end", children }: { label
     if (refocus) button.current?.focus();
   }, []);
 
-  /** Opens beside the button, placed from where the button is now; flips above it when there isn't room below. */
+  /** Opens beside the button, placed and sized from where the button is now (`placeMenu`). */
   const toggle = useCallback(() => {
     if (open) {
       setOpen(false);
@@ -109,19 +111,12 @@ export function Menu({ label, trigger, items, align = "end", children }: { label
     }
     const r = button.current?.getBoundingClientRect();
     if (!r) return;
-    const width = 256;
-    const below = window.innerHeight - r.bottom;
-    const up = below < 280 && r.top > below;
-    const left = align === "end" ? Math.max(8, Math.min(window.innerWidth - width - 8, r.right - width)) : Math.max(8, Math.min(window.innerWidth - width - 8, r.left));
     // Inside an open dialog (the phone drawer), the menu has to live in the dialog too: everything outside it is inert.
     const host = button.current?.closest("dialog[open]") ?? document.querySelector(".chat-root") ?? document.body;
     // A frame with a transform (the chat's root while the iPhone keyboard is open) is where "fixed" counts from.
     const frame = getComputedStyle(host).transform !== "none" ? host.getBoundingClientRect() : null;
-    const dy = frame?.top ?? 0;
-    const dx = frame?.left ?? 0;
-    const bottomEdge = frame ? frame.bottom : window.innerHeight;
     // A menu that opens upward is placed by its bottom edge (its opening animation owns the transform).
-    setPlace({ top: up ? null : r.bottom + 6 - dy, bottom: up ? bottomEdge - r.top + 6 : null, left: left - dx, host });
+    setPlace({ ...placeMenu({ button: r, screen: { width: window.innerWidth, height: window.innerHeight }, frame, align }), host });
     setOpen(true);
   }, [open, align]);
 
@@ -174,8 +169,8 @@ export function Menu({ label, trigger, items, align = "end", children }: { label
               role="menu"
               aria-label={label}
               onKeyDown={onKeyDown}
-              style={{ top: place.top ?? undefined, bottom: place.bottom ?? undefined, left: place.left, maxHeight: `calc(100dvh - 1rem)` }}
-              className="fixed z-[60] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-md border border-line bg-surface p-1.5 text-ink shadow-e3 motion-safe:animate-[chat-pop_160ms_cubic-bezier(0.16,1,0.3,1)_both]"
+              style={{ top: place.top ?? undefined, bottom: place.bottom ?? undefined, left: place.left, maxHeight: `calc(${place.room}px - env(safe-area-inset-${place.top === null ? "top" : "bottom"}, 0px))` }}
+              className="fixed z-[60] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-md border border-line bg-surface p-1.5 text-ink shadow-e3 motion-safe:animate-[chat-pop_160ms_cubic-bezier(0.16,1,0.3,1)_both]"
             >
               {children
                 ? <MenuClose.Provider value={close}>{children}</MenuClose.Provider>

@@ -101,11 +101,10 @@ describe("chat models", () => {
     expect(options.find((o) => o.id === "gpt-6.1-terra")?.unavailable).toBe("OpenAI isn't connected on this server yet.");
   });
 
-  it("lists GPT-6 Luna first after Auto, and every model a plan's tier includes (stage 203)", () => {
+  it("lists Claude Sonnet first after Auto, then every other model a person can pick, and no Haiku (stage 368)", () => {
     const options = chatModelOptions({ plan: trial, claude: true, openai: true });
-    expect(options.map((o) => o.id).slice(0, 3)).toEqual(["auto", "gpt-6-luna", "claude-haiku-5-5"]);
-    expect(options[0]!.about).toContain("GPT-6 Luna first");
-    for (const id of ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "claude-opus-5-5", "claude-fable-5-1"]) expect(options.some((o) => o.id === id)).toBe(true);
+    expect(options.map((o) => o.id)).toEqual(["auto", "claude-sonnet-5-5", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol", "claude-opus-5-5", "claude-fable-5-1", "gpt-6-astra"]);
+    expect(options[0]!.about).toBe("Claude Sonnet 5.5 for every question, with more thinking when one needs it.");
   });
 
   it("says the real reason on a workspace's own Claude key, and words Auto from what's connected", () => {
@@ -113,12 +112,15 @@ describe("chat models", () => {
     expect(own.find((o) => o.id === "gpt-6-luna")!.unavailable).toBe("This workspace answers on its own Claude key.");
     expect(own[0]!.about).toMatch(/^Claude/);
     expect(chatModelOptions({ plan: trial, claude: true, openai: false })[0]!.about).toMatch(/^Claude/);
+    // Where Claude isn't connected, Auto really is OpenAI's, and says so.
+    expect(chatModelOptions({ plan: trial, claude: false, openai: true })[0]!.about).toMatch(/^GPT-6 Luna first/);
   });
 
-  it("offers Free its fast models only, and says why the others aren't", () => {
+  it("offers Free Sonnet, as every plan, and GPT-6 Luna, and says why the others aren't", () => {
     const free = chatModelOptions({ plan: { ...trial, planId: "free" } as typeof trial, claude: true, openai: true });
     expect(free.find((o) => o.id === "gpt-6-luna")!.unavailable).toBeNull();
-    expect(free.find((o) => o.id === "claude-haiku-5-5")!.unavailable).toBeNull();
+    expect(free.find((o) => o.id === "claude-sonnet-5-5")!.unavailable).toBeNull();
+    expect(free.find((o) => o.id === "claude-opus-5-5")!.unavailable).toBe("Included in paid plans.");
     expect(free.find((o) => o.id === "gpt-6.1-sol")!.unavailable).toBe("Included in paid plans.");
   });
 });

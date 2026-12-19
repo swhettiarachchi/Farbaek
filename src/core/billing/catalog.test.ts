@@ -3,7 +3,7 @@ import { ECONOMICS, allowanceFor, costBudgetUsd, sessionsGuide } from "./allowan
 import { BILLABLE_PLANS, PLANS, PLAN_ORDER, SELF_SERVE_PLANS, TRIAL, YEARLY_PLAN_IDS, chargeCents, chargeLine, cheapestPlanWithFeature, formatUsd, getPlan, isLight, isYearly, yearlyVersionOf, planAllowance, planSessionsGuide, priceWords } from "./catalog";
 import { isPaidPlanId as isPaidPlan } from "./provider-state";
 import { topupSharePercent, topupUnits } from "./topups";
-import { USD_PER_UNIT, costUsd, sampleSessionUnits } from "./rate-card";
+import { USD_PER_UNIT, costUsd, rateFor, sampleSessionUnits } from "./rate-card";
 
 describe("plan catalog", () => {
   it("has the owner's prices, with Lite and Maker monthly first and also yearly", () => {
@@ -108,6 +108,9 @@ describe("plan catalog", () => {
     expect(sampleSessionUnits("claude-sonnet-5-5") * USD_PER_UNIT).toBeCloseTo(0.357, 2);
     expect(sampleSessionUnits("claude-haiku-5-5") * USD_PER_UNIT).toBeCloseTo(0.024, 3);
     expect(costUsd("claude-opus-5-5", { inputTokens: 1_000_000, outputTokens: 0 })).toBe(4);
+    // Sonnet 5 answers what Sonnet 5.5 declined, at its own price, and never takes a Sonnet 5.5 id for its own.
+    for (const id of ["claude-sonnet-5", "claude-sonnet-5-20260630"]) expect(rateFor(id).id, id).toBe("claude-sonnet-5");
+    for (const id of ["claude-sonnet-5-5", "claude-sonnet-5-5-20260901"]) expect(rateFor(id).id, id).toBe("claude-sonnet-5-5");
     expect(costUsd("unknown-model", { inputTokens: 1_000_000, outputTokens: 0 })).toBe(10);
     expect(costUsd("claude-haiku-5-5", { inputTokens: 120_000, outputTokens: 0 })).toBeCloseTo(0.06, 5);
   });

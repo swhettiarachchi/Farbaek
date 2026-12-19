@@ -29,6 +29,7 @@ import { TOUCH_TOLERANCE_M } from "../geometry";
 import { clearOfLines, landAt } from "../sheet/number-place";
 import { fmt, formatArp, roundTo, toArp } from "../units";
 import { SURVEY_ENGINE_VERSION } from "../version";
+import { ownPointIds } from "../sheet/own-points";
 import { placedAt, placedWords, shownPlaced } from "../sheet/placed";
 import { glyphParts, librarySymbol, UNKNOWN_PARTS } from "../symbols/library";
 
@@ -206,8 +207,8 @@ export function writeDxf(input: DxfInput): string {
     }
     const [ce, cn] = [p.e + s.e * h(4), p.n + s.n * h(4)];
     // Two lines, each centred: the number above (baseline 0.4 mm over the middle), the code under it (its top 0.4 mm under the middle).
-    text("POINT_NUMBERS", ce, code ? cn + h(0.4) : cn - h(2.2) * 0.35, p.pointId, h(2.2));
-    if (code) text("BOUNDARY_MARKS", ce, cn - h(0.4) - h(1.9) * 0.7, code, h(1.9));
+    text("POINT_NUMBERS", ce, code ? cn + h(0.4) : cn - h(2.2) * lettering * 0.35, p.pointId, h(2.2));
+    if (code) text("BOUNDARY_MARKS", ce, cn - h(0.4) - h(1.9) * lettering * 0.7, code, h(1.9));
     return Boolean(code);
   };
   const entities: ((w: Writer) => void)[] = [];
@@ -243,7 +244,12 @@ export function writeDxf(input: DxfInput): string {
   };
   const all: { e: number; n: number }[] = [];
 
-  const text = (layer: LayerId, x: number, y: number, s: string, height: number, rotation = 0, centred = true) => {
+  // The plan's lettering size (stage 359, ADR 0363): the drawing's words in the DXF are as tall as the sheet letters them, and
+  // what places one word against another, or a word clear of its line, is measured from that height. Symbols, the lines and the
+  // notes under the drawing (`plain`) keep their sizes.
+  const lettering = doc.settings.textScale ?? 1;
+  const text = (layer: LayerId, x: number, y: number, s: string, paperHeight: number, rotation = 0, centred = true, plain = false) => {
+    const height = plain ? paperHeight : paperHeight * lettering;
     entities.push((w) => {
       w.pair(0, "TEXT");
       w.pair(8, layer);
@@ -367,16 +373,20 @@ export function writeDxf(input: DxfInput): string {
       // On the lot's own side of the leg, so where one lot's corner rests on another's leg the two labels don't overlap.
       const len = Math.hypot(leg.to.e - leg.from.e, leg.to.n - leg.from.n) || 1;
       const inward = parcel.clockwise ? 1 : -1;
-      const ox = ((leg.to.n - leg.from.n) / len) * h(1.8) * inward;
-      const oy = (-(leg.to.e - leg.from.e) / len) * h(1.8) * inward;
+      // The words' middle, their half height and 0.7 mm clear of the leg: 1.8 mm at the standard size.
+      const clear = h(1.8) + (h(2.2) * (lettering - 1)) / 2;
+      const ox = ((leg.to.n - leg.from.n) / len) * clear * inward;
+      const oy = (-(leg.to.e - leg.from.e) / len) * clear * inward;
       text("DIMENSIONS", (leg.from.e + leg.to.e) / 2 + ox, (leg.from.n + leg.to.n) / 2 + oy, label, h(2.2), angle);
     });
     // The lot letters left off the drawing (stage 259) are left off the DXF too, as the sheet shows it.
     if (parcel.vertices.length >= 3 && parcel.crossings.length === 0 && r.lot.label.trim() && doc.settings.noLotLetters !== true) {
       const { label, sup } = r.lot;
-      text("LOT_TEXT", parcel.labelAt.e, parcel.labelAt.n + h(2), `Lot ${label}`, h(3.2));
-      if (sup) text("LOT_TEXT", parcel.labelAt.e + h(3.2) * 0.62 * (`Lot ${label}`.length / 2 + 0.6), parcel.labelAt.n + h(2) + h(3.2) * 0.42, sup, h(2), 0, false);
-      text("LOT_TEXT", parcel.labelAt.e, parcel.labelAt.n - h(2), formatArp(toArp(parcel.areaM2, doc.settings.perchDecimals)), h(2.4));
+      // The lot's name over its extent, and the raised letter after the name: each placed from the heights as lettered.
+      const [up, tall] = [h(2) * lettering, h(3.2) * lettering];
+      text("LOT_TEXT", parcel.labelAt.e, parcel.labelAt.n + up, `Lot ${label}`, h(3.2));
+      if (sup) text("LOT_TEXT", parcel.labelAt.e + tall * 0.62 * (`Lot ${label}`.length / 2 + 0.6), parcel.labelAt.n + up + tall * 0.42, sup, h(2), 0, false);
+      text("LOT_TEXT", parcel.labelAt.e, parcel.labelAt.n - up, formatArp(toArp(parcel.areaM2, doc.settings.perchDecimals)), h(2.4));
     }
   }
 
@@ -446,9 +456,9 @@ export function writeDxf(input: DxfInput): string {
         w.pair(0, "TEXT");
         w.pair(8, "SYMBOL_WORDS");
         w.pair(10, num(at.e + h((entry ? entry.r : 1.5) * s.size + 0.8)));
-        w.pair(20, num(at.n - h(1.9) * 0.35));
+        w.pair(20, num(at.n - h(1.9) * lettering * 0.35));
         w.pair(30, "0.0");
-        w.pair(40, num(h(1.9), 3));
+        w.pair(40, num(h(1.9) * lettering, 3));
         w.pair(1, dxfText(words));
       });
   }
@@ -480,11 +490,32 @@ export function writeDxf(input: DxfInput): string {
           w.pair(10, num(p.e + h(1)));
           w.pair(20, num(p.n + h(1) - k * h(2.2)));
           w.pair(30, "0.0");
+          // A checking aid, not the plan's lettering: the sheet keeps these at the template's size too.
           w.pair(40, num(h(1.9), 3));
           w.pair(1, dxfText(s));
         }),
       );
     }
+  }
+
+  // Points the surveyor added by themselves (stage 365): a POINT and its name, on layers of their own, so none is taken for a surveyed one.
+  const ownPoints = [...ownPointIds(doc)].flatMap((id) => byId.get(id) ?? []);
+  for (const p of ownPoints) {
+    all.push(p);
+    entities.push((w) => {
+      w.pair(0, "POINT");
+      w.pair(8, "DRAWN_POINTS");
+      w.pair(10, num(p.e));
+      w.pair(20, num(p.n));
+      w.pair(30, "0.0");
+      w.pair(0, "TEXT");
+      w.pair(8, "DRAWN_NAMES");
+      w.pair(10, num(p.e + h(1)));
+      w.pair(20, num(p.n + h(1)));
+      w.pair(30, "0.0");
+      w.pair(40, num(h(1.9) * lettering, 3));
+      w.pair(1, dxfText(p.pointId));
+    });
   }
 
   // Words the surveyor wrote on the plan (stage 255): on the Text layer, at the point or the middle of the line, turned to read along it.
@@ -522,7 +553,7 @@ export function writeDxf(input: DxfInput): string {
     const away = Math.sign(d.offset || 1);
     const rad = (turn * Math.PI) / 180;
     const facesOut = (-Math.sin(rad) * lx + Math.cos(rad) * ly) * away >= 0;
-    const out = (facesOut ? h(1.2) : h(1.2) + h(1.9)) * away;
+    const out = (facesOut ? h(1.2) : h(1.2) + h(1.9) * lettering) * away;
     text("DIMENSIONS", (a2.e + b2.e) / 2 + lx * out, (a2.n + b2.n) / 2 + ly * out, fmt(len, doc.settings.distanceDecimals), h(1.9), turn);
   }
 
@@ -540,7 +571,7 @@ export function writeDxf(input: DxfInput): string {
     let turn = (Math.atan2(ob.n - oa.n, ob.e - oa.e) * 180) / Math.PI;
     if (turn > 90) turn -= 180;
     if (turn <= -90) turn += 180;
-    const off = h(1.1) + h(DXF_SMALL_MM) / 2;
+    const off = h(1.1) + (h(DXF_SMALL_MM) * lettering) / 2;
     text("BOUNDARY", mo.e + (dx / dl) * off, mo.n + (dy / dl) * off, st.label.trim(), h(DXF_SMALL_MM), turn);
   }
 
@@ -636,7 +667,7 @@ export function writeDxf(input: DxfInput): string {
     `Bearings: whole-circle from grid north. Text sized for 1:${input.scale}. ${SURVEY_ENGINE_VERSION}.`,
     input.status,
   ];
-  notes.forEach((n, i) => text("TEXT", ext.minE, ext.minN - h(8) - i * h(3.5), n, h(2), 0, false));
+  notes.forEach((n, i) => text("TEXT", ext.minE, ext.minN - h(8) - i * h(3.5), n, h(2), 0, false, true));
 
   const w = new Writer();
   w.pair(0, "SECTION");
@@ -691,6 +722,8 @@ export function writeDxf(input: DxfInput): string {
     : [];
   // The placed symbols' two layers (stage 346), while any is drawn.
   const symbolLayers = placed.length > 0 ? ["SYMBOLS", "SYMBOL_WORDS"] : [];
+  // The points drawn by hand (stage 365), while any is drawn: off when the sheet's own points or their numbers are.
+  if (ownPoints.length > 0) fieldLayers.push({ name: "DRAWN_POINTS", on: doc.layers.POINTS.visible }, { name: "DRAWN_NAMES", on: doc.layers.POINT_NUMBERS.visible });
   w.pair(70, layers.length + 1 + fieldLayers.length + symbolLayers.length);
   w.pair(0, "LAYER");
   w.pair(2, "0");

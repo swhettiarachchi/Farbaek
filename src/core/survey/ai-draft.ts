@@ -21,9 +21,44 @@
  * anything is shown, and the document is validated again on save.
  */
 import { z } from "zod";
-import { DEFAULT_STATEMENT, DETAIL_SIDES, emptySheetFields, legIndex, pruneProvenance, type Adjoining, type Lot, type ProvenanceSource, type Road, type SurveyDocument } from "./document";
+import { DEFAULT_STATEMENT, READ_SOURCES_MAX, READ_TRACE_MAX, type ReadSource, DETAIL_SIDES, emptySheetFields, legIndex, pruneProvenance, type Adjoining, type Lot, type ProvenanceSource, type Road, type SurveyDocument } from "./document";
 import { computeParcel, type SurveyPoint } from "./parcel";
 import { PLACED_KINDS, placeDetails, type PlacedDetail } from "./autosurvey/details-placement";
+import { CLARITY, numberSaid, PAGE_PARTS, type Clarity, type PagePart } from "./oldplan/figures";
+
+/**
+ * Where on the scans the reader saw an item (stage 360, ADR 0367): asked of a photo read only, and optional, so an answer without
+ * it is still a whole answer. Figures as text, like every other count the reader gives.
+ */
+const SEEN = {
+  file: z.string().optional().describe("Which of the files you were given shows it, as a figure: 1 for the first"),
+  page: z.string().optional().describe("The page of that file, as a figure: 1 for a photo"),
+  part: z.enum(PAGE_PARTS).optional().describe("Where on that page it is"),
+  clear: z.enum(CLARITY).optional().describe("clear: every character is plain to see; partly: a character is faint, smudged or could be another; unclear: you can't be sure of it"),
+} as const;
+
+/**
+ * A read's scans joined to the plan's list, once each by the hash of their bytes: the list, and where each scan that was sent sits in
+ * it, counted from 0 (-1 when the list is full and the scan isn't in it).
+ */
+export function placeSources(before: readonly ReadSource[], sent: readonly ReadSource[]): { sources: ReadSource[]; place: number[] } {
+  const sources: ReadSource[] = [...before];
+  const place: number[] = [];
+  for (const s of sent) {
+    let at = sources.findIndex((x) => x.sha256 === s.sha256);
+    if (at < 0 && sources.length < READ_SOURCES_MAX) at = sources.push({ ...s }) - 1;
+    place.push(at);
+  }
+  return { sources, place };
+}
+
+/** Where an accepted item was read: the source counted from 1 in the plan's list of scans, its page, the part of the page, and how clearly. */
+export interface ItemSource {
+  file: number;
+  page: number;
+  part: PagePart;
+  clear: Clarity;
+}
 
 /** The title fields the assistant may fill, by name. Values are text as written. */
 export const DRAFT_FIELDS = [
@@ -93,7 +128,7 @@ export const DraftOutputSchema = z.object({
       evidence: z.string(),
     }),
   ),
-  fields: z.array(z.object({ field: z.enum(DRAFT_FIELDS), value: z.string(), evidence: z.string() })),
+  fields: z.array(z.object({ field: z.enum(DRAFT_FIELDS), value: z.string(), evidence: z.string(), ...SEEN })),
   notes: z.array(z.object({ text: z.string(), evidence: z.string() })),
   questions: z.array(z.string()).describe("What the brief doesn't say that the plan needs, as short questions to the surveyor"),
   placed: z
@@ -104,6 +139,7 @@ export const DraftOutputSchema = z.object({
         side: z.enum(DETAIL_SIDES).describe("Where it is round the land by the old plan's north arrow, inside it, or unsure"),
         order: z.string().describe("Its place along that side going clockwise round the land, as a figure (1 first), or empty when the old plan doesn't show it"),
         evidence: z.string().describe("What you read, as printed, in its own language"),
+        ...SEEN,
       }),
     )
     .optional()
@@ -124,6 +160,36 @@ export const DraftOutputSchema = z.object({
 });
 export type DraftOutput = z.infer<typeof DraftOutputSchema>;
 
+/*
+ * What is asked of the model (stage 364, ADR 0372): the same answer in two smaller forms, every part required, because Claude refuses a
+ * form that grows too large when it compiles it. The one form for both, with its optional parts, was refused from 2026-12-17 to
+ * 2026-12-19, so nothing was read from an old plan. Each is measured in src/server/ai/answer-format.test.ts.
+ */
+const whole = DraftOutputSchema.shape;
+const SEEN_ALWAYS = { file: SEEN.file.unwrap(), page: SEEN.page.unwrap(), part: SEEN.part.unwrap(), clear: SEEN.clear.unwrap() };
+
+/** A brief's answer: what the surveyor described, with nothing that only a photo can give. */
+export const BriefAnswerSchema = z.object({
+  lots: whole.lots,
+  roads: whole.roads,
+  adjoining: whole.adjoining,
+  fields: z.array(whole.fields.element.omit({ file: true, page: true, part: true, clear: true })),
+  notes: whole.notes,
+  questions: whole.questions,
+});
+
+/** A photo's answer: the title's fields, what the drawing shows and the plan it cites. Lots and roads by point number aren't asked for: they are another survey's. */
+export const ReadAnswerSchema = z.object({
+  fields: z.array(whole.fields.element.extend(SEEN_ALWAYS)),
+  placed: z.array(whole.placed.unwrap().element.extend(SEEN_ALWAYS)),
+  legend: whole.legend.unwrap(),
+  cited: whole.cited.unwrap().describe("Only when an old plan's own title says it was itself a resurvey of an earlier plan: that earlier plan and the old plan's own lot. Every part empty otherwise"),
+  questions: whole.questions,
+});
+
+/** A photo's answer as a whole one. */
+export const fromReadAnswer = (a: z.infer<typeof ReadAnswerSchema>): DraftOutput => ({ lots: [], roads: [], adjoining: [], notes: [], ...a });
+
 export interface AcceptedItem {
   /** The provenance key: "lot:<id>", "road:<id>", "adjoining:<id>", "sheet.<field>", "notes". */
   key: string;
@@ -131,6 +197,8 @@ export interface AcceptedItem {
   label: string;
   /** What the reader read for it, as printed (stage 350): a name spelled in English letters can be checked against its original. */
   evidence?: string;
+  /** Where it was read (stage 360), when the reader said and the scan is one the plan lists. */
+  source?: ItemSource;
 }
 
 export interface DraftResult {
@@ -199,20 +267,36 @@ export function rawTokens(s: string): string[] {
     .filter(Boolean);
 }
 
-/** A whole calendar date written dd.mm.yyyy, dd/mm/yyyy, dd-mm-yyyy or yyyy-mm-dd, as yyyy-mm-dd; null for anything else ("January 2020", "31.02.2020"). */
+/** A month by its name or its short form, as a pattern's group. */
+export const MONTH_PATTERN = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const MONTH_STARTS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+/** The month a name or its short form names, 1 to 12; 0 for none. */
+export const monthOf = (name: string): number => MONTH_STARTS.indexOf(name.slice(0, 3).toLowerCase()) + 1;
+const WORDED_DAY_FIRST = new RegExp(`^(\\d{1,2})(?:st|nd|rd|th)? (?:day of )?${MONTH_PATTERN}\\.?,? (\\d{4})$`, "i");
+const WORDED_MONTH_FIRST = new RegExp(`^${MONTH_PATTERN}\\.? (\\d{1,2})(?:st|nd|rd|th)?,? (\\d{4})$`, "i");
+const WORDED_YEAR_FIRST = new RegExp(`^(\\d{4}),? ${MONTH_PATTERN}\\.?,? (\\d{1,2})(?:st|nd|rd|th)?$`, "i");
+
+/**
+ * A whole calendar date, as yyyy-mm-dd: written with the day or the year first and a dot, a slash or a dash between (15.03.1998, 1998/3/15),
+ * or with its month in words (15th March 1998; March 15, 1998; 1998 March 15: stage 366). Null for anything else ("January 2020",
+ * "31.02.2020").
+ */
 export function isoDateOf(value: string): string | null {
-  const v = value.trim();
+  const v = value.replace(/\s+/g, " ").trim();
   let y: number, mo: number, d: number;
-  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(v);
+  let m = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(v);
   if (m) [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
   else if ((m = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(v))) [y, mo, d] = [Number(m[3]), Number(m[2]), Number(m[1])];
+  else if ((m = WORDED_DAY_FIRST.exec(v))) [y, mo, d] = [Number(m[3]), monthOf(m[2]!), Number(m[1])];
+  else if ((m = WORDED_MONTH_FIRST.exec(v))) [y, mo, d] = [Number(m[3]), monthOf(m[1]!), Number(m[2])];
+  else if ((m = WORDED_YEAR_FIRST.exec(v))) [y, mo, d] = [Number(m[1]), monthOf(m[2]!), Number(m[3])];
   else return null;
   const date = new Date(Date.UTC(y, mo - 1, d));
   if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d || y < 1800 || y > 2200) return null;
   return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
-const FIELD_LABELS: Record<DraftField, string> = {
+export const FIELD_LABELS: Record<DraftField, string> = {
   planNumber: "Plan number",
   landName: "Land called",
   alias: "Alias",
@@ -276,7 +360,7 @@ export const FIELD_KEY: Record<DraftField, string> = {
 };
 
 /** The same limits as the document schema, so an accepted draft always saves. */
-const LIMITS: Partial<Record<DraftField, number>> = {
+export const FIELD_LIMITS: Partial<Record<DraftField, number>> = {
   planNumber: 40,
   landName: 120,
   alias: 160,
@@ -301,11 +385,13 @@ const LIMITS: Partial<Record<DraftField, number>> = {
   boundaryWest: 200,
   statedExtent: 80,
 };
-const DATE_FIELDS = new Set<DraftField>(["previousPlanDate", "surveyDate", "partitionDate"]);
+export const DATE_FIELDS: ReadonlySet<DraftField> = new Set<DraftField>(["previousPlanDate", "surveyDate", "partitionDate"]);
 /** Fields that describe something in full, which a shortened phrase would change. */
 const WHOLE_FIELDS = new Set<DraftField>(["boundaryNorth", "boundaryEast", "boundarySouth", "boundaryWest", "statedExtent", "previousPlanFiling"]);
 /** Fields about the new survey: an earlier plan's photo can't fill them (its own number and date are the "previous plan"). */
 const NEW_SURVEY_ONLY = new Set<DraftField>(["planNumber", "surveyDate", "partitionDate"]);
+/** How many things a plan keeps waiting to be placed (document.ts). */
+export const TO_PLACE_MAX = 20;
 const MAX = { lots: 60, roads: 20, adjoining: 80, fields: 40, notes: 10, questions: 12, label: 40, sup: 6, note: 80, roadName: 80, direction: 60, adjoiningText: 200, corners: 500, edge: 200, noteText: 300, question: 300, placed: 60, legend: 40 } as const;
 
 /** The words that name each kind of survey; a draft's "operation" stands only if its quote says one. */
@@ -320,7 +406,8 @@ export function getPath(doc: SurveyDocument, key: string): unknown {
   return key.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), doc);
 }
 
-function setPath(doc: SurveyDocument, key: string, value: unknown) {
+/** Puts a value at a dotted key of a document the caller made. */
+export function setPath(doc: SurveyDocument, key: string, value: unknown) {
   const parts = key.split(".");
   const last = parts.pop()!;
   const target = parts.reduce<Record<string, unknown>>((o, k) => o[k] as Record<string, unknown>, doc as unknown as Record<string, unknown>);
@@ -394,7 +481,7 @@ export function writtenWhole(brief: string, value: string): boolean {
  * Drafted lots, roads and adjoining lands replace the document's when the
  * draft has any, under new ids; fields are set one by one. Nothing is computed here.
  */
-export function acceptDraft(output: DraftOutput, input: { document: SurveyDocument; points: readonly SurveyPoint[]; source: Extract<ProvenanceSource, "ai_brief" | "ai_photo">; brief: string; now?: Date }): DraftResult {
+export function acceptDraft(output: DraftOutput, input: { document: SurveyDocument; points: readonly SurveyPoint[]; source: Extract<ProvenanceSource, "ai_brief" | "ai_photo">; brief: string; now?: Date; /** The scans a photo read was made from, in the order they were sent (stage 360). */ sources?: readonly ReadSource[] }): DraftResult {
   const doc: SurveyDocument = structuredClone(input.document);
   const suggestions: NonNullable<DraftResult["suggestions"]> = [];
   const accepted: AcceptedItem[] = [];
@@ -614,6 +701,16 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
     if (!sameValue && suggestions.length < MAX.fields && !suggestions.some((x) => x.key === key)) suggestions.push({ key, label: FIELD_LABELS[field], value, current });
     return true;
   };
+  // Where each accepted item was read (stage 360): what the reader said, kept only when it names a real file of this read.
+  const seenAt = new Map<string, ItemSource>();
+  const sent = input.sources?.length ?? 0;
+  const seen = (key: string, at: { file?: string | undefined; page?: string | undefined; part?: PagePart | undefined; clear?: Clarity | undefined }) => {
+    const file = numberSaid(at.file);
+    if (fromBrief || !Number.isInteger(file) || file < 1 || file > sent) return;
+    const page = numberSaid(at.page);
+    const pages = input.sources![file - 1]!.pages;
+    seenAt.set(key, { file, page: Number.isInteger(page) && page >= 1 && page <= pages ? page : 1, part: at.part ?? "whole", clear: at.clear ?? "partly" });
+  };
   // A field read twice (a deed and a plan, or two parts of one): the first value stands, and a different second one is asked.
   const firstRead = new Map<DraftField, string>();
   const readOnce = (field: DraftField, value: string): boolean => {
@@ -650,6 +747,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
       if (!readOnce(f.field, op) || held(f.field, op)) continue;
       s.operation = op;
       mark(FIELD_KEY.operation, `${label}: ${op === "subdivision" ? "resurvey and sub division" : op === "amalgamation" ? "resurvey and amalgamation" : "resurvey"}`);
+      seen(FIELD_KEY.operation, f);
       continue;
     }
     if (f.field === "previousPlanMine") {
@@ -681,8 +779,8 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
         continue;
       }
       v = iso;
-    } else if (v.length > (LIMITS[f.field] ?? 80)) {
-      dropped.push({ what: label, why: `It's longer than ${LIMITS[f.field] ?? 80} characters.` });
+    } else if (v.length > (FIELD_LIMITS[f.field] ?? 80)) {
+      dropped.push({ what: label, why: `It's longer than ${FIELD_LIMITS[f.field] ?? 80} characters.` });
       continue;
     }
     if (!readOnce(f.field, v) || held(f.field, v)) continue;
@@ -719,6 +817,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
         s[f.field] = v;
     }
     mark(FIELD_KEY[f.field], `${label}: ${v}`);
+    seen(FIELD_KEY[f.field], f);
     if (!fromBrief && f.evidence.trim()) accepted[accepted.length - 1]!.evidence = f.evidence.trim().slice(0, 300);
   }
 
@@ -727,12 +826,12 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
   let redraw: DraftResult["redraw"];
   const c = fromBrief ? undefined : output.cited;
   const citedNumber = c?.planNumber.trim() ?? "";
-  if (c && citedNumber && citedNumber.length <= (LIMITS.previousPlanNumber ?? 80)) {
+  if (c && citedNumber && citedNumber.length <= (FIELD_LIMITS.previousPlanNumber ?? 80)) {
     const values: { key: string; value: string }[] = [];
     const offer = (field: DraftField, raw: string) => {
       const value = DATE_FIELDS.has(field) ? isoDateOf(raw.trim()) : raw.trim();
       const key = FIELD_KEY[field];
-      if (value && value.length <= (LIMITS[field] ?? 80) && !theirs(key)) values.push({ key, value });
+      if (value && value.length <= (FIELD_LIMITS[field] ?? 80) && !theirs(key)) values.push({ key, value });
     };
     const parent = lotWordOff(c.parentLots);
     offer("parentLots", parent);
@@ -774,6 +873,7 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
   let roadEdits: string[] = [];
   if (!fromBrief) {
     const details: PlacedDetail[] = [];
+    const placedSeen: { evidence: string; at: NonNullable<DraftOutput["placed"]>[number] }[] = [];
     for (const d of capped(output.placed ?? [], MAX.placed, "Details on the old plan")) {
       const text = d.text.trim();
       if (!text || !(PLACED_KINDS as readonly string[]).includes(d.kind) || !(DETAIL_SIDES as readonly string[]).includes(d.side)) continue;
@@ -783,8 +883,20 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
       }
       const order = /^\s*([1-9]\d?)\s*$/.exec(d.order ?? "");
       details.push({ kind: d.kind, text, side: d.side, order: order ? Number(order[1]) : 0, evidence: d.evidence.trim().slice(0, 300) });
+      placedSeen.push({ evidence: d.evidence.trim().slice(0, 300), at: d });
     }
     const placed = placeDetails(doc, input.points, details, freshId);
+    // A placed item is told by the words read for it: a detail whose words it carries whole says where it was seen. Never by a word two
+    // details share. An item made of several details (two neighbours along one side) takes the first one's place and the least clear
+    // of them all, since the reader's word can only lower a level.
+    for (const a of placed.accepted) {
+      const words = (a.evidence ?? "").trim();
+      const parts = new Set([words, ...words.split("; ").map((s) => s.trim())].filter(Boolean));
+      const from = placedSeen.filter((p) => p.evidence !== "" && parts.has(p.evidence));
+      if (from.length === 0) continue;
+      const clear = from.reduce<Clarity>((worst, p) => (CLARITY.indexOf(p.at.clear ?? "partly") > CLARITY.indexOf(worst) ? (p.at.clear ?? "partly") : worst), "clear");
+      seen(a.key, { ...from[0]!.at, clear });
+    }
     doc.adjoining = placed.document.adjoining;
     doc.roads = placed.document.roads;
     doc.texts = placed.document.texts;
@@ -797,8 +909,35 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
     // their items. The Reference is the latest document's that has one.
     const before = doc.detailsRead;
     const more = placed.toPlace.filter((t) => !(before?.toPlace ?? []).some((b) => b.kind === t.kind && fold(b.text) === fold(t.text)));
-    if (more.length > 0 || legend.length > 0)
-      doc.detailsRead = { at: (input.now ?? new Date()).toISOString(), toPlace: [...(before?.toPlace ?? []), ...more].slice(0, 20), legend: legend.length > 0 ? legend : (before?.legend ?? []) };
+    for (const t of more.slice(Math.max(0, TO_PLACE_MAX - (before?.toPlace ?? []).length))) dropped.push({ what: t.text, why: `The list of things to place holds ${TO_PLACE_MAX}, and it is full.` });
+    // The scans this read was made from join the plan's list once each, by the hash of their bytes (stage 360); a detail's `file`
+    // then counts into that list, so a second read (the deed after the old plan) never points at the first read's scan.
+    const { sources, place } = placeSources(before?.sources ?? [], input.sources ?? []);
+    const trace = { ...(before?.trace ?? {}) };
+    for (const a of accepted) {
+      const s = seenAt.get(a.key);
+      const at = s ? (place[s.file - 1] ?? -1) : -1;
+      if (!s || at < 0) {
+        // Filled again by this read with nothing said of where: what an earlier read said of the old value no longer holds for it.
+        delete trace[a.key];
+        continue;
+      }
+      a.source = { ...s, file: at + 1 };
+      if (Object.keys(trace).length < READ_TRACE_MAX || trace[a.key]) trace[a.key] = { ...a.source, words: (a.evidence ?? "").slice(0, 300) };
+    }
+    const traced = Object.keys(trace).length > 0;
+    // The trace as it now stands replaces the one before, also where this read emptied it.
+    const kept = { ...(before ?? {}) };
+    delete kept.trace;
+    if (more.length > 0 || legend.length > 0 || traced || before?.trace !== undefined || sources.length > (before?.sources?.length ?? 0))
+      doc.detailsRead = {
+        ...kept,
+        at: (input.now ?? new Date()).toISOString(),
+        toPlace: [...(before?.toPlace ?? []), ...more].slice(0, TO_PLACE_MAX),
+        legend: legend.length > 0 ? legend : (before?.legend ?? []),
+        ...(sources.length > 0 ? { sources } : {}),
+        ...(traced ? { trace } : {}),
+      };
   }
 
   for (const q of output.questions) {
@@ -952,7 +1091,7 @@ export function withEdits(doc: SurveyDocument, edits: Readonly<Record<string, st
       t.text = value.slice(0, 80);
     } else {
       const field = (Object.keys(FIELD_KEY) as DraftField[]).find((f) => FIELD_KEY[f] === key)!;
-      setPath(next, key, value.slice(0, LIMITS[field] ?? 80));
+      setPath(next, key, value.slice(0, FIELD_LIMITS[field] ?? 80));
     }
     const p = next.provenance[key];
     if (p) next.provenance[key] = { ...p, reviewed: true };

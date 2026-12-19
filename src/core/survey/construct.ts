@@ -6,6 +6,10 @@
  * The plan keeps each one's recipe, never a coordinate. Tested code works the point out from the surveyed points every time the plan is
  * built, so it moves with them, and the checks say it wasn't surveyed. A lot's corner is constructed only at the outer edge of a reservation
  * strip along its side (stage 336, ADR 0339): the surveyor's own answer, its width from the old plan or the deed.
+ *
+ * One kind is not worked out from anything (stage 365, ADR 0373): a point **drawn by hand** while editing the plan. It keeps the place the
+ * surveyor gave it, how they gave it, and which surveyed point it stands in for when it took one's place. It is never the survey's: the
+ * surveyed point stays as it was measured, the checks name every drawn one, and a lot with one waits for the surveyor's word.
  */
 import { z } from "zod";
 import type { Point } from "./geometry";
@@ -49,11 +53,39 @@ export type OffsetPoint = z.infer<typeof offsetPointSchema>;
 export const stripCornerSchema = z.object({ id: uuid, kind: z.literal("strip"), name: pointName, corner: uuid, along: uuid, next: uuid, out: z.number().min(-20).max(20).refine((v) => Math.abs(v) >= 0.01, "A strip is at least a centimetre wide.") });
 export type StripCorner = z.infer<typeof stripCornerSchema>;
 
-export const constructedPointSchema = z.discriminatedUnion("kind", [squareCornerSchema, meetPointSchema, offsetPointSchema, stripCornerSchema]);
+/** The same limit on grid coordinates as a surveyed point's (v93). */
+const GRID_LIMIT = 100_000_000;
+const grid = z.number().gt(-GRID_LIMIT).lt(GRID_LIMIT);
+
+/**
+ * A point drawn by hand (stage 365, ADR 0373), at grid metres to the millimetre. `how` is where its place is from: a tap or a drag on the
+ * sheet (`placed`), coordinates typed (`typed`), or a distance and bearing typed from another point (`leg`). `of` is the surveyed point it
+ * stands in for on the plan, when it took one's place: the checks say how far from it. `own` is a point added by itself, kept while no line
+ * uses it.
+ */
+export const drawnPointSchema = z.strictObject({
+  id: uuid,
+  kind: z.literal("drawn"),
+  name: pointName,
+  e: grid,
+  n: grid,
+  how: z.enum(["placed", "typed", "leg"]),
+  of: uuid.optional(),
+  own: z.literal(true).optional(),
+});
+export type DrawnPoint = z.infer<typeof drawnPointSchema>;
+
+export const constructedPointSchema = z.discriminatedUnion("kind", [squareCornerSchema, meetPointSchema, offsetPointSchema, stripCornerSchema, drawnPointSchema]);
 export type ConstructedPoint = z.infer<typeof constructedPointSchema>;
 
-/** The surveyed points a constructed point is worked out from: what the approval covers for it. */
+/** The points a plan has drawn by hand, as points. */
+export function drawnByHand(doc: { constructed?: readonly ConstructedPoint[] }): SurveyPoint[] {
+  return (doc.constructed ?? []).flatMap((c) => (c.kind === "drawn" ? [{ id: c.id, pointId: c.name, e: c.e, n: c.n, z: null, code: null }] : []));
+}
+
+/** The points a constructed point is worked out from: what the approval covers for it. One drawn by hand is worked out from none. */
 export function recipeInputs(c: ConstructedPoint): string[] {
+  if (c.kind === "drawn") return [];
   if (c.kind === "square") return [c.from, c.to, ...c.ref];
   if (c.kind === "meet") return [...c.a, ...c.b];
   if (c.kind === "strip") return [c.corner, c.along, c.next];
@@ -96,9 +128,10 @@ export const WORKED_REACH_MAX = 20;
 /**
  * Where a constructed point is, from the surveyed points by id; null when one is missing or it can't be worked out. A meeting or an
  * offset is also refused when it's worked from a line shorter than WORKED_LINE_MIN_M, reaches more than WORKED_REACH_MAX times that
- * line's length from it, or lands on one of its own surveyed points (it would be that point).
+ * line's length from it, or lands on one of its own surveyed points (it would be that point). One drawn by hand is where it was put.
  */
 export function constructAt(c: ConstructedPoint, byId: ReadonlyMap<string, Point>): Point | null {
+  if (c.kind === "drawn") return { e: c.e, n: c.n };
   const ins = recipeInputs(c).map((id) => byId.get(id));
   if (ins.some((p) => !p)) return null;
   const p = ins as Point[];
@@ -123,8 +156,8 @@ export function constructAt(c: ConstructedPoint, byId: ReadonlyMap<string, Point
   return at;
 }
 
-/** The most a plan keeps: far more than a sketch draws. */
-export const CONSTRUCTED_MAX = 200;
+/** The most a plan keeps, worked out and drawn by hand together: far more than a plan edited by hand draws. A sketch's read keeps to 200. */
+export const CONSTRUCTED_MAX = 1000;
 
 /** The shortest leg a constructed corner may have: nearer than this, the corner is the surveyed point itself, and nothing is made. */
 export const SQUARE_MIN_LEG_M = 0.02;
@@ -160,21 +193,24 @@ export function withConstructed(points: readonly SurveyPoint[], doc: { construct
   const list = doc.constructed ?? [];
   if (list.length === 0) return points as SurveyPoint[];
   const byId = new Map(points.map((p) => [p.id, p]));
+  // The points drawn by hand first (stage 365): a corner may be worked out from a line the surveyor moved. A surveyed point keeps its id.
+  const from = new Map(byId);
+  for (const p of drawnByHand(doc)) if (!from.has(p.id)) from.set(p.id, p);
   const out = [...points];
   const seen = new Set<string>();
   for (const c of list) {
     // The first recipe for an id only, as the approval counts it (a document never holds two: its schema refuses them).
     if (byId.has(c.id) || seen.has(c.id)) continue;
     seen.add(c.id);
-    const at = constructAt(c, byId);
+    const at = constructAt(c, from);
     if (!at) continue;
-    const name = c.kind === "square" ? cornerName(byId.get(c.from)!, byId.get(c.to)!) : c.name;
+    const name = c.kind === "square" ? cornerName(from.get(c.from)!, from.get(c.to)!) : c.name;
     out.push({ id: c.id, pointId: name, e: at.e, n: at.n, z: null, code: null });
   }
   return out;
 }
 
-/** The ids of the plan's constructed corners. */
+/** The ids of the plan's constructed corners and points, those drawn by hand too. */
 export const constructedIds = (doc: { constructed?: readonly ConstructedPoint[] }) => new Set((doc.constructed ?? []).map((c) => c.id));
 
 /** How far p lies from the segment a-b's line, when it falls between a and b (a centimetre either way); else null. */
@@ -285,9 +321,13 @@ export function cornerBetween(plan: CornerPlan, surveyed: readonly SurveyPoint[]
  * The plan's lines after their points changed (a point dragged, numbers typed): each constructed corner that no longer stands between
  * the points it's worked out from is worked out again between its new neighbours, or taken out (the line runs straight there) when
  * nothing says which way it's square. Corners no line uses are dropped. Returns what was taken out, by its neighbours' ids.
+ * A point drawn by hand (stage 365) is a point like a surveyed one here: a corner may stand beside it and be squared to it. Whether one
+ * is still used is `pruneConstructed`'s to say, since words and dimension lines use them too.
  */
 export function refreshCorners<T extends CornerPlan & { features: { points: string[]; closed: boolean }[]; lots?: { points: string[] }[]; strips?: { corners: readonly string[] }[]; clitches?: { from?: string; to?: string; point?: string }[] }>(plan: T, surveyed: readonly SurveyPoint[]): { plan: T; removed: [string, string][] } {
-  const made = new Map((plan.constructed ?? []).map((c) => [c.id, c]));
+  const made = new Map((plan.constructed ?? []).filter((c) => c.kind !== "drawn").map((c) => [c.id, c]));
+  const drawn = (plan.constructed ?? []).filter((c) => c.kind === "drawn");
+  const places = drawn.length > 0 ? [...surveyed, ...drawnByHand(plan)] : surveyed;
   const next: ConstructedPoint[] = [...made.values()];
   const removed: [string, string][] = [];
   const features = plan.features.map((f) => {
@@ -300,7 +340,7 @@ export function refreshCorners<T extends CornerPlan & { features: { points: stri
       if (cornerFits(c, between)) continue;
       // A constructed corner next to another, or at an open line's end, can't be worked out: it goes.
       const ok = between && !made.has(between[0]) && !made.has(between[1]) && !next.some((x) => x.id === between[0] || x.id === between[1]);
-      const again = ok ? cornerBetween({ ...plan, constructed: next }, surveyed, between[0], between[1]) : null;
+      const again = ok ? cornerBetween({ ...plan, constructed: next }, places, between[0], between[1]) : null;
       if (again && !points.includes(again.id)) {
         if (!next.some((x) => x.id === again.id)) next.push(again);
         points[k] = again.id;
@@ -319,7 +359,7 @@ export function refreshCorners<T extends CornerPlan & { features: { points: stri
     ...(plan.strips ?? []).flatMap((x) => x.corners),
     ...(plan.clitches ?? []).flatMap((x) => [x.from, x.to, x.point].filter((v): v is string => typeof v === "string")),
   ]);
-  const kept = next.filter((c) => used.has(c.id));
+  const kept = [...next.filter((c) => used.has(c.id)), ...drawn];
   const { constructed: _, ...rest } = plan;
   void _;
   return { plan: { ...rest, features, ...(kept.length > 0 ? { constructed: kept } : {}) } as T, removed };

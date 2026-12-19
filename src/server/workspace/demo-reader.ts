@@ -441,7 +441,7 @@ export function createDemoReader(now: Date = new Date()): WorkspaceReader {
     async listTaskUsage(_orgId, taskId) {
       if (taskId !== DEMO_PROPOSAL_TASK_ID) return [];
       return [
-        { operation: "contract_draft" as const, status: "settled" as const, refundReason: null, model: "claude-haiku-5-5", units: 9, inputTokens: 2_100, outputTokens: 1_350, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        { operation: "contract_draft" as const, status: "settled" as const, refundReason: null, model: "claude-sonnet-5-5", units: 177, inputTokens: 2_100, outputTokens: 1_350, cacheReadTokens: 0, cacheWriteTokens: 0 },
         { operation: "change_proposal" as const, status: "refunded" as const, refundReason: "failed" as const, model: "claude-sonnet-5-5", units: 0, inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null },
         { operation: "change_proposal" as const, status: "settled" as const, refundReason: null, model: "claude-sonnet-5-5", units: 412, inputTokens: 18_400, outputTokens: 2_200, cacheReadTokens: 0, cacheWriteTokens: 0 },
       ];

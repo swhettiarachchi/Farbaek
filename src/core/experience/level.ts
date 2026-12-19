@@ -68,7 +68,7 @@ export function atLevel<T extends Levelled>(items: readonly T[], level: Level, k
 }
 
 export const LEVEL_WORDS: Record<Level, { name: string; about: string }> = {
-  standard: { name: "Standard", about: "The essentials. Farbaek AI picks the model for each question." },
+  standard: { name: "Standard", about: "The essentials. Farbaek AI picks the model for you." },
   advanced: { name: "Advanced", about: "Adds the tools for building, and your choice of model in Chat." },
   professional: { name: "Professional", about: "Everything, with the rules, the records and who can do what." },
 };

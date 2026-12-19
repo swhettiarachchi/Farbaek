@@ -138,9 +138,9 @@ describe("proposeChange", () => {
     });
     expect((proposer.briefs[0] as { files: { path: string }[] }).files.map((f) => f.path)).toEqual(["src/lib/cart.ts"]);
     expect(calls.map((c) => c.name)).toEqual(["reserve", "create", "settle"]);
-    expect(calls[0]!.input).toMatchObject({ operation: "change_proposal", units: reserveUnits("claude-haiku-5-5", proposalPromptTokens(proposer.briefs[0] as never), 16_000), grant: { kind: "free", source_key: "free:2026-10" } });
-    // Free writes code on the fast model; paid plans use Sonnet (routing.test.ts).
-    expect(proposer.model).toBe("claude-haiku-5-5");
+    expect(calls[0]!.input).toMatchObject({ operation: "change_proposal", units: reserveUnits("claude-sonnet-5-5", proposalPromptTokens(proposer.briefs[0] as never), 16_000), grant: { kind: "free", source_key: "free:2026-10" } });
+    // Every plan writes code with Sonnet (routing.test.ts).
+    expect(proposer.model).toBe("claude-sonnet-5-5");
     const create = calls[1]!.input;
     expect(create.steps.map((s: { event_type: string; actor_kind?: string }) => [s.event_type, s.actor_kind ?? "user"])).toEqual([
       ["propose_plan", "agent"],

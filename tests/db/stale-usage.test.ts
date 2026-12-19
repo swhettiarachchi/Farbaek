@@ -139,7 +139,7 @@ describe("usage a stopped server left reserved", () => {
     const today = async () => Number((await asService(async () => (await db.query<{ n: string | number }>("select public.app_platform_ai_units_today() as n")).rows))[0]!.n);
     const before = await today();
     expect(before).toBe(40);
-    // Old enough to be closed, still today's.
+    // Old enough to be closed.
     await age(free, 61);
     const r = await release();
     expect(r.released).toBe(1);
@@ -147,6 +147,8 @@ describe("usage a stopped server left reserved", () => {
     expect(Number(r.returned)).toBe(0);
     // A free entry counts towards the daily limits whatever became of it (v97): closing it doesn't take it out of them.
     expect(await entry(free)).toMatchObject({ status: "refunded", refund_reason: "interrupted", credits: 40 });
+    // In the first hour after midnight UTC, 61 minutes ago was yesterday: it is made today's again before the day is counted.
+    await age(free, 0);
     expect(await today()).toBe(before);
   });
 

@@ -316,6 +316,53 @@ const JOURNEYS = [
     },
   },
   {
+    id: "chat-short-window",
+    title: "On a laptop's short window, a new chat shows its message box, its whole list of choices and every chat",
+    async run({ page, step }) {
+      const box = () => page.evaluate(() => document.querySelector("#chat-composer").closest(".chat-composer-glow").getBoundingClientRect().toJSON());
+      await step("the message box is in view without scrolling, from 600 to 1080 high", async () => {
+        await open(page, "/app/chat");
+        for (const [width, height] of [[1366, 600], [1366, 650], [1280, 800], [1920, 1080]]) {
+          await page.setViewportSize({ width, height });
+          await eventually(async () => { const b = await box(); return b.height > 0 && b.top >= 0 && b.bottom <= height; }, `the message box is on the screen at ${width} x ${height}`);
+        }
+      });
+      await step("the list of choices stays inside the window, and its first and last rows can be reached", async () => {
+        await page.setViewportSize({ width: 1366, height: 600 });
+        await page.context().addCookies([{ name: "fb_level", value: "professional", url: BASE }]);
+        await open(page, "/app/chat");
+        const button = page.getByRole("button", { name: /Auto/ }).first();
+        await eventually(async () => {
+          if ((await page.getByRole("menu").count()) > 0) return true;
+          await button.click();
+          return false;
+        }, "the list opens");
+        const at = await page.getByRole("menu").evaluate((menu) => {
+          const rows = [...menu.querySelectorAll('[role^="menuitem"]')];
+          menu.scrollTop = 0;
+          const first = rows[0].getBoundingClientRect().top;
+          menu.scrollTop = menu.scrollHeight;
+          return { top: menu.getBoundingClientRect().top, first, last: rows.at(-1).getBoundingClientRect().bottom, rows: rows.length };
+        });
+        must(at.rows > 5 && at.top >= 0 && at.first >= 0 && at.last <= 600, `the list is cut off: ${JSON.stringify(at)}`);
+        await page.keyboard.press("Escape");
+      });
+      await step("the chats and the account can be reached in the sidebar, and in the drawer of a phone held sideways", async () => {
+        for (const [width, height] of [[1366, 600], [812, 375]]) {
+          await page.setViewportSize({ width, height });
+          if (width < 1024) await page.getByRole("button", { name: "Open your chats" }).click();
+          const chats = page.locator('a[href^="/app/chat/0"]:visible');
+          await eventually(async () => (await chats.count()) >= 1, "the chats are listed");
+          for (const what of [chats.last(), page.getByRole("button", { name: /demo\.farbaek/ }).locator("visible=true").first()]) {
+            await what.scrollIntoViewIfNeeded();
+            const r = await what.boundingBox();
+            must(r && r.y >= 0 && r.y + r.height <= height + 1, `something in the sidebar can't be reached at ${width} x ${height}`);
+          }
+        }
+      });
+    },
+  },
+  {
     id: "scheduled",
     title: "Scheduled work is listed, and the demo says why it can't be changed",
     async run({ page, step }) {
@@ -464,10 +511,193 @@ const JOURNEYS = [
         }, "the plan is drawn", OPENS);
         note(`the drawing has ${marks} marks`);
       });
+      await step("the assistant has its own area beside the sheet, never over it, and answers a misspelt question there (stage 364)", async () => {
+        const area = page.locator('section[aria-label="Assistant"]');
+        await page.getByRole("radiogroup", { name: "Assistant or plan tools" }).getByRole("radio", { name: /^Assistant/ }).click();
+        await eventually(() => area.isVisible(), "the assistant's area is shown", OPENS);
+        const apart = await page.evaluate(() => {
+          const sheet = document.querySelector("[data-plan-canvas]").getBoundingClientRect();
+          const box = document.querySelector('section[aria-label="Assistant"]').getBoundingClientRect();
+          return box.left >= sheet.right || box.top >= sheet.bottom;
+        });
+        must(apart, "the assistant is drawn over the sheet");
+        await area.locator("[data-assist-input]").fill("did you upload previes plan details");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(async () => (await area.innerText()).includes("No old plan has been read for this plan yet."), "the question is answered from the plan");
+        must((await area.locator("[data-assist-input]").inputValue()) === "", "the words stayed in the box after they were sent");
+      });
+      await step("a greeting is answered, a file can be given to the assistant, and nothing is added by reading it (stage 369)", async () => {
+        const area = page.locator('section[aria-label="Assistant"]');
+        const say = async (words) => {
+          await area.locator("[data-assist-input]").fill(words);
+          await area.locator("[data-assist-input]").press("Enter");
+        };
+        await say("hy");
+        await eventually(async () => /Hello\. This plan has \d+ lots/.test(await area.innerText()), "the greeting is answered with how the plan stands");
+        await say("how to upload a survey file to the assistant");
+        await eventually(async () => (await area.innerText()).includes("Add a file"), "it says how a file is given");
+        must((await area.getByRole("button", { name: "Add a file" }).count()) > 0, "there's no button to add a file");
+        must(!(await area.innerText()).includes("I couldn't tell what to change"), "a plain question was taken for a change");
+      });
+      await step("a ready message is one press, a change waits with its value shown, and a question can be asked meanwhile", async () => {
+        const area = page.locator('section[aria-label="Assistant"]');
+        // The last one is under the message box: the greeting's answer offers the same button.
+        await area.getByRole("button", { name: "Ready messages" }).last().click();
+        await area.getByRole("button", { name: "What's the total area?" }).click();
+        await eventually(async () => (await area.innerText()).includes("The land's area"), "the ready message is answered");
+        await area.locator("[data-assist-input]").fill("village Samplegama");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(async () => (await area.innerText()).includes("Fill in the title: village"), "the change waits in a card");
+        must((await area.innerText()).includes('This replaces "Sample".'), "the card doesn't say what it replaces");
+        await area.locator("[data-assist-input]").fill("is it ready to print");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(async () => (await area.innerText()).includes("A change still waits for you."), "the change still waits after a question");
+        must((await area.innerText()).includes("Fill in the title: village"), "the waiting change was put away by a question");
+      });
+      await step("a lot's corner is dragged: the surveyed point stays, the area is said, and Undo takes it back (stage 365)", async () => {
+        // A fresh page, so the change left waiting above isn't in the way.
+        await open(page, "/app/survey/sample?step=plan");
+        const canvas = page.locator("[data-plan-canvas]");
+        await eventually(() => canvas.isVisible(), "the sheet is drawn", OPENS);
+        await page.getByRole("toolbar", { name: "Plan tools" }).scrollIntoViewIfNeeded();
+        await canvas.scrollIntoViewIfNeeded();
+        await sleep(2500);
+        // A lot's name is the surest place to pick it by: the sheet says where it drew it.
+        const name = canvas.locator('text[data-entity="lot:lot-b3"], [data-entity="lot:lot-b3"] text').first();
+        const grips = canvas.locator("[data-handle]");
+        // The page can still settle to its top after it opens, so the sheet is brought into view at each try.
+        await eventually(async () => {
+          await name.scrollIntoViewIfNeeded();
+          const spot = await name.boundingBox();
+          if (!spot) return false;
+          await page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
+          await sleep(600);
+          return (await grips.count()) >= 3;
+        }, "the lot's corners can be taken hold of");
+        const corner = await grips.nth(2).boundingBox();
+        const from = { x: corner.x + corner.width / 2, y: corner.y + corner.height / 2 };
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        for (let k = 1; k <= 6; k++) await page.mouse.move(from.x + k * 3, from.y + k * 2);
+        await page.mouse.up();
+        await eventually(async () => /stays as it was measured/.test(await page.locator("body").innerText()), "it says the surveyed point stays as it was measured");
+        must(/m² now/.test(await page.locator("body").innerText()), "it doesn't say what the change did to the lot's area");
+        await page.getByRole("button", { name: "Undo", exact: true }).first().click();
+        await eventually(async () => !/stays as it was measured/.test(await page.locator("body").innerText()), "Undo takes the change back");
+      });
+      await step("a line is drawn with the tools, and the assistant says what changed with no AI (stage 365)", async () => {
+        await page.getByRole("toolbar", { name: "Drawing tools" }).getByRole("button", { name: "Line", exact: true }).click();
+        const box = await page.locator("[data-plan-canvas]").boundingBox();
+        await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.6);
+        await sleep(200);
+        await page.mouse.click(box.x + box.width * 0.6, box.y + box.height * 0.62);
+        await page.getByRole("button", { name: /^Finish/ }).first().click();
+        await page.keyboard.press("Escape");
+        await page.getByRole("radiogroup", { name: "Assistant or plan tools" }).getByRole("radio", { name: /^Assistant/ }).click();
+        const area = page.locator('section[aria-label="Assistant"]');
+        await area.locator("[data-assist-input]").fill("did I break anything?");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(async () => /What you changed/.test(await area.innerText()) && /since the plan was last saved/.test(await area.innerText()), "the assistant goes through the changes");
+        must(/drawn by hand/i.test(await area.innerText()), "the new line's points aren't said to be drawn by hand");
+      });
+      await step("an old plan added in the chat is set beside the open plan, chosen from, put on, and taken back (stage 366)", async () => {
+        await open(page, "/app/survey/sample?step=plan");
+        await page.getByRole("radiogroup", { name: "Assistant or plan tools" }).getByRole("radio", { name: /^Assistant/ }).click();
+        const area = page.locator('section[aria-label="Assistant"]');
+        const sheet = () => page.locator("[data-plan-canvas]").evaluate((c) => c.textContent);
+        await eventually(() => area.isVisible(), "the assistant's area is shown", OPENS);
+        must(!/SAMPLEDUWA/.test(await sheet()), "the sample already has the old plan's other name");
+        // The words of the owner's brief, with nothing added yet: it asks for the plan instead of making one up.
+        await area.locator("[data-assist-input]").fill("Scan and read this uploaded old survey plan. Extract all the relevant information and incorporate it accurately into the survey plan I have already generated using FARBAEK.");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(() => area.getByRole("button", { name: "Use a sample old plan" }).first().isVisible(), "it asks for the old plan");
+        await area.getByRole("button", { name: "Use a sample old plan" }).first().click();
+        await eventually(async () => /Different on the two plans \(\d+\)/.test(await area.innerText()), "the two plans are set beside each other", OPENS);
+        await eventually(async () => /SAMPLEDUWA/.test(await sheet()), "the sheet shows the plan with the new words on it before they are put on");
+        const choice = area.getByRole("radio", { name: /Land claimed by B\. Sample/ }).first();
+        await choice.scrollIntoViewIfNeeded();
+        await choice.click();
+        await area.getByRole("button", { name: /^Put \d+ on my plan$/ }).click();
+        await eventually(async () => /still open, so the plan isn't settled against the old plan yet/.test(await area.innerText()), "the report says what is still open");
+        must(/SAMPLEDUWA/.test(await sheet()) && /B\. Sample/.test(await sheet()), "what was chosen isn't on the sheet");
+        await area.locator("[data-assist-input]").fill("Compare the dates in both plans.");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(async () => /Dates: the one on the old plan is on yours too\./.test(await area.innerText()), "a part is compared when it is asked for");
+        await area.getByRole("button", { name: "Take back" }).first().click();
+        await eventually(async () => !/SAMPLEDUWA/.test(await sheet()) && !/B\. Sample/.test(await sheet()), "Take back takes it all off again");
+      });
       await step("the Export step opens", async () => {
         await page.locator('a[href*="step=export"]').first().click();
         await eventually(async () => new URL(page.url()).searchParams.get("step") === "export", "Export opens", OPENS);
         await eventually(async () => (await page.locator("body").innerText()).length > 300, "Export draws", OPENS);
+      });
+      await step("it offers the plan as a PDF, a DXF and an SVG, and the SVG is the sheet in millimetres (stage 359)", async () => {
+        for (const kind of ["pdf", "dxf", "svg"]) must((await page.locator(`a[href*="/export/${kind}"]`).count()) > 0, `the Export step has no ${kind.toUpperCase()}`);
+        const href = await page.locator('a[href*="/export/svg"]').first().getAttribute("href");
+        // Asked for as the page's own link would be, with the person's cookies: the file's headers and its first lines.
+        const file = await page.evaluate(async (address) => {
+          const r = await fetch(address, { credentials: "same-origin" });
+          return { status: r.status, type: r.headers.get("content-type"), how: r.headers.get("content-disposition"), text: (await r.text()).slice(0, 600) };
+        }, href);
+        must(file.status === 200, `the SVG answered ${file.status}`);
+        must(/^image\/svg\+xml/.test(file.type ?? ""), `the SVG came as ${file.type}`);
+        must(/^attachment;/.test(file.how ?? ""), "the SVG is not sent as a download");
+        const size = /<svg [^>]*width="([\d.]+)mm" height="([\d.]+)mm" viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(file.text);
+        must(size && size[1] === size[3] && size[2] === size[4], "the SVG isn't the paper's size with one unit a millimetre");
+        note(`the SVG is ${size[1]} by ${size[2]} mm`);
+      });
+    },
+  },
+  {
+    id: "survey-data-in",
+    title: "Survey data from Chat and from Excel arrives on the start screen to be checked, and nothing is made",
+    async run({ page, step, note }) {
+      // The demo's Chat never sends, so no answer is there to carry a button. The journey starts where the button leaves off: the
+      // data waiting in this browser in the shape Chat writes it (the button's rules and that shape have their unit tests).
+      const rows = ["Point,Northing,Easting,Height,Code", "1,700000.000,450000.000,12.34,PEG", "2,700000.000,450020.000,12.50,PEG", "3,700020.000,450020.000,12.61,PEG", "4,700020.000,450000.000,12.40,PEG"].join("\n");
+      // It waits in the tab's own storage, as Chat leaves it: for nobody by name here, since the demo has no person signed in.
+      const leave = (more) => page.evaluate((left) => sessionStorage.setItem("farbaek.survey-handoff", JSON.stringify({ v: 1, at: Date.now(), for: null, leftOut: 0, skipped: [], ...left })), more);
+      await step("data left by Chat is shown as a file, read and waiting, and is taken from storage once", async () => {
+        await open(page, "/app/survey");
+        await leave({ files: [{ name: "Pasted in Chat.csv", content: rows }], leftOut: 2, skipped: ["old-job.csv"] });
+        await open(page, "/app/survey/new");
+        await eventually(async () => (await page.locator("body").innerText()).includes("survey data from your chat"), "the start screen says the data came from Chat", OPENS);
+        const text = await page.locator("body").innerText();
+        must(text.includes("Pasted in Chat.csv"), "the carried file isn't listed");
+        must(/4 points/.test(text), "the carried rows weren't read as four points");
+        must(text.includes("Nothing is made until you do"), "it doesn't say nothing is made yet");
+        must(text.includes("2 more lines of your message read as rows"), "it doesn't say that other rows of the message weren't brought");
+        must(text.includes("old-job.csv couldn't be brought from Chat"), "it doesn't name the file that couldn't be brought");
+        must((await page.evaluate(() => sessionStorage.getItem("farbaek.survey-handoff"))) === null, "the data is still in storage after it was taken");
+        must(path(page) === "/app/survey/new", "the start screen left by itself");
+      });
+      await step("when Chat could bring nothing, the start screen says so and waits for the files", async () => {
+        await leave({ files: [] });
+        await open(page, "/app/survey/new");
+        await eventually(async () => (await page.locator("body").innerText()).includes("Farbaek found no rows of survey data"), "the start screen says nothing could be brought", OPENS);
+        must(!(await page.locator("body").innerText()).includes("Pasted in Chat.csv"), "a file is listed though nothing was brought");
+        // Data that waited too long is never shown: ten minutes is its limit.
+        await page.evaluate((content) => sessionStorage.setItem("farbaek.survey-handoff", JSON.stringify({ v: 1, at: Date.now() - 11 * 60 * 1000, for: null, leftOut: 0, skipped: [], files: [{ name: "Pasted in Chat.csv", content }] })), rows);
+        await open(page, "/app/survey/new");
+        await page.waitForTimeout(1200);
+        must(!(await page.locator("body").innerText()).includes("from your chat"), "data that waited too long was shown");
+        must((await page.evaluate(() => sessionStorage.getItem("farbaek.survey-handoff"))) === null, "data that waited too long is still in storage");
+      });
+      await step("an Excel workbook's sheets are read as files: the points, and the bearings and distances", async () => {
+        const input = page.locator('input[type="file"][multiple]:not([accept])').first();
+        await input.setInputFiles("src/core/survey/import/testdata/excel-2010-synthetic.xlsx");
+        await eventually(async () => (await page.locator("body").innerText()).includes("excel-2010-synthetic.xlsx (Points).csv"), "the workbook's Points sheet is listed", OPENS);
+        const text = await page.locator("body").innerText();
+        must(text.includes("excel-2010-synthetic.xlsx (Legs).csv"), "the sheet of bearings and distances isn't listed");
+        must(text.includes('Read from the sheet "Points"'), "it doesn't say which sheet was read");
+        must(/3 cells are formulas/.test(text), "it doesn't say the sheet holds formulas");
+        must(/"Notes" has no row of three cells/.test(text), "it doesn't say which sheet was left out");
+        note("Points, Legs read; Notes left out and said");
+      });
+      await step("an older Excel file is refused with what to do, never read as text", async () => {
+        const input = page.locator('input[type="file"][multiple]:not([accept])').first();
+        await input.setInputFiles({ name: "old.xls", mimeType: "application/vnd.ms-excel", buffer: Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]) });
+        await eventually(async () => /Excel 97-2003 workbook \(\.xls\), which isn't read/.test(await page.locator("body").innerText()), "the .xls is refused with its reason", OPENS);
       });
     },
   },

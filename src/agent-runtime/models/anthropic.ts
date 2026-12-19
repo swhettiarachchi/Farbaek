@@ -16,7 +16,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { ModelError, type ModelConversation, type ModelStep, type StepStop, type ToolModel } from "./types";
 
-export const AGENT_CLAUDE_MODEL = "claude-opus-5-5";
+/** The same model Auto uses (src/core/agent/routing.ts, ADR 0377). */
+export const AGENT_CLAUDE_MODEL = "claude-sonnet-5-5";
 const MAX_OUTPUT_TOKENS = 32_000;
 const MAX_REISSUES = 2;
 

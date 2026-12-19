@@ -65,6 +65,14 @@ describe("the plan PDF", () => {
     expect(((10 * 1000) / v.scale) * MM_TO_PT).toBeCloseTo((10_000 / v.scale) * (72 / 25.4), 9);
   }, 30_000);
 
+  it("prints a dash pattern's first dash and gap, as every approved plan was printed (the whole pattern waits for a new engine version)", async () => {
+    const line = (dash: number[]) => ({ kind: "path" as const, points: [[10, 10], [100, 10]] as [number, number][], closed: false, width: 0.25, color: "ink" as const, dash, layer: "SHEET" as const });
+    const pdf = (await renderPdf([{ widthMm: 210, heightMm: 297, role: "front", items: [line([4, 1.2, 0.8, 1.2]), line([2, 1])] }], meta, { compress: false })).toString("latin1");
+    expect(pdf).toContain(`[${n(4 * MM_TO_PT)} ${n(1.2 * MM_TO_PT)}] 0 d`);
+    expect(pdf).toContain(`[${n(2 * MM_TO_PT)} ${n(1 * MM_TO_PT)}] 0 d`);
+    expect(pdf).not.toContain(`${n(0.8 * MM_TO_PT)} ${n(1.2 * MM_TO_PT)}] 0 d`);
+  }, 30_000);
+
   it("is the same size for the same version", async () => {
     const a = await renderPdf(sheet.pages, meta);
     const b = await renderPdf(sheet.pages, meta);

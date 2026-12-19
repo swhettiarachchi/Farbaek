@@ -12,12 +12,14 @@
  * documents are upgraded when read (`parseSurveyDocument`).
  */
 import { z } from "zod";
-import { CONSTRUCTED_MAX, constructedPointSchema, recipeInputs } from "./construct";
+import { CONSTRUCTED_MAX, constructedPointSchema, recipeInputs, type ConstructedPoint } from "./construct";
 import { ARCS_PER_LINE } from "./arcs";
 import { sketchRecordSchema } from "./autosurvey/sketch";
 import { codeEntrySchema, commonCodes, type CodeEntry } from "./codes";
 import { CLITCHES_MAX, clitchSchema, onWell, type Clitch } from "./clitch";
 import { GRAMMARS } from "./grammar";
+import { CLARITY, PAGE_PARTS, SOURCES_MAX, figuresRecordSchema } from "./oldplan/figures";
+import { LINES_MAX, PLAN_AS, SETTLED, ownFactsSchema, readLineSchema } from "./oldplan/lines";
 
 export const LAYER_IDS = [
   "BOUNDARY",
@@ -290,6 +292,12 @@ export const settingsSchema = z.object({
   /** The lots' boundaries at their own thickness, mm, with `lineMm` (stage 304). Absent: as the other lines. */
   boundaryMm: z.number().min(0.05).max(1).optional(),
   /**
+   * The size of the drawing's lettering, as a share of the sheet template's (stage 359, ADR 0363): lot names and extents, bearings and
+   * distances, point numbers, names beside the land, road names and the words the surveyor placed. The title, the schedule and the frame
+   * keep the template's sizes. Absent: the template's own size, as every plan made before has.
+   */
+  textScale: z.number().min(0.7).max(1.6).optional(),
+  /**
    * A drawing that doesn't fit one sheet at the scale chosen is drawn over several sheets at that scale, with match lines and a key
    * to the sheets (stage 268, ADR 0275). Only with a scale chosen; absent unless chosen.
    */
@@ -305,6 +313,27 @@ export type DrawingSettings = z.infer<typeof settingsSchema>;
  */
 export const PROVENANCE_SOURCES = ["ai_brief", "ai_photo", "engine", "auto", "ai_assist"] as const;
 export type ProvenanceSource = (typeof PROVENANCE_SOURCES)[number];
+
+export const READ_SOURCES_MAX = SOURCES_MAX;
+export const READ_TRACE_MAX = 200;
+export const READ_SOURCE_KINDS = ["image/jpeg", "image/png", "image/webp", "application/pdf"] as const;
+/** A scan an old plan or deed was read from (stage 360). The name is the surveyor's file name; the hash is of the bytes read. */
+export const readSourceSchema = z.strictObject({
+  name: text(200).pipe(z.string().min(1)),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  kind: z.enum(READ_SOURCE_KINDS),
+  pages: z.number().int().min(1).max(60),
+});
+export type ReadSource = z.infer<typeof readSourceSchema>;
+/** Where one detail was read: which source, which page, which part of the page, how clearly, and its words as printed. */
+export const readTraceSchema = z.strictObject({
+  file: z.number().int().min(1).max(READ_SOURCES_MAX),
+  page: z.number().int().min(1).max(60),
+  part: z.enum(PAGE_PARTS),
+  clear: z.enum(CLARITY),
+  words: text(300),
+});
+export type ReadTrace = z.infer<typeof readTraceSchema>;
 
 /** Who filled an item, when it wasn't the surveyor, and whether they've reviewed it. Keys name the item: "lot:<id>", "road:<id>", "adjoining:<id>", "feature:<id>", "sheet.<field>". */
 export const provenanceSchema = z.record(z.string().min(1).max(80), z.object({ source: z.enum(PROVENANCE_SOURCES), reviewed: z.boolean() }));
@@ -422,7 +451,8 @@ export const surveyDocumentSchema = z.object({
     .optional(),
   /**
    * Corners a sketch draws square that nobody surveyed (stage 262, ADR 0270), as recipes from surveyed points (construct.ts), never
-   * coordinates. Only lines and outlines use them; a lot's corner is always surveyed. Absent until the first, so earlier approvals stand.
+   * coordinates; and the points the surveyor drew by hand while editing the plan (stage 365, ADR 0373), each with the place they gave it.
+   * Absent until the first, so earlier approvals stand.
    */
   constructed: z
     .array(constructedPointSchema)
@@ -476,6 +506,52 @@ export const surveyDocumentSchema = z.object({
       at: text(40),
       toPlace: z.array(z.strictObject({ kind: z.enum(["gate", "well", "building", "note"]), text: text(120).pipe(z.string().min(1)), side: z.enum(DETAIL_SIDES) })).max(20),
       legend: z.array(z.strictObject({ code: text(12).pipe(z.string().min(1)), meaning: text(60) })).max(40),
+      /**
+       * The scans a read was made from (stage 360, ADR 0367): each by its name, the SHA-256 of the bytes that were read, its kind and
+       * pages. Whether a copy is kept with the project is the database's to say, never this list's. A detail's `file` counts into this list, 1 first.
+       */
+      sources: z.array(readSourceSchema).max(READ_SOURCES_MAX).optional(),
+      /** Where each detail a read filled was read, by its provenance key: the source, the page, the part of the page, and the words as printed. */
+      trace: z
+        .record(z.string().min(1).max(80), readTraceSchema)
+        .refine((t) => Object.keys(t).length <= READ_TRACE_MAX, "Too many traced details.")
+        .optional(),
+      /** The old plan's printed bearings, distances and extents (ADR 0365): a record of what it prints, never the survey's own measurements. */
+      figures: figuresRecordSchema.optional(),
+      /**
+       * Everything the old plan writes, line by line as printed (stage 361, ADR 0368): what the comparison of the new plan with the
+       * old one is counted from. Words only: the figures are in `figures`. `cut` says a read had more writing than it listed.
+       */
+      inventory: z
+        .array(readLineSchema)
+        .max(LINES_MAX)
+        .refine((l) => new Set(l.map((x) => x.id)).size === l.length, "Each line has its own id.")
+        .optional(),
+      cut: z.literal(true).optional(),
+      /** The old plan's own number, dates, surveyor, lot and scale as printed, and the earlier plan its title cites. */
+      own: ownFactsSchema.optional(),
+      /** What the new plan is beside the old one (ADR 0369): the same plan made again, or, when absent or resurvey, a new survey that cites it. */
+      as: z.enum(PLAN_AS).optional(),
+      /** The surveyor's own word on a line, by its id: the plan has it right as it stands, or it is left off the new plan. */
+      settled: z
+        .record(z.string().regex(/^t[1-9]\d{0,3}$/), z.enum(SETTLED))
+        .refine((s) => Object.keys(s).length <= LINES_MAX, "Too many settled lines.")
+        .optional(),
+      /** What a line said right was set beside when it was said (transfer.ts): a short mark of the plan's words then. Changed since, the word no longer stands. */
+      stood: z
+        .record(z.string().regex(/^t[1-9]\d{0,3}$/), z.string().regex(/^[0-9a-f]{8}$/))
+        .refine((s) => Object.keys(s).length <= LINES_MAX, "Too many settled lines.")
+        .optional(),
+      /** The scans, by their hash, that were read while the list of their writing couldn't be made, and not listed since: the new plan isn't checked against them. */
+      unlisted: z
+        .array(z.string().regex(/^[0-9a-f]{64}$/))
+        .min(1)
+        .max(READ_SOURCES_MAX)
+        .optional(),
+      /** The surveyor's own word that they compared with the paper what no list holds. */
+      byHand: z.literal(true).optional(),
+      /** Scans whose import was taken back (stage 366, take-back.ts): by name and when, so the plan says it was read from them once. */
+      takenBack: z.array(z.strictObject({ sha256: z.string().regex(/^[0-9a-f]{64}$/), name: text(200), at: text(40) })).min(1).max(READ_SOURCES_MAX).optional(),
     })
     .optional(),
   /** How the crew writes line codes (grammar.ts, ADR 0243). Left out of the approval hash while Farbaek's, so earlier approvals stand. */
@@ -564,24 +640,25 @@ export function emptyDocument(): SurveyDocument {
 /**
  * Every surveyed point a document uses, by id: a line's constructed corners (ADR 0270) count as the surveyed points they're worked out
  * from, so the approval covers those. Anything else naming a constructed corner (a lot, a road) names a point that isn't surveyed, and
- * is refused like any unknown point.
+ * is refused like any unknown point. A point drawn by hand (stage 365, ADR 0373) may be used anywhere and stands on no surveyed point: the
+ * approval covers it whole, since its place is in the document itself.
  */
 export function usedPointIds(doc: SurveyDocument): Set<string> {
   // The first recipe for an id, as the plan's build takes it (a document never holds two: the schema refuses them).
   const made = new Map<string, NonNullable<SurveyDocument["constructed"]>[number]>();
   for (const c of doc.constructed ?? []) if (!made.has(c.id)) made.set(c.id, c);
-  // A clitch on a building's side may stand on a constructed corner too, which counts as the points it's worked out from.
-  const lines = [...doc.features.flatMap((f) => f.points), ...(doc.clitches ?? []).flatMap(clitchPoints)].flatMap((id) => {
+  const byHand = (id: string) => made.get(id)?.kind === "drawn";
+  const inputs = (id: string) => {
     const c = made.get(id);
     return c ? recipeInputs(c) : [id];
-  });
+  };
+  // A clitch on a building's side may stand on a constructed corner too, which counts as the points it's worked out from.
+  const lines = [...doc.features.flatMap((f) => f.points), ...(doc.clitches ?? []).flatMap(clitchPoints)].flatMap(inputs);
   // A lot's corner at a reservation strip's edge (stage 336) counts as the surveyed points it's worked out from, as a line's does, and so
   // does a label for adjoining land beside that side.
-  const lotCorners = [...doc.lots.flatMap((l) => l.points), ...doc.adjoining.flatMap((a) => [a.from, a.to])].flatMap((id) => {
-    const c = made.get(id);
-    return c ? recipeInputs(c) : [id];
-  });
-  return new Set([...lotCorners, ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...lines, ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...placedPointIds(doc)]);
+  const lotCorners = [...doc.lots.flatMap((l) => l.points), ...doc.adjoining.flatMap((a) => [a.from, a.to])].flatMap(inputs);
+  const others = [...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...placedPointIds(doc)];
+  return new Set([...lotCorners, ...lines, ...others].filter((id) => !byHand(id)));
 }
 
 /** The surveyed points placed symbols stand at (stage 346), hidden ones too: the approval covers them, and a save checks they're here. */
@@ -589,20 +666,26 @@ export function placedPointIds(doc: SurveyDocument): string[] {
   return (doc.placedSymbols?.items ?? []).flatMap((s) => ("point" in s.at ? [s.at.point] : []));
 }
 
-/** Every point the drawing draws, constructed corners too, but not the points a corner is only squared to: for its extent. */
+/** Every point the drawing draws, constructed corners too, and points added by themselves, but not the points a corner is only squared to: for its extent. */
 export function drawnPointIds(doc: SurveyDocument): Set<string> {
-  return new Set([...doc.lots.flatMap((l) => l.points), ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...doc.adjoining.flatMap((a) => [a.from, a.to]), ...doc.features.flatMap((f) => f.points), ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...(doc.clitches ?? []).flatMap(clitchPoints)]);
+  return new Set([...(doc.constructed ?? []).flatMap((c) => (c.kind === "drawn" && c.own ? [c.id] : [])), ...doc.lots.flatMap((l) => l.points), ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...doc.adjoining.flatMap((a) => [a.from, a.to]), ...doc.features.flatMap((f) => f.points), ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...(doc.clitches ?? []).flatMap(clitchPoints)]);
 }
 
 /** The surveyed points a clitch stands on: its line's two, or its well's. */
 export const clitchPoints = (c: Clitch): string[] => (onWell(c) ? [c.point] : [c.from, c.to]);
 
-/** The document without constructed corners no line uses any more, and without the field once none is left (so approvals stand). */
+/**
+ * The document without constructed corners no line uses any more, and without the field once none is left (so approvals stand). A point
+ * drawn by hand stays while anything at all uses it (a road, a dimension line, words, a symbol, a corner worked out from it), and one the
+ * surveyor added by itself stays until they take it off (stage 365).
+ */
 export function pruneConstructed(doc: SurveyDocument): SurveyDocument {
   if (doc.constructed === undefined) return doc;
   // A clitch on a building's side may stand on one: kept while it does, so the clitch is said to have lost its line, not refused on save.
   const used = new Set([...doc.features.flatMap((f) => f.points), ...(doc.clitches ?? []).flatMap(clitchPoints), ...doc.lots.flatMap((l) => l.points), ...(doc.strips ?? []).flatMap((s) => s.corners)]);
-  const kept = doc.constructed.filter((c) => used.has(c.id));
+  const stands = (c: ConstructedPoint) => used.has(c.id);
+  const byHand = new Set([...drawnPointIds(doc), ...placedPointIds(doc), ...doc.constructed.filter(stands).flatMap(recipeInputs)]);
+  const kept = doc.constructed.filter((c) => (c.kind === "drawn" ? c.own === true || byHand.has(c.id) : stands(c)));
   if (kept.length === doc.constructed.length && kept.length > 0) return doc;
   const { constructed: _, ...rest } = doc;
   void _;
@@ -628,7 +711,14 @@ export function provenanceLive(doc: SurveyDocument, key: string): boolean {
 
 /** The document without marks for items it no longer has. */
 export function pruneProvenance(doc: SurveyDocument): SurveyDocument {
-  return { ...doc, provenance: Object.fromEntries(Object.entries(doc.provenance).filter(([k]) => provenanceLive(doc, k))) };
+  const provenance = Object.fromEntries(Object.entries(doc.provenance).filter(([k]) => provenanceLive(doc, k)));
+  // Where a detail was read is kept only while the detail a photo read filled is still on the plan (stage 360).
+  const trace = doc.detailsRead?.trace;
+  if (!doc.detailsRead || !trace) return { ...doc, provenance };
+  const live = Object.fromEntries(Object.entries(trace).filter(([k]) => provenance[k]?.source === "ai_photo"));
+  const rest = { ...doc.detailsRead };
+  delete rest.trace;
+  return { ...doc, provenance, detailsRead: Object.keys(live).length > 0 ? { ...rest, trace: live } : rest };
 }
 
 /** Items the AI filled that the surveyor hasn't reviewed yet, of those still on the plan. */

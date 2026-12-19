@@ -23,7 +23,7 @@ import { routeModel } from "@/server/ai/routing";
 import { approxTokens, costUnits } from "@/core/billing/rate-card";
 import type { TaskState } from "@/core/realityloop/task-machine";
 import type { DraftFailure, ProviderUsage } from "@/server/ai/contract-drafter";
-import { percentAfter, refundUsage, reserveUsage, resolvePlan, settleUsage, unitsFor, type AiUsageDeps, type UsageContext } from "@/server/workspace/ai-usage";
+import { percentAfter, refundUsage, reserveRoom, resolvePlan, settleUsage, unitsFor, type AiUsageDeps, type UsageContext } from "@/server/workspace/ai-usage";
 import { OUTSIDE_LEASE, agentFail, requireAgentContributor, type AgentIdentity, type AgentResult } from "./service";
 
 /** The most a step may write, thinking included. */
@@ -32,6 +32,8 @@ export const STEP_MAX_OUTPUT_TOKENS = 32_000;
 export const STEP_MIN_OUTPUT_TOKENS = 4_000;
 /** Output reserved before a step: most steps write far less than the maximum, and settling covers the rest. */
 export const STEP_OUTPUT_RESERVE = 16_000;
+/** What a step reserves for, longest first. With little usage left, a shorter step still gets useful work done (ADR 0377). */
+const STEP_ROOMS = [STEP_OUTPUT_RESERVE, 8_000, STEP_MIN_OUTPUT_TOKENS] as const;
 /** Request body limit for one step, in bytes. */
 export const MODEL_CALL_MAX_BYTES = 6 * 1024 * 1024;
 
@@ -120,10 +122,10 @@ export interface GatewayReply {
  * prompt cache, so only the newest message is priced as a cache write; the
  * first step writes the whole prompt.
  */
-export function stepReserveUnits(model: string, body: Pick<ModelCallBody, "system" | "tools" | "messages">): number {
+export function stepReserveUnits(model: string, body: Pick<ModelCallBody, "system" | "tools" | "messages">, outputTokens: number = STEP_OUTPUT_RESERVE): number {
   const all = approxTokens(JSON.stringify(body.system)) + approxTokens(JSON.stringify(body.tools)) + approxTokens(JSON.stringify(body.messages));
   const fresh = body.messages.length <= 1 ? all : Math.min(all, approxTokens(JSON.stringify(body.messages.at(-1))));
-  return Math.max(1, costUnits(model, { inputTokens: 0, cacheWriteTokens: fresh, cacheReadTokens: all - fresh, outputTokens: STEP_OUTPUT_RESERVE }));
+  return Math.max(1, costUnits(model, { inputTokens: 0, cacheWriteTokens: fresh, cacheReadTokens: all - fresh, outputTokens }));
 }
 
 export function providerUsage(message: GatewayMessage): ProviderUsage {
@@ -189,16 +191,22 @@ export async function callModel(
     }
   }
 
-  const reserved = await reserveUsage(deps, {
-    orgId: agent.orgId,
-    userId: agent.userId,
-    taskId: task.id,
-    operation: "model_gateway",
-    units: stepReserveUnits(choice.model, body),
-    manual: MANUAL,
-    billing: billing.value,
-  });
+  const reserved = await reserveRoom(
+    deps,
+    {
+      orgId: agent.orgId,
+      userId: agent.userId,
+      taskId: task.id,
+      operation: "model_gateway",
+      units: (outputTokens) => stepReserveUnits(choice.model, body, outputTokens),
+      manual: MANUAL,
+      billing: billing.value,
+    },
+    STEP_ROOMS,
+  );
   if (!reserved.ok) return agentFail(reserved.code, reserved.message);
+  // A step that only fitted with a shorter reply is held to it, so it can't spend what wasn't there to reserve.
+  if (reserved.value.outputTokens < STEP_OUTPUT_RESERVE) maxTokens = Math.min(maxTokens, reserved.value.outputTokens);
   const { entryId } = reserved.value;
 
   let outcome: GatewayCallResult;

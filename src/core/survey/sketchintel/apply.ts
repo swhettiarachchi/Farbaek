@@ -134,7 +134,7 @@ export function applySketch(doc: SurveyDocument, interpretation: SketchInterpret
   for (const c of interpretation.corners ?? []) {
     // A plan holds 200 corners at most: one that can't be kept never goes into a line, where it would name a point with no recipe.
     const kept = (next.constructed ?? []).some((x) => x.id === c.id);
-    if (!kept && (next.constructed ?? []).length >= 200) {
+    if (!kept && (next.constructed ?? []).filter((x) => x.kind === "square").length >= 200) {
       skipped.push(`The square corner between two points wasn't added: the plan holds 200 corners, its most.`);
       continue;
     }

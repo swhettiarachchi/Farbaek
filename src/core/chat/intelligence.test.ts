@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { EffectivePlan } from "@/core/billing/trial";
 import { mayFallBack, planChatRoute, readQuestion, type QuestionRead, type RouteSetup } from "./intelligence";
 
-type PlanId = "free" | "starter" | "pro" | "max";
+type PlanId = "free" | "starter" | "pro" | "max" | "max_2x";
 const plan = (planId: PlanId): EffectivePlan => ({ planId, source: planId === "free" ? "free" : "subscription" }) as unknown as EffectivePlan;
 const both = (planId: PlanId = "pro", over: Partial<RouteSetup> = {}): RouteSetup => ({ plan: plan(planId), claude: true, openai: true, claudeOwnKey: false, ...over });
 const healthy = { anthropic: true, openai: true };
@@ -57,133 +57,146 @@ describe("Farbaek AI reads a question (stage 203)", () => {
   });
 });
 
-describe("Farbaek AI's route (stage 203)", () => {
-  it("answers with GPT-6 Luna by default, with Claude Haiku standing by, on every plan", () => {
-    for (const p of ["free", "starter", "pro"] as const) {
-      const r = planChatRoute(both(p), "auto", "balanced", q(), healthy);
-      expect(models(r)).toEqual(["gpt-6-luna", "claude-haiku-5-5"]);
-      expect(r!.candidates[0]).toMatchObject({ provider: "openai", tier: "fast", thinking: "medium" });
-    }
-  });
+const SONNET = "claude-sonnet-5-5";
+const PLANS = ["free", "starter", "pro", "max", "max_2x"] as const;
+const EFFORTS = ["quick", "balanced", "thorough"] as const;
+const KINDS = ["code", "reasoning", "analysis", "writing", "everyday"] as const;
+const LEVELS = ["simple", "moderate", "hard"] as const;
 
-  it("thinks little about simple questions and more at Thorough", () => {
-    expect(planChatRoute(both(), "auto", "balanced", q({ difficulty: "simple" }), healthy)!.candidates[0]!.thinking).toBe("low");
-    expect(planChatRoute(both(), "auto", "quick", q(), healthy)!.candidates[0]!.thinking).toBe("low");
-    expect(planChatRoute(both(), "auto", "thorough", q(), healthy)!.candidates[0]!.thinking).toBe("high");
-  });
-
-  it("steps a hard question up a tier, to the provider that leads for its kind, with a fast model as the last resort", () => {
-    expect(models(planChatRoute(both(), "auto", "balanced", q({ kind: "code", difficulty: "hard" }), healthy))).toEqual(["claude-sonnet-5-5", "gpt-6.1-sol", "claude-haiku-5-5"]);
-    expect(models(planChatRoute(both(), "auto", "balanced", q({ kind: "reasoning", difficulty: "hard" }), healthy))).toEqual(["gpt-6.1-sol", "claude-sonnet-5-5", "gpt-6-luna"]);
-    expect(models(planChatRoute(both(), "auto", "balanced", q({ kind: "writing", difficulty: "hard" }), healthy))).toEqual(["gpt-6.1-terra", "claude-sonnet-5-5", "gpt-6-luna"]);
-    expect(models(planChatRoute(both(), "auto", "balanced", q({ kind: "analysis", difficulty: "hard" }), healthy))[0]).toBe("claude-sonnet-5-5");
-    // Pictures at the standard tier go to the writing and pictures model.
-    expect(models(planChatRoute(both(), "auto", "balanced", q({ kind: "everyday", difficulty: "hard", pictures: true }), healthy))[0]).toBe("gpt-6.1-terra");
-  });
-
-  it("no longer gives a hard question a fast model just because Quick was chosen", () => {
-    expect(planChatRoute(both(), "auto", "quick", q({ kind: "reasoning", difficulty: "hard" }), healthy)!.candidates[0]).toMatchObject({ model: "gpt-6.1-sol", tier: "standard" });
-  });
-
-  it("goes as far as the plan allows at Thorough, and never past it", () => {
-    expect(planChatRoute(both("pro"), "auto", "thorough", q({ kind: "code", difficulty: "hard" }), healthy)!.candidates[0]!.tier).toBe("strong");
-    expect(planChatRoute(both("starter"), "auto", "thorough", q({ kind: "code", difficulty: "hard" }), healthy)!.candidates[0]!.tier).toBe("standard");
-    for (const p of ["free", "starter", "pro", "max"] as const) {
-      for (const effort of ["quick", "balanced", "thorough"] as const) {
-        const r = planChatRoute(both(p), "auto", effort, q({ difficulty: "hard" }), healthy, { again: true, previous: { model: "gpt-6-astra", rating: -1 } })!;
-        for (const c of r.candidates) expect(["fast", "standard", "strong", "frontier"].indexOf(c.tier)).toBeLessThanOrEqual(p === "free" ? 1 : p === "starter" ? 1 : 3);
+describe("Farbaek AI's route (stage 203, stage 368)", () => {
+  it("answers with Claude Sonnet whatever the plan, the answer style and the question, and never by itself with Haiku, Opus, Fable or Astra", () => {
+    for (const p of PLANS) {
+      for (const effort of EFFORTS) {
+        for (const kind of KINDS) {
+          for (const difficulty of LEVELS) {
+            for (const signals of [{}, { again: true }, { previous: { model: "claude-opus-5-5", tier: "strong" as const, rating: -1 as const } }, { previous: { model: "gpt-6-astra", rating: null } }]) {
+              const r = planChatRoute(both(p), "auto", effort, q({ kind, difficulty, short: true }), healthy, signals)!;
+              const said = [p, effort, kind, difficulty, JSON.stringify(signals)].join(" ");
+              expect(models(r)[0], said).toBe(SONNET);
+              expect(models(r).filter((m) => /haiku|opus|fable|astra/.test(m)), said).toEqual([]);
+              expect(["fast", "standard"], said).toContain(r.candidates[0]!.tier);
+            }
+          }
+        }
       }
     }
   });
 
-  it("lets Free reach a stronger model only for a question that reads as hard", () => {
-    expect(planChatRoute(both("free"), "auto", "thorough", q(), healthy)!.candidates[0]!.tier).toBe("fast");
-    expect(planChatRoute(both("free"), "auto", "balanced", q({ kind: "reasoning", difficulty: "hard" }), healthy)!.candidates[0]).toMatchObject({ model: "gpt-6.1-sol", tier: "standard" });
-    // Asking again, a thumbs-down or a short follow-up after a stronger answer don't step Free up.
-    const again = planChatRoute(both("free"), "auto", "balanced", q(), healthy, { again: true, replaced: { model: "gpt-6-luna", provider: "openai" } })!;
-    expect(again.candidates[0]).toMatchObject({ model: "claude-haiku-5-5", tier: "fast" });
-    expect(planChatRoute(both("free"), "auto", "balanced", q(), healthy, { previous: { model: "gpt-6-luna", rating: -1 } })!.candidates[0]!.tier).toBe("fast");
-    expect(planChatRoute(both("free"), "auto", "balanced", q({ short: true }), healthy, { previous: { model: "claude-sonnet-5-5", provider: "anthropic", tier: "standard", rating: null } })!.candidates[0]!.tier).toBe("fast");
+  it("keeps OpenAI standing by at the same tier, for when Claude doesn't answer", () => {
+    expect(models(planChatRoute(both(), "auto", "balanced", q(), healthy))).toEqual([SONNET, "gpt-6-luna"]);
+    expect(models(planChatRoute(both(), "auto", "balanced", q({ kind: "code", difficulty: "hard" }), healthy))).toEqual([SONNET, "gpt-6.1-sol"]);
+    expect(models(planChatRoute(both(), "auto", "balanced", q({ kind: "writing", difficulty: "hard" }), healthy))).toEqual([SONNET, "gpt-6.1-terra"]);
+    expect(models(planChatRoute(both("free"), "auto", "balanced", q(), healthy))).toEqual([SONNET, "gpt-6-luna"]);
   });
 
-  it("gives a second opinion from the other provider than the answer being replaced", () => {
-    const first = planChatRoute(both(), "auto", "balanced", q(), healthy)!;
-    expect(first.candidates[0]!.provider).toBe("openai");
-    // Without knowing the replaced answer: the other provider than the one that would lead.
-    const guessed = planChatRoute(both(), "auto", "balanced", q(), healthy, { again: true })!;
-    expect(guessed.candidates[0]).toMatchObject({ provider: "anthropic", tier: "standard", model: "claude-sonnet-5-5" });
-    expect(guessed.reason).toBe("a second opinion from another model");
-    // Knowing it: a Claude answer is replaced by OpenAI's, even where Claude would lead.
-    const known = planChatRoute(both(), "auto", "balanced", q({ kind: "code", short: true }), healthy, { again: true, replaced: { model: "claude-sonnet-5-5", provider: "anthropic" } })!;
-    expect(known.candidates[0]!.provider).toBe("openai");
+  it("thinks little about simple questions, more at Thorough, and a step more when the last try missed", () => {
+    const thinking = (effort: (typeof EFFORTS)[number], difficulty: QuestionRead["difficulty"], signals = {}) => planChatRoute(both(), "auto", effort, q({ difficulty }), healthy, signals)!.candidates[0]!.thinking;
+    expect(thinking("balanced", "simple")).toBe("low");
+    expect(thinking("balanced", "moderate")).toBe("medium");
+    expect(thinking("quick", "hard")).toBe("low");
+    expect(thinking("thorough", "simple")).toBe("high");
+    expect(thinking("quick", "simple", { again: true })).toBe("medium");
+    expect(thinking("balanced", "moderate", { again: true })).toBe("high");
+    expect(thinking("balanced", "moderate", { previous: { model: SONNET, rating: -1 } })).toBe("high");
+    expect(thinking("thorough", "hard", { again: true })).toBe("high");
+  });
+
+  it("reads more of the web for a hard question, and on Free only for that", () => {
+    const tier = (p: PlanId, effort: (typeof EFFORTS)[number], question: Partial<QuestionRead>, signals = {}) => planChatRoute(both(p), "auto", effort, q(question), healthy, signals)!.candidates[0]!.tier;
+    expect(tier("pro", "balanced", {})).toBe("fast");
+    expect(tier("pro", "quick", { difficulty: "hard" })).toBe("standard");
+    expect(tier("pro", "thorough", { difficulty: "hard" })).toBe("standard");
+    expect(tier("pro", "balanced", { short: true }, { previous: { model: SONNET, tier: "standard", rating: null } })).toBe("standard");
+    expect(tier("free", "thorough", {})).toBe("fast");
+    expect(tier("free", "balanced", { difficulty: "hard" })).toBe("standard");
+    expect(tier("free", "balanced", {}, { again: true })).toBe("fast");
+    expect(tier("free", "balanced", {}, { previous: { model: SONNET, rating: -1 } })).toBe("fast");
+    expect(tier("free", "balanced", { short: true }, { previous: { model: SONNET, tier: "standard", rating: null } })).toBe("fast");
+    // Sonnet picked by name reads as much as Auto would for the same question.
+    expect(planChatRoute(both(), SONNET, "balanced", q({ difficulty: "hard" }), healthy)!.candidates[0]).toMatchObject({ model: SONNET, tier: "standard" });
+  });
+
+  it("says why, and never that another or a stronger model came in", () => {
+    const reason = (signals = {}, question: Partial<QuestionRead> = {}) => planChatRoute(both(), "auto", "balanced", q(question), healthy, signals)!.reason;
+    expect(reason()).toBe("an everyday question");
+    expect(reason({}, { kind: "code", difficulty: "hard" })).toBe("a hard question about code");
+    expect(reason({ again: true })).toBe("another try, with more thinking");
+    // Thorough already thinks its hardest, so more isn't promised.
+    expect(planChatRoute(both(), "auto", "thorough", q(), healthy, { again: true })!.reason).toBe("another try");
+    expect(planChatRoute(both(), "auto", "thorough", q(), healthy, { previous: { model: SONNET, rating: -1 } })!.reason).toBe("an everyday question");
+    expect(reason({ previous: { model: SONNET, rating: -1 } })).toBe("more thinking, after the last answer missed");
+    expect(reason({ previous: { model: SONNET, tier: "standard", rating: null } }, { short: true })).toBe("a follow-up to the last answer");
   });
 
   it("carries on an answer with the model that started it, its own reason and no note", () => {
-    const pro = planChatRoute(both(), "auto", "balanced", q(), healthy, { keep: { model: "claude-sonnet-5-5", reason: "a hard question about code", tier: "standard" } })!;
+    const pro = planChatRoute(both(), "auto", "balanced", q(), healthy, { keep: { model: SONNET, reason: "a hard question about code", tier: "standard" } })!;
     expect(pro).toMatchObject({ reason: "a hard question about code", note: null });
-    expect(pro.candidates[0]!.model).toBe("claude-sonnet-5-5");
-    // On Free, a stepped-up answer carries on; a model Free never reaches falls back to Auto, still with no note.
+    expect(pro.candidates[0]!.model).toBe(SONNET);
+    // On Free, an answer another model started carries on there when Free includes it; one it never reaches goes to Auto, with no note.
     expect(planChatRoute(both("free"), "auto", "balanced", q(), healthy, { keep: { model: "gpt-6.1-sol", reason: "x", tier: "standard" } })!.candidates[0]!.model).toBe("gpt-6.1-sol");
     const opus = planChatRoute(both("free"), "auto", "balanced", q(), healthy, { keep: { model: "claude-opus-5-5" } })!;
     expect(opus).toMatchObject({ note: null });
-    expect(opus.candidates[0]!.model).toBe("gpt-6-luna");
+    expect(opus.candidates[0]!.model).toBe(SONNET);
+    // One Auto gave to a stronger model before this stage is finished by Sonnet; one the person picked stays with their pick.
+    for (const model of ["claude-opus-5-5", "claude-fable-5-1", "gpt-6-astra"]) {
+      expect(planChatRoute(both("max_2x"), "auto", "balanced", q(), healthy, { keep: { model, reason: "a hard question about code", tier: "strong" } })!.candidates[0]!.model, model).toBe(SONNET);
+      expect(planChatRoute(both("max_2x"), "auto", "balanced", q(), healthy, { keep: { model, reason: "the model you chose", tier: "strong" } })!.candidates[0]!.model, model).toBe(model);
+    }
+    // An answer Haiku began before this stage is finished by Sonnet: Haiku isn't asked any more.
+    expect(planChatRoute(both(), "auto", "balanced", q(), healthy, { keep: { model: "claude-haiku-5-5", reason: "x", tier: "fast" } })!.candidates[0]!.model).toBe(SONNET);
   });
 
-  it("steps up after a thumbs-down on the last answer", () => {
-    const r = planChatRoute(both(), "auto", "balanced", q(), healthy, { previous: { model: "gpt-6-luna", rating: -1 } })!;
-    expect(r.candidates[0]!.tier).toBe("standard");
-    expect(r.reason).toContain("after the last answer missed");
+  it("asks OpenAI first while Claude is failing for everyone, and says so", () => {
+    const r = planChatRoute(both(), "auto", "balanced", q(), { anthropic: false, openai: true })!;
+    expect(models(r)).toEqual(["gpt-6-luna", SONNET]);
+    expect(r.reason).toBe("an everyday question, while Claude Sonnet 5.5 is busy");
+    // OpenAI failing changes nothing, and with both failing Claude is still the one to try.
+    expect(models(planChatRoute(both(), "auto", "balanced", q(), { anthropic: true, openai: false }))).toEqual([SONNET, "gpt-6-luna"]);
+    const neither = planChatRoute(both(), "auto", "balanced", q(), { anthropic: false, openai: false })!;
+    expect(models(neither)[0]).toBe(SONNET);
+    expect(neither.reason).toBe("an everyday question");
   });
 
-  it("keeps a short follow-up on the model that answered before it, and doesn't flip providers above the fast tier", () => {
-    const followUp = planChatRoute(both(), "auto", "balanced", q({ short: true }), healthy, { previous: { model: "claude-sonnet-5-5", provider: "anthropic", tier: "standard", rating: null } })!;
-    expect(followUp.candidates[0]).toMatchObject({ model: "claude-sonnet-5-5", tier: "standard" });
-    // Above the fast tier the provider that answered last keeps answering, even where the other would lead.
-    const sticky = planChatRoute(both(), "auto", "balanced", q({ kind: "reasoning", difficulty: "hard" }), healthy, { previous: { model: "claude-sonnet-5-5", provider: "anthropic", tier: "standard", rating: 1 } })!;
-    expect(sticky.candidates[0]!.model).toBe("claude-sonnet-5-5");
-    // At the fast tier GPT-6 Luna always leads: a conversation once answered by Haiku (by a fallback, or before this stage) comes back.
-    expect(planChatRoute(both(), "auto", "balanced", q(), healthy, { previous: { model: "claude-haiku-5-5", provider: "anthropic", tier: "fast", rating: 1 } })!.candidates[0]!.model).toBe("gpt-6-luna");
-    // A provider that isn't recorded (an older answer, or one a fallback wrote) is no preference.
-    expect(planChatRoute(both(), "auto", "balanced", q({ kind: "reasoning", difficulty: "hard" }), healthy, { previous: { model: "claude-sonnet-5-5", tier: "standard", rating: null } })!.candidates[0]!.model).toBe("gpt-6.1-sol");
-  });
-
-  it("routes around a provider failing right now", () => {
-    const r = planChatRoute(both(), "auto", "balanced", q(), { anthropic: true, openai: false })!;
-    expect(models(r)).toEqual(["claude-haiku-5-5", "gpt-6-luna"]);
-    expect(r.reason).toContain("is busy");
-  });
-
-  it("keeps a workspace's own Claude key on Claude, with a faster Claude as the last resort", () => {
-    const r = planChatRoute(both("pro", { claudeOwnKey: true }), "auto", "balanced", q({ kind: "reasoning", difficulty: "hard" }), healthy)!;
-    expect(r.candidates.every((c) => c.provider === "anthropic")).toBe(true);
-    expect(models(r)).toEqual(["claude-sonnet-5-5", "claude-haiku-5-5"]);
-    expect(models(planChatRoute(both("pro", { claudeOwnKey: true }), "auto", "balanced", q(), healthy))).toEqual(["claude-haiku-5-5"]);
-    // Farbaek's own Claude failing says nothing about the workspace's key: the last resort stays on Claude.
-    expect(models(planChatRoute(both("pro", { claudeOwnKey: true }), "auto", "balanced", q({ kind: "code", difficulty: "hard" }), { anthropic: false, openai: true }))).toEqual(["claude-sonnet-5-5", "claude-haiku-5-5"]);
+  it("keeps a workspace's own Claude key on Claude", () => {
+    const own = both("pro", { claudeOwnKey: true });
+    expect(models(planChatRoute(own, "auto", "balanced", q({ kind: "reasoning", difficulty: "hard" }), healthy))).toEqual([SONNET]);
+    // Farbaek's own Claude failing says nothing about the workspace's key.
+    const r = planChatRoute(own, "auto", "balanced", q({ kind: "code", difficulty: "hard" }), { anthropic: false, openai: true })!;
+    expect(models(r)).toEqual([SONNET]);
+    expect(r.reason).not.toContain("busy");
     // A GPT model picked by hand there says the real reason.
-    expect(planChatRoute(both("pro", { claudeOwnKey: true }), "gpt-6-luna", "balanced", q(), healthy)!.note).toContain("own claude key");
+    expect(planChatRoute(own, "gpt-6-luna", "balanced", q(), healthy)!.note).toContain("own claude key");
   });
 
   it("uses Claude alone where OpenAI isn't connected, and OpenAI alone where Claude isn't", () => {
-    expect(models(planChatRoute(both("pro", { openai: false }), "auto", "balanced", q(), healthy))).toEqual(["claude-haiku-5-5"]);
+    expect(models(planChatRoute(both("pro", { openai: false }), "auto", "balanced", q(), healthy))).toEqual([SONNET]);
     expect(models(planChatRoute(both("pro", { claude: false }), "auto", "balanced", q({ kind: "code", difficulty: "hard" }), healthy))).toEqual(["gpt-6.1-sol", "gpt-6-luna"]);
+    expect(models(planChatRoute(both("pro", { claude: false }), "auto", "balanced", q(), healthy))).toEqual(["gpt-6-luna"]);
   });
 
-  it("honours a model picked by hand when the plan includes it, and says so when it doesn't", () => {
-    const picked = planChatRoute(both(), "claude-haiku-5-5", "balanced", q({ kind: "code", difficulty: "hard" }), healthy)!;
-    expect(picked.candidates[0]).toMatchObject({ model: "claude-haiku-5-5", provider: "anthropic" });
-    expect(picked.reason).toBe("the model you chose");
-    const notIncluded = planChatRoute(both("free"), "gpt-6.1-sol", "balanced", q(), healthy)!;
-    expect(notIncluded.candidates[0]!.model).toBe("gpt-6-luna");
+  it("honours a model picked by hand when the plan includes it, with Sonnet taking over if it fails, and says so when it doesn't", () => {
+    const opus = planChatRoute(both(), "claude-opus-5-5", "balanced", q({ kind: "code", difficulty: "hard" }), healthy)!;
+    expect(opus).toMatchObject({ reason: "the model you chose", note: null });
+    expect(models(opus)).toEqual(["claude-opus-5-5", SONNET, "gpt-6.1-sol"]);
+    // Fable is never answered for by Astra, nor Astra by Fable: only a person picks either.
+    expect(models(planChatRoute(both("max_2x"), "claude-fable-5-1", "balanced", q(), healthy))).toEqual(["claude-fable-5-1", SONNET, "gpt-6.1-sol"]);
+    expect(models(planChatRoute(both("max_2x"), "gpt-6-astra", "balanced", q(), healthy))).toEqual(["gpt-6-astra", SONNET, "gpt-6.1-sol"]);
+    expect(models(planChatRoute(both("free"), "gpt-6-luna", "balanced", q(), healthy))).toEqual(["gpt-6-luna", SONNET]);
+    const notIncluded = planChatRoute(both("free"), "claude-opus-5-5", "balanced", q(), healthy)!;
+    expect(notIncluded.candidates[0]!.model).toBe(SONNET);
     expect(notIncluded.note).toContain("isn't available here");
+    // A choice of Haiku kept in a browser from before isn't in the list any more: Auto answers, with nothing to explain.
+    expect(planChatRoute(both(), "claude-haiku-5-5", "balanced", q(), healthy)).toMatchObject({ note: null, candidates: [{ model: SONNET }, { model: "gpt-6-luna" }] });
   });
 
   it("never lists more than three candidates, or one model twice", () => {
-    for (const kind of ["code", "reasoning", "analysis", "writing", "everyday"] as const) {
-      for (const difficulty of ["simple", "moderate", "hard"] as const) {
-        const r = planChatRoute(both("max"), "auto", "thorough", q({ kind, difficulty }), healthy, { again: true })!;
-        expect(r.candidates.length).toBeLessThanOrEqual(3);
-        expect(new Set(models(r)).size).toBe(r.candidates.length);
+    for (const wanted of ["auto", "claude-opus-5-5", "gpt-6.1-sol", "gpt-6-astra"]) {
+      for (const kind of KINDS) {
+        for (const difficulty of LEVELS) {
+          const r = planChatRoute(both("max_2x"), wanted, "thorough", q({ kind, difficulty }), healthy, { again: true })!;
+          expect(r.candidates.length).toBeLessThanOrEqual(3);
+          expect(new Set(models(r)).size).toBe(r.candidates.length);
+        }
       }
     }
   });

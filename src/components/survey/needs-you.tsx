@@ -116,7 +116,7 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
         {/* Keyed by the version, so a newer version clears a card's old answer (stage 303). */}
         {e.confirm ? <ConfirmItem key={`${e.confirm}@${baseVersion}`} projectId={projectId} baseVersion={baseVersion} keyId={e.confirm} confirmed={false} readOnly={readOnly} /> : null}
         {e.habit ? <HabitChoice projectId={projectId} baseVersion={baseVersion} style={e.habit.style} choices={e.habit.choices} readOnly={readOnly} /> : null}
-        {e.keep ? <KeepAsSurveyed key={`${e.keep.key}@${baseVersion}`} projectId={projectId} baseVersion={baseVersion} keyId={e.keep.key} kept={e.keep.kept} readOnly={readOnly} {...(e.leftOut ? { label: "Leave it out" } : e.join ? { label: "It isn't drawn" } : e.code === "SKETCH_OTHER_JOB" ? { label: "It's this job's sketch" } : e.code === "SKETCH_CLITCH" ? { label: "Leave it off" } : e.code === "CLITCH_UNSAID" || e.code === "CLITCH_NONE_KEPT" ? { label: "No clitch here" } : e.code === "DETAILS_TO_PLACE" ? { label: "Placed, or not needed" } : {})} /> : null}
+        {e.keep ? <KeepAsSurveyed key={`${e.keep.key}@${baseVersion}`} projectId={projectId} baseVersion={baseVersion} keyId={e.keep.key} kept={e.keep.kept} readOnly={readOnly} {...(e.leftOut ? { label: "Leave it out" } : e.join ? { label: "It isn't drawn" } : e.code === "SKETCH_OTHER_JOB" ? { label: "It's this job's sketch" } : e.code === "SKETCH_CLITCH" ? { label: "Leave it off" } : e.code === "CLITCH_UNSAID" || e.code === "CLITCH_NONE_KEPT" ? { label: "No clitch here" } : e.code === "DETAILS_TO_PLACE" ? { label: "Placed, or not needed" } : e.code === "OLD_PLAN_FIGURES_DIFFER" ? { label: "The survey's figures stand" } : {})} /> : null}
         {e.clitch ? <AddReadClitch projectId={projectId} baseVersion={baseVersion} offers={e.clitch.offers} asked={e.clitch.asked === true} readOnly={readOnly} /> : null}
         {e.join ? <JoinPoints projectId={projectId} baseVersion={baseVersion} pairs={e.join.pairs} join={!e.join.made} readOnly={readOnly} /> : null}
         {e.leftOut ? <PutBackLine projectId={projectId} baseVersion={baseVersion} line={e.leftOut.line} readOnly={readOnly} /> : null}
@@ -128,8 +128,8 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
         ) : null}
         {/* A point's own finding is shown at the point on the drawing; one about a sketch keeps its link to the sketch too (review of stage 344). */}
         {e.step && e.step !== "plan" && !(e.point && e.step === "points") ? (
-          <Link href={`${base}?step=${e.step}`} className="inline-flex min-h-10 items-center text-sm font-medium text-accent underline-offset-2 hover:underline">
-            {e.code.startsWith("SKETCH_") ? "See the sketch" : e.group === "fix" ? "Fix it" : e.confirm ? "Correct it" : "Open"} on the {STEP_NAMES[e.step]} step
+          <Link href={`${base}?step=${e.step}${e.code === "OLD_PLAN_NOT_CARRIED" ? "#old-plan-transfer" : ""}`} className="inline-flex min-h-10 items-center text-sm font-medium text-accent underline-offset-2 hover:underline">
+            {e.code.startsWith("SKETCH_") ? "See the sketch" : e.code === "OLD_PLAN_NOT_CARRIED" ? "Go through the list" : e.group === "fix" ? "Fix it" : e.confirm ? "Correct it" : "Open"} on the {STEP_NAMES[e.step]} step
           </Link>
         ) : null}
       </div>
@@ -168,7 +168,7 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
           <div className="grid gap-5">
             {readOnly ? <p className="text-sm text-ink-3">{readOnly}</p> : null}
             <p className="hidden text-sm text-ink-2 lg:block">
-              Only {open === 1 ? "this needs" : `these ${open} need`} you. {list.fix.length > 0 ? "Fix what must be fixed first: the plan can't be exported until then." : ""}
+              Only {open === 1 ? "this needs" : `these ${open} need`} you. {list.fix.length > 0 ? "Fix what must be fixed first: a print is marked “Not finished” until then." : ""}
             </p>
             {list.fix.length > 0 ? (
               <section aria-label="Must fix" className="grid gap-2">

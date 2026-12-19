@@ -19,19 +19,24 @@ import { closeUpPlaces } from "@/core/survey/sketchintel/close-ups";
 import { cutCloseUps } from "@/server/survey/close-ups";
 import { measureInk } from "@/server/survey/ink";
 import { sketchFileNames, sketchTooSmall } from "@/core/survey/autosurvey/sketch";
-import { pruneProvenance, surveyDocumentSchema, type SurveyDocument } from "@/core/survey/document";
+import { newPlanDocument, pruneProvenance, surveyDocumentSchema, type SurveyDocument } from "@/core/survey/document";
+import { LOCAL_CRS } from "@/core/survey/crs";
+import { withDefaults } from "@/core/survey/autosurvey/defaults";
+import { oldPlanProjectName, startedSentence } from "@/core/survey/oldplan/start";
+import { canChooseAs, inventorySentence, planAs, type InventorySaid } from "@/core/survey/oldplan/inventory";
+import { hasSurveyorDetails, loadStartingDefaults } from "@/server/survey/defaults";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { applySketch, withoutWaitingSketchItems } from "@/core/survey/sketchintel/apply";
 import { withSketchClitches } from "@/core/survey/sketchintel/clitch-reads";
 import { withAutoCorrections } from "@/core/survey/sketchintel/correct";
 import { interpretDocument, looksLikeAnotherJob, sketchQuestionFindings, strangeNumbers } from "@/core/survey/sketchintel/findings";
 import { createAnthropicSketchReader, type SketchImage } from "@/server/ai/sketch-reader";
-import { createAnthropicSurveyDrafter, type ReadRequest } from "@/server/ai/survey-drafter";
+import { createAnthropicSurveyDrafter } from "@/server/ai/survey-drafter";
 import { aiForWorkspace } from "@/server/ai/workspace-ai";
 import { createSupabaseAdminClient } from "@/server/supabase/admin";
 import { createSupabaseServerClient } from "@/server/supabase/server";
-import { surveyAiDaily } from "@/server/survey/assistant";
-import { BRIEF_LIMITS, PHOTO_LIMITS, draftSurveyPlan, imageTypeOf, pdfPages, readSurveyPhotos, scanLimit, scanTypeOf, type SurveyDraftDeps } from "@/server/survey/drafting";
+import { BRIEF_LIMITS, draftSurveyPlan, imageTypeOf, readSurveyPhotos, type FiguresSaid, type SurveyDraftDeps } from "@/server/survey/drafting";
+import { dailyShare, draftRecorder, keepScans, scansOf } from "@/server/survey/scans";
 import { loadSurveyProject, type SurveyProjectData } from "@/server/survey/read";
 import { JobTracker, loadJob } from "@/server/survey/jobs";
 import { SKETCH_PHOTOS, checkPlanAgainstSketch, readFieldSketches } from "@/server/survey/sketches";
@@ -51,35 +56,19 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export type SurveyDraftState =
   | { status: "idle" }
   | { status: "error"; message: string }
-  | ({ status: "done"; source: "ai_brief" | "ai_photo"; baseVersion: number; model: string } & Pick<DraftResult, "document" | "accepted" | "dropped" | "questions" | "suggestions" | "roadEdits" | "redraw">);
+  | ({ status: "done"; source: "ai_brief" | "ai_photo"; baseVersion: number; model: string; /** What the read says of the old plan's printed figures (stage 360). */ figures?: FiguresSaid; /** Whether the scans were kept with the project. */ scansKept?: boolean; /** What the list of the paper's writing came to (stage 361). */ inventory?: InventorySaid } & Pick<DraftResult, "document" | "accepted" | "dropped" | "questions" | "suggestions" | "roadEdits" | "redraw">);
 
 const uuid = z.string().uuid();
 
-function recorder(admin: SupabaseClient): SurveyDraftDeps {
-  return {
-    async recordAiDraft(i) {
-      const { error } = await admin.rpc("app_survey_record_ai_draft", { p_org: i.orgId, p_actor: i.actor, p_project: i.projectId, p_operation: i.operation, p_model: i.model.slice(0, 80), p_accepted: i.accepted, p_dropped: i.dropped, p_questions: i.questions });
-      return error ? { ok: false, error: error.message } : { ok: true, value: null };
-    },
-  };
+/** The signed-in contributor of the open workspace, with the client that reads as them and the one that writes for them. */
+interface Gate {
+  orgId: string;
+  userId: string;
+  user: SupabaseClient;
+  admin: SupabaseClient;
 }
 
-/** The signed-in contributor, the project's latest version (which must be the one on their screen), and the AI set up for the workspace. */
-type Prepared =
-  | { error: string }
-  | {
-      /** `own`: the workspace's own Anthropic key, not Farbaek's (ADR 0125): what runs on Farbaek's other keys depends on it. */
-      ai: { deps: ReturnType<typeof createSupabaseWriteDeps> & SurveyDraftDeps; own: boolean };
-      source: { family: "anthropic"; create: (s: { model: string }) => ReturnType<typeof createAnthropicSurveyDrafter> };
-      admin: SupabaseClient;
-      user: SupabaseClient;
-      client: Anthropic | undefined;
-      data: SurveyProjectData;
-      common: { orgId: string; userId: string; projectId: string; document: SurveyDocument; points: SurveyProjectData["points"] };
-    };
-
-async function prepare(projectId: string, baseVersion: number, label: string, kind: "draft" | "read"): Promise<Prepared> {
-  if (!uuid.safeParse(projectId).success || !Number.isInteger(baseVersion)) return { error: SURVEY_MESSAGES.INVALID_REQUEST };
+async function gate(): Promise<{ error: string } | Gate> {
   const ctx = await loadAppContext();
   if (!ctx) redirect("/sign-in");
   if (ctx.mode === "demo") return { error: "The demo workspace is read-only, and its plan is sample data, so drafting is off here." };
@@ -88,24 +77,52 @@ async function prepare(projectId: string, baseVersion: number, label: string, ki
   if (!ctx.role || !CONTRIBUTOR_ROLES.includes(ctx.role)) return { error: SURVEY_MESSAGES.FORBIDDEN };
   const [user, admin] = [await createSupabaseServerClient(), createSupabaseAdminClient()];
   if (!user || !admin) return { error: SURVEY_MESSAGES.NOT_CONFIGURED };
-  const orgId = ctx.current.id;
-  const data: SurveyProjectData | null = await loadSurveyProject(user, orgId, projectId);
+  return { orgId: ctx.current.id, userId: ctx.user.id, user, admin };
+}
+
+type AiReady = {
+  /** `own`: the workspace's own Anthropic key, not Farbaek's (ADR 0125): what runs on Farbaek's other keys depends on it. */
+  ai: { deps: ReturnType<typeof createSupabaseWriteDeps> & SurveyDraftDeps; own: boolean };
+  source: { family: "anthropic"; create: (s: { model: string }) => ReturnType<typeof createAnthropicSurveyDrafter> };
+  client: Anthropic | undefined;
+};
+
+/** The AI set up for the workspace, with the day's fair share counted for this person. */
+async function aiGate(g: Gate, label: string, kind: "draft" | "read"): Promise<{ error: string } | AiReady> {
+  const deps = { ...createSupabaseWriteDeps(g.user, g.admin, g.userId), ...draftRecorder(g.admin) };
+  const ai = await aiForWorkspace(g.orgId, deps, { timeout: 180_000, claudeOnly: label });
+  if ("error" in ai) return { error: ai.error };
+  // Free while it's tested (ADR 0212): a day's fair share for one person on Farbaek's key. A workspace's own key has no such limit.
+  if (!ai.own) {
+    const spent = await dailyShare(g.admin, g.userId, kind);
+    if (spent) return { error: spent.error };
+  }
+  const source = { family: "anthropic" as const, create: (s: { model: string }) => createAnthropicSurveyDrafter({ model: s.model, client: ai.client }) };
+  return { ai, source, client: ai.client };
+}
+
+/** The signed-in contributor, the project's latest version (which must be the one on their screen), and the AI set up for the workspace. */
+type Prepared =
+  | { error: string }
+  | (AiReady & {
+      admin: SupabaseClient;
+      user: SupabaseClient;
+      data: SurveyProjectData;
+      common: { orgId: string; userId: string; projectId: string; document: SurveyDocument; points: SurveyProjectData["points"] };
+    });
+
+async function prepare(projectId: string, baseVersion: number, label: string, kind: "draft" | "read"): Promise<Prepared> {
+  if (!uuid.safeParse(projectId).success || !Number.isInteger(baseVersion)) return { error: SURVEY_MESSAGES.INVALID_REQUEST };
+  const g = await gate();
+  if ("error" in g) return g;
+  const data: SurveyProjectData | null = await loadSurveyProject(g.user, g.orgId, projectId);
   if (!data) return { error: SURVEY_MESSAGES.NOT_FOUND };
   if (data.drawing.version !== baseVersion) return { error: "A newer version of this plan was saved. Reload, then draft again." };
   if (!data.drawing.readable) return { error: "This version couldn't be read, so there's nothing to draft onto. Reload, or ask support." };
   if (kind === "draft" && data.points.length === 0) return { error: "Import the surveyed points first: the draft names lots by their corner points." };
-  const deps = { ...createSupabaseWriteDeps(user, admin, ctx.user.id), ...recorder(admin) };
-  const ai = await aiForWorkspace(orgId, deps, { timeout: 180_000, claudeOnly: label });
-  if ("error" in ai) return { error: ai.error };
-  // Free while it's tested (ADR 0212): a day's fair share for one person on Farbaek's key. A workspace's own key has no such limit.
-  if (!ai.own) {
-    const daily = surveyAiDaily()[kind];
-    const day = await admin.rpc("app_rate_limit", { p_key: `survey-${kind}-day:${ctx.user.id}`, p_window_seconds: 86_400, p_limit: daily });
-    if (day.error) return { error: "Drafting isn't available right now. Try again in a minute." };
-    if (day.data !== true) return { error: `That's ${daily} ${kind === "draft" ? "drafts" : "photo reads"} today, the most for one person while Survey Studio is being tested. It's back tomorrow; everything without AI still works.` };
-  }
-  const source = { family: "anthropic" as const, create: (s: { model: string }) => createAnthropicSurveyDrafter({ model: s.model, client: ai.client }) };
-  return { ai, source, admin, user, client: ai.client, data, common: { orgId, userId: ctx.user.id, projectId, document: data.drawing.document, points: data.points } };
+  const ready = await aiGate(g, label, kind);
+  if ("error" in ready) return ready;
+  return { ...ready, admin: g.admin, user: g.user, data, common: { orgId: g.orgId, userId: g.userId, projectId, document: data.drawing.document, points: data.points } };
 }
 
 /** "Draft the plan": reads the surveyor's description into a draft to review. */
@@ -120,29 +137,15 @@ export async function draftSurveyPlanAction(input: { projectId: string; baseVers
   return { status: "done", source: "ai_brief", baseVersion: p.data.drawing.version, ...r.value };
 }
 
-/**
- * The photos or scanned PDFs of an earlier plan or deed sent with a read (stage 296), checked by their own bytes: each a JPEG, PNG or
- * WebP photo within its size, or a PDF within its own; at most six (stage 350), and within what one request carries together.
- */
-async function scansOf(form: FormData, what: string): Promise<{ images: ReadRequest["images"] } | { error: string }> {
-  const files = form.getAll("photo").filter((f): f is File => typeof f === "object" && f !== null && "arrayBuffer" in f);
-  if (files.length < 1 || files.length > PHOTO_LIMITS.count) return { error: `Choose one to ${PHOTO_LIMITS.count} photos or PDF scans of ${what}.` };
-  if (files.reduce((sum, f) => sum + f.size, 0) > PHOTO_LIMITS.totalBytes) return { error: "The photos and scans are too large together. Send fewer, or smaller scans." };
-  const images: ReadRequest["images"] = [];
-  for (const f of files) {
-    const data = Buffer.from(await f.arrayBuffer());
-    const mediaType = scanTypeOf(data);
-    if (!mediaType) return { error: "Use photos saved as JPEG, PNG or WebP, or scans saved as PDF." };
-    if (data.length > scanLimit(mediaType)) return { error: mediaType === "application/pdf" ? `A PDF scan can be up to ${PHOTO_LIMITS.pdfBytes / 1_000_000} MB. Scan it at a lower resolution, or photograph the pages.` : "One of the photos is too large. Choose it again so Farbaek can shrink it." };
-    // Checked before the day's allowance is touched: a long PDF is refused here, not after.
-    if (mediaType === "application/pdf" && pdfPages(data) > PHOTO_LIMITS.pdfPages) return { error: `A PDF scan can have up to ${PHOTO_LIMITS.pdfPages} pages. Send only the pages with the title, the place and the boundaries.` };
-    images.push({ mediaType, data });
-  }
-  return { images };
-}
 
-/** "Read an old plan": reads photos or scanned PDFs of an earlier plan or deed into the title. They aren't stored. */
+/**
+ * "Read an old plan": reads photos or scanned PDFs of an earlier plan or deed into a draft to review, each detail with where it was
+ * read. With `figures`, the old plan's printed bearings, distances and extents are copied too (stage 360). The scans are kept with
+ * the project only when the surveyor chose that (`keep`), so a detail can show the page it came from.
+ */
 export async function readOldPlanAction(form: FormData): Promise<SurveyDraftState> {
+  // The scans go to Anthropic, and may be kept with the project: only with the surveyor's say-so on this request, as every other read.
+  if (form.get("consent") !== "yes") return { status: "error", message: "The old plan or deed is read only when you agree to send its photos or scans to Anthropic for reading." };
   const projectId = String(form.get("projectId") ?? "");
   const baseVersion = Number(form.get("baseVersion"));
   const scans = await scansOf(form, "the old plan or deed");
@@ -150,9 +153,14 @@ export async function readOldPlanAction(form: FormData): Promise<SurveyDraftStat
   const { images } = scans;
   const p = await prepare(projectId, baseVersion, "Reading old plans", "read");
   if ("error" in p) return { status: "error", message: p.error };
-  const r = await readSurveyPhotos(p.ai.deps, p.source, { ...p.common, images });
+  const r = await readSurveyPhotos(p.ai.deps, p.source, { ...p.common, images, figures: form.get("figures") === "yes" });
   if (!r.ok) return { status: "error", message: r.message };
-  return { status: "done", source: "ai_photo", baseVersion: p.data.drawing.version, ...r.value };
+  // Said only when keeping was asked for: kept, or couldn't be.
+  const scansKept = form.get("keep") === "yes" ? await keepScans(p.admin, p.common, projectId, images, r.value.document) : undefined;
+  // The reader's answers as they came are for the assistant's import (stage 366): the Draft step's review has no use for them.
+  const { raw: _raw, ...value } = r.value;
+  void _raw;
+  return { status: "done", source: "ai_photo", baseVersion: p.data.drawing.version, ...value, ...(scansKept === undefined ? {} : { scansKept }) };
 }
 
 export type TitleReadState = { status: "error"; message: string } | { status: "done"; message: string; version: number; filled: number };
@@ -177,7 +185,13 @@ export async function readTitleIntoPlanAction(form: FormData): Promise<TitleRead
   // Only differences from what the surveyor typed, or only things to place (stage 350 review), still count: the list is kept, and the
   // differences are said, to be taken on the Draft step's review.
   const differs = r.value.suggestions?.length ?? 0;
-  const listed = r.value.document.detailsRead !== p.data.drawing.document.detailsRead;
+  // Something to place, a Reference, or the paper's writing listed (or marked as not listed), which the plan is checked against: the
+  // list of scans alone, which every read now adds to, is not something read.
+  const listOf = (d: SurveyDocument) => {
+    const k = d.detailsRead;
+    return JSON.stringify([k?.toPlace ?? [], k?.legend ?? [], k?.inventory ?? [], k?.own ?? {}, k?.unlisted ?? [], k?.cut === true]);
+  };
+  const listed = listOf(r.value.document) !== listOf(p.data.drawing.document);
   // An old plan that was itself a resurvey (stage 350 production check): what it cites is said, to be taken on the Draft step's review.
   const citedSaid = r.value.redraw ? ` ${r.value.redraw.said} If your plan redraws that same survey, read the old plan on the Draft step to use it.` : "";
   const differSaid = (differs > 0 ? ` ${differs} ${differs === 1 ? "detail differs" : "details differ"} from what you typed: read the old plan on the Draft step to compare and choose.` : "") + citedSaid;
@@ -187,7 +201,107 @@ export async function readTitleIntoPlanAction(form: FormData): Promise<TitleRead
   const n = r.value.accepted.length;
   const saved = await saveSurveyDrawingAction({ projectId, baseVersion, document: reviewed, note: `Details read from a photo of the deed or an old plan: ${n}` });
   if (saved.status !== "done" || saved.version === undefined) return { status: "error", message: saved.status === "error" ? saved.message : "The title couldn't be saved." };
-  return { status: "done", message: `${n} ${n === 1 ? "detail" : "details"} read from the deed or old plan and put on the plan, each waiting for you to confirm it.${differSaid}`, version: saved.version, filled: n };
+  // Kept with the project when the surveyor chose that (stage 360), so each detail can show the page it was read from: only once
+  // the plan's record names them, never for a read that wasn't saved.
+  if (form.get("keep") === "yes") await keepScans(p.admin, p.common, projectId, images, reviewed);
+  const listSaid = inventorySentence(r.value.inventory);
+  const put = n === 0 ? "Nothing new was put on the plan from the deed or old plan." : `${n} ${n === 1 ? "detail" : "details"} read from the deed or old plan and put on the plan, each waiting for you to confirm it.`;
+  return { status: "done", message: `${put}${listSaid ? ` ${listSaid}` : ""}${differSaid}`, version: saved.version, filled: n };
+}
+
+/** The most open plans a workspace holds: the database's own limit (v93), asked here only to refuse before a read is paid for. */
+const PLAN_LIMIT = 200;
+
+/** How many plans the workspace has open, read as the person. Null when it can't be asked: the database still decides. */
+async function openPlans(user: SupabaseClient, orgId: string): Promise<number | null> {
+  try {
+    const { count, error } = await user.from("survey_projects").select("id", { count: "exact", head: true }).eq("org_id", orgId).is("archived_at", null);
+    return error || typeof count !== "number" ? null : count;
+  } catch {
+    return null;
+  }
+}
+
+export type OldPlanStartState = { status: "error"; message: string; projectId?: string } | { status: "done"; projectId: string; message: string };
+
+/**
+ * A plan started from an old plan alone (stage 360, ADR 0365). The scans are read for every detail and, twice, for the printed
+ * bearings, distances and extents; only when something was read is a project made, on local coordinates, with everything read saved
+ * on it unconfirmed and the figures kept as a record. Nothing is drawn here: the surveyor checks the figures on the Draft step, then
+ * draws from them with a press. The scans go to Anthropic only with the surveyor's say-so on this request, and are kept with the
+ * project only when they chose that.
+ */
+export async function startFromOldPlanAction(form: FormData): Promise<OldPlanStartState> {
+  if (form.get("consent") !== "yes") return { status: "error", message: "The old plan is read only when you agree to send its photos or scans to Anthropic for reading." };
+  const scans = await scansOf(form, "the old plan");
+  if ("error" in scans) return { status: "error", message: scans.error };
+  const { images } = scans;
+  const g = await gate();
+  if ("error" in g) return { status: "error", message: g.error };
+  // Asked before anything is sent for reading: a workspace at its limit of plans isn't charged for a read it couldn't keep. The
+  // database is still the one that decides when the plan is made.
+  const open = await openPlans(g.user, g.orgId);
+  if (open !== null && open >= PLAN_LIMIT) return { status: "error", message: `This workspace has ${PLAN_LIMIT} survey plans, the most it holds. Archive one you no longer need, then start again. Nothing was sent for reading.` };
+  const ready = await aiGate(g, "Reading old plans", "read");
+  if ("error" in ready) return { status: "error", message: ready.error };
+  const actor = { orgId: g.orgId, userId: g.userId };
+  // The surveyor's own carried defaults (sheet, statement, code list), and their name on the plan when they have surveyor details here.
+  let document = withDefaults(newPlanDocument(), await loadStartingDefaults(g.user, g.orgId, g.userId));
+  if (uuid.safeParse(g.userId).success && (await hasSurveyorDetails(g.user, g.orgId, g.userId))) document = { ...document, surveyorUserId: g.userId };
+  // The read's audit line names its project, which exists only once something was read: held until then. A read that starts no
+  // project is still on the workspace's record, with no project to name (v113).
+  type Audit = Parameters<SurveyDraftDeps["recordAiDraft"]>[0];
+  const held: { audit: Audit | null } = { audit: null };
+  const deps = { ...ready.ai.deps, recordAiDraft: async (i: Audit) => ((held.audit = i), { ok: true as const, value: null }) };
+  const unfiled = async () => {
+    const a = held.audit;
+    if (!a) return;
+    try {
+      await g.admin.rpc("app_survey_record_read_unfiled", { p_org: a.orgId, p_actor: a.actor, p_model: a.model.slice(0, 80), p_accepted: a.accepted, p_dropped: a.dropped, p_questions: a.questions });
+    } catch {
+      // The read's cost is on the usage record either way; this line is the audit's.
+    }
+  };
+  const r = await readSurveyPhotos(deps, ready.source, { ...actor, projectId: "", document, points: [], images, figures: true });
+  if (!r.ok) return { status: "error", message: `${r.message} No plan was started.` };
+  const figures = r.value.document.detailsRead?.figures;
+  if (r.value.accepted.length === 0 && !figures) {
+    await unfiled();
+    return { status: "error", message: "Nothing on these scans could be read into a plan, so no plan was started. Check that they show the old plan's title and its figures, and that the photos are sharp." };
+  }
+  // Everything read kept, nothing confirmed: each detail waits for the surveyor, as after any read.
+  const reviewed = surveyDocumentSchema.safeParse(applyReview(document, r.value, { removed: new Set(), confirmed: new Set() }));
+  if (!reviewed.success) {
+    await unfiled();
+    return { status: "error", message: "What was read didn't pass the plan's own checks, so no plan was started. Try again." };
+  }
+  // On local coordinates because the figures give no place on a grid. Farbaek chose that, not the surveyor, so it isn't recorded as
+  // confirmed by them: the plan's checks ask them to confirm it before it can be approved.
+  const created = await surveyStore.createProject(g.admin, actor, { name: oldPlanProjectName(String(form.get("title") ?? ""), reviewed.data, new Date()), planType: "cadastral", crsId: LOCAL_CRS.id, confirm: false, document });
+  if (!created.ok) {
+    await unfiled();
+    return { status: "error", message: `${created.message} No plan was started.` };
+  }
+  const projectId = created.value;
+  if (held.audit) await ready.ai.deps.recordAiDraft({ ...held.audit, projectId }).catch(() => null);
+  // With nothing surveyed afresh, the new plan is the old plan made again (stage 361, ADR 0369): it keeps the old plan's own number
+  // and dates, never today's, each waiting for the surveyor like everything read. They can make it a new survey on the Draft step.
+  const again = canChooseAs(reviewed.data) ? surveyDocumentSchema.safeParse(planAs(reviewed.data, "same").document) : null;
+  const plan = again?.success ? again.data : reviewed.data;
+  const first = await loadSurveyProject(g.user, g.orgId, projectId);
+  const n = r.value.accepted.length;
+  const lots = figures?.lots.length ?? 0;
+  const saved = first
+    ? await saveSurveyDrawingAction({ projectId, baseVersion: first.drawing.version, document: plan, note: `Read from an old plan: ${n} ${n === 1 ? "detail" : "details"}${lots > 0 ? `, and the printed figures of ${lots} ${lots === 1 ? "lot" : "lots"}` : ""}` })
+    : null;
+  revalidatePath("/app/survey");
+  if (!saved || saved.status !== "done") {
+    return { status: "error", projectId, message: `The plan was started, but what was read couldn't be saved on it${saved?.status === "error" ? `: ${saved.message}` : "."} Open it and read the old plan again from its Draft step. No scan was kept.` };
+  }
+  // Kept only once the plan's record names them: a scan is never kept for a read that wasn't saved.
+  if (form.get("keep") === "yes") await keepScans(g.admin, actor, projectId, images, plan);
+  const listed = inventorySentence(r.value.inventory);
+  return { status: "done", projectId, message: `${startedSentence(n, r.value.figures)}${listed ? ` ${listed}` : ""}${again?.success ? " It is set up as the same plan made again, with the old plan's own number and dates." : ""}` };
 }
 
 export type SketchReadState = { status: "idle" } | { status: "error"; message: string } | { status: "done"; message: string; version: number; readings: number; unreadable: number; drawn?: number; questions?: number };

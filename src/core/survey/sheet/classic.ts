@@ -17,6 +17,7 @@ import { BEARING_CONVENTION } from "../angles";
 import { drawClitches, reserveClitches } from "./clitches";
 import { drawStrips } from "./strips";
 import { drawDimensions } from "./dimensions";
+import { drawOwnPoints } from "./own-points";
 import { codesAreCommonList } from "../codes";
 import { lotName, PAPER_SIZES, type PaperSize } from "../document";
 import { titleSentence, regionLine, type Run } from "../description";
@@ -33,7 +34,7 @@ import { movedPart, offsetKeyForEntity, partKey } from "./entities";
 import type { Quad } from "./labels";
 import { atPage, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawNeedleNorth, drawRoads, drawSketchNumbers, quadsOverlap, textQuad, type DrawCtx } from "./draw";
 import { advanceWidth, textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
-import { drawingLines, SRI_LANKA_CLASSIC_V1 as T } from "./template";
+import { drawingLines, drawingText, SRI_LANKA_CLASSIC_V1 as T } from "./template";
 import { MAX_GRID_PLACES, MAX_SHEETS, clipItems, gridEdges, keyToSheets, matchLines, matchSpot, numberSheets, showsDrawing, tileGrid, type Sheet } from "./tiles";
 
 const PREFERRED_SCALES = [500, 1000, 1250, 2000, 2500, 4000, 5000, 10000] as const;
@@ -328,10 +329,22 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   let chosen: { lay: ReturnType<typeof plan>; scale: number | null } | null = null;
   let suggested: number | null = null;
   const tryScales = doc.settings.scale ? [doc.settings.scale] : [...PREFERRED_SCALES];
+  // A paper's layout is the same at every scale, so it's laid out once however many scales are tried on it.
+  const laid = new Map<PaperSize, ReturnType<typeof plan>>();
+  const layOn = (p: PaperSize) => {
+    const known = laid.get(p);
+    if (known) return known;
+    const lay = plan(frameFor(p, landscape));
+    laid.set(p, lay);
+    return lay;
+  };
+  // The first paper and scale the drawing fits is the choice. It is not passed over for a sheet whose own text doesn't fit (stage 362,
+  // ADR 0370): every text size here is a share of the sheet's height, so a larger sheet is the same layout enlarged, and a line too wide
+  // for A4 is too wide for A3 (auto-paper.test.ts). Turning the sheet is what gives a wide line room, and that is the person's choice.
   for (const pass of doc.settings.paper === "auto" ? [papers, ["A2" as PaperSize]] : [papers]) {
     for (const scale of tryScales) {
       for (const p of pass) {
-        const lay = plan(frameFor(p, landscape));
+        const lay = layOn(p);
         if (fits(lay, scale)) {
           chosen = { lay, scale };
           break;
@@ -343,7 +356,7 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   }
   if (b && !doc.settings.scale) {
     for (const scale of PREFERRED_SCALES) {
-      if (fits(chosen?.lay ?? plan(frameFor(papers[0]!, landscape)), scale)) {
+      if (fits(chosen?.lay ?? layOn(papers[0]!), scale)) {
         suggested = scale;
         break;
       }
@@ -489,7 +502,8 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   const checkLine = f.fw * 0.5 >= 104 ? { x: f.x0 + f.fw * 0.97 - 100, y: lay.titleTop - z.small * 1.2 } : null;
   // One sheet's drawing at the viewport given, its words kept within `within`.
   const drawPlan = (drawing: SceneItem[], v: Viewport, within: [number, number, number, number], reserve: (ctx: DrawCtx) => void = () => {}): DrawCtx => {
-    const ctx = drawCtx(drawing, v, input, { label: z.label, small: z.small, lotLabel: z.lotLabel, body: z.body, heading: z.heading }, drawingLines(doc.settings, T.lines), slant, within);
+    const ctx = drawCtx(drawing, v, input, drawingText(doc.settings, { label: z.label, small: z.small, lotLabel: z.lotLabel, body: z.body, heading: z.heading }), drawingLines(doc.settings, T.lines), slant, within);
+    ctx.markSize = z.small;
     reserve(ctx);
     // The north arrow and the check line are drawn later, outside this context: reserve their room first.
     ctx.placer.add([[needle.x - needle.h * 0.2, needle.top], [needle.x + needle.h * 0.2, needle.top], [needle.x + needle.h * 0.2, needle.top + needle.h], [needle.x - needle.h * 0.2, needle.top + needle.h]]);
@@ -508,6 +522,7 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     drawPlacedSymbols(ctx);
     drawCorners(ctx, input.lots, { numbers: doc.settings.faceDimensions, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);
+    drawOwnPoints(ctx);
     // Reservation strips (stage 336, ADR 0339): the posts' line inside each, and its words outside.
     drawStrips(ctx);
     // The surveyor's clitches (stage 332, ADR 0335), across their lines and wells, before the numbers and words, which keep clear of them.
@@ -576,10 +591,12 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   front.push(...below);
 
   if (lay.tooWide) {
-    findings.push({ code: "TEXT_OVERFLOW", severity: "error", message: "Some of the sheet's text is wider than the sheet.", target: { kind: "sheet" }, action: "Shorten the longest word or line, or choose a larger sheet.", blocks: ["export"] });
+    // A larger sheet was the advice until stage 362. It is the same layout enlarged, so the line is as wide on it: turning the sheet is
+    // what gives a line room (auto-paper.test.ts).
+    findings.push({ code: "TEXT_OVERFLOW", severity: "error", message: "Some of the sheet's text is wider than the sheet.", target: { kind: "sheet" }, action: landscape ? "Shorten the longest word or line." : "Shorten the longest word or line, or turn the sheet to landscape.", blocks: ["export"] });
   }
   if (b && lay.vp.h < f.fh * 0.2) {
-    findings.push({ code: "TEXT_OVERFLOW", severity: "error", message: "The title block leaves too little room for the drawing.", target: { kind: "sheet" }, action: "Shorten the description or the boundaries, or choose a larger sheet.", blocks: ["export"] });
+    findings.push({ code: "TEXT_OVERFLOW", severity: "error", message: "The title block leaves too little room for the drawing.", target: { kind: "sheet" }, action: "Shorten the description or the boundaries.", blocks: ["export"] });
   }
 
   const crsLine = !input.crs

@@ -11,20 +11,20 @@ Every check produces a **finding** ([`qc.ts`](../../src/core/survey/qc.ts)): a c
 | `warning` | Worth a look; may be fine | `attention`, "Needs a look" |
 | `information` | For the record | `info`, "Info" |
 
-Findings are sorted in that order (`SEVERITY_ORDER`). Each card shows the badge, the code in mono, the message, the detail, the action and "Stops <the plan, export, approval> until it is resolved." when it blocks something. With no findings the step says "No findings. Checks passing is not certification: the surveyor still reviews and signs the plan."
+Findings are sorted in that order (`SEVERITY_ORDER`). Each card shows the badge, the code in mono, the message, the detail, the action and, when it blocks something, what it holds in words (`holdsText`: 'Until it's resolved, a print is marked "Not finished" and approval waits.', or "Holds approval until it's resolved."). With no findings the step says "No findings. Checks passing is not certification: the surveyor still reviews and signs the plan."
 
 ## What a block does
 
 | Blocks | Enforced by |
 | --- | --- |
-| `export` | The export route answers 409 for a PDF or DXF while any such finding stands, listing each message and action. The GeoJSON is held back only by the findings that concern the coordinates or the parcel (`blocksData`, below), and the Export step hides its link while there are any. The CSV, which is the points exactly as imported, stays available |
+| `export` | The plan's PDF is made only as a copy with "NOT FINISHED" on every page (ADR 0378). The export route answers 409 for a DXF or SVG, and for a PDF that didn't ask for that copy, while any such finding stands, listing each message and action. The GeoJSON is held back only by the findings that concern the coordinates or the parcel (`blocksData`, below), and the Export step hides its link while there are any. The CSV, which is the points exactly as imported, stays available |
 | `approval` | `approveSurveyAction` recomputes the plan and refuses with every blocking message. The approve form is disabled with the first one |
 | `plan` | Recorded on the finding and shown in its card. Nothing else reads it yet |
 
 `buildPlan` in [`view.ts`](../../src/core/survey/view.ts) gathers the findings from `checkSurvey` and from the sheet composer, and returns:
 - `blocksExport`: every finding that blocks export;
 - `blocksData`: the export blockers that concern the coordinates or the parcel itself, not the printed sheet: those whose target isn't `sheet` or `field`, except `BOUNDARY_NOT_SET` (a GeoJSON of the points alone is still useful before a boundary is chosen);
-- `blocksApproval`: every finding that blocks approval.
+- `blocksApproval`: every finding that blocks approval. `buildPlan` adds `approval` to every finding that blocks `export` (ADR 0378): what can't be printed without the mark can't be approved.
 
 ## Project and points (`checkSurvey`)
 
@@ -115,6 +115,28 @@ Each per-lot boundary check above runs for every lot, its message starting "Lot 
 - **Weight.** These are warnings to weigh: a Development Plan or an approved exception may allow a smaller lot, so none blocks anything.
 
 "Keep as surveyed" (ADR 0205) saves a new version with the near miss's key in the document's `kept` list, so the approval covers the answer and History shows it. Every save trims `kept` to near misses the plan has, so no answer outlives its near miss or arrives from outside. A document with an empty `kept` hashes as one saved before the field existed, so earlier approvals still stand. Nothing moves.
+
+## An old plan's figures (stage 360)
+
+[ADR 0365](../adr/0365-an-old-plans-figures-copied-twice-and-checked-by-tested-code.md). From [`oldplan/findings.ts`](../../src/core/survey/oldplan/findings.ts), on the figures as they stand on the plan's record. None blocks anything: they say what the plan is.
+
+| Code | Severity | When |
+| --- | --- | --- |
+| `PLAN_FROM_OLD_FIGURES` | professional_review | The project's points were imported from an old plan's figures (the import's own record says so, whatever the plan's document holds), or the record is marked drawn |
+| `OLD_FIGURES_WAITING` | information | Figures are kept, nothing is drawn from them and the project has no points |
+| `OLD_FIGURES_READS_DIFFER` | warning | A drawn lot has sides the two copies give differently that the surveyor hasn't ticked |
+| `OLD_FIGURES_DONT_CLOSE` | warning | A drawn lot's figures miss closing by more than their rounding explains. The detail names the one figure that alone would explain it, when there is one |
+| `OLD_FIGURES_AREA_DIFFERS` | warning | A drawn lot's figures enclose an area more than 1% from the extent the old plan prints |
+
+## The old plan's writing (stage 361)
+
+[ADR 0368](../adr/0368-an-old-plans-writing-listed-whole-and-set-beside-the-new-plan.md). From [`oldplan/transfer.ts`](../../src/core/survey/oldplan/transfer.ts), on the list kept with the plan and the sheet the plan draws.
+
+| Code | Severity | Blocks | When | Action |
+| --- | --- | --- | --- | --- |
+| `OLD_PLAN_NOT_CARRIED` | professional_review | approval | At least one line of the old plan's writing is not on the new plan, differs from the paper, or was hard to read and nobody has checked it. Also when a scan of the old plan was never listed (even where another was), or the paper has more than the list holds, and the surveyor hasn't said they compared the rest themselves | "Go through the list" on the Draft step: mark each right, leave it off, or put it in the notes. For a list that is short: read the old plan again, or say on the same card that you compared it with the paper |
+
+It never blocks the draft print. The detail names the first lines by kind and words. A line the surveyor settled no longer counts; taking the decision back makes it count again.
 
 ## The responsible surveyor
 

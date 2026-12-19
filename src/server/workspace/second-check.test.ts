@@ -94,7 +94,7 @@ describe("runSecondCheck", () => {
   it("uses OpenAI when the server has it, meters it, and keeps findings only on files that were sent", async () => {
     const { deps, calls } = fakeDeps();
     const openai = fakeChecker("gpt-6.1-terra", ok("gpt-6.1-terra"));
-    const claude = fakeChecker("claude-haiku-5-5", ok("claude-haiku-5-5"));
+    const claude = fakeChecker("claude-sonnet-5-5", ok("claude-sonnet-5-5"));
     const r = await runSecondCheck(deps, { openai, claude: () => claude }, input);
     expect(r).toMatchObject({ ok: true, value: { verdict: "consistent", model: "gpt-6.1-terra", independent: true, truncated: [] } });
     expect(r.ok && r.value.findings[0]!.path).toBeNull();
@@ -104,19 +104,20 @@ describe("runSecondCheck", () => {
     expect(calls[2]!.input).toMatchObject({ proposalId: "prop-1", actor: "u1", result: { model: "gpt-6.1-terra", independent: true } });
   });
 
-  it("without OpenAI, uses a different Claude model from the one that wrote it", async () => {
-    const { deps } = fakeDeps({ billing: "pro" });
+  it("without OpenAI, Sonnet reads a change another model wrote, and that is independent", async () => {
+    const { deps } = fakeDeps({ billing: "pro", proposal: { model: "claude-haiku-5-5" } });
     const asked: string[] = [];
     const r = await runSecondCheck(deps, { openai: null, claude: (model) => (asked.push(model), fakeChecker(model, ok(model))) }, input);
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).not.toBe("claude-sonnet-5-5");
+    expect(asked).toEqual(["claude-sonnet-5-5"]);
     expect(r).toMatchObject({ ok: true, value: { independent: true } });
   });
 
-  it("says when the plan's only model also wrote the change", async () => {
-    const { deps } = fakeDeps({ proposal: { model: "claude-haiku-5-5" } });
-    const r = await runSecondCheck(deps, { openai: null, claude: (model) => fakeChecker(model, ok(model)) }, input);
-    expect(r).toMatchObject({ ok: true, value: { model: "claude-haiku-5-5", independent: false } });
+  it("without OpenAI, says so when Sonnet reads its own change, on any plan, and never asks Opus (ADR 0377)", async () => {
+    for (const billing of ["free", "pro"] as const) {
+      const { deps } = fakeDeps({ billing });
+      const r = await runSecondCheck(deps, { openai: null, claude: (model) => fakeChecker(model, ok(model)) }, input);
+      expect(r, billing).toMatchObject({ ok: true, value: { model: "claude-sonnet-5-5", independent: false } });
+    }
   });
 
   it("refunds a refusal or a failure and records nothing", async () => {

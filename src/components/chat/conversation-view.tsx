@@ -14,6 +14,7 @@ import { flushSync } from "react-dom";
 import { CHAT_LIMITS, HOME_QUESTION_KEY, titleFrom, type HandOff, type ChatFile, type ChatMessage, type TurnEvent, type TurnRequest } from "@/core/chat/protocol";
 import { offeredChoices, speakable } from "@/core/chat/markdown";
 import { handOffPlan, suggestHandOffs } from "@/core/chat/handoff";
+import { leaveSurveyData } from "@/components/chat/survey-handoff";
 import { ScheduleOffer } from "@/components/chat/schedule-offer";
 import { HeroVisual } from "@/components/three/hero-visual";
 import { useSpeaker } from "./use-speaker";
@@ -480,6 +481,11 @@ export function ConversationView({ conversation, initialMessages, initialHasEarl
   // storage and never the address. Nothing is made or charged until the person presses the button there.
   const handOff = (to: HandOff) => {
     const plan = handOffPlan(to, messages);
+    // Survey Studio is handed the data (typed rows, attached files), which may need reading back first: the page opens once it waits.
+    if (to === "survey") {
+      void leaveSurveyData(messages, chat.viewerId).finally(() => router.push(plan.href));
+      return;
+    }
     try {
       if (plan.text) window.localStorage.setItem(plan.key, plan.text);
     } catch {
@@ -580,7 +586,7 @@ export function ConversationView({ conversation, initialMessages, initialHasEarl
       {empty ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-4 lg:justify-center">
-            <div className="flex flex-1 flex-col justify-center py-6 lg:flex-none">
+            <div className="flex flex-1 flex-col justify-center py-6 lg:flex-none lg:[@media(max-height:58rem)]:py-4">
               <EmptyState
                 demo={chat.demo}
                 onPick={(s) => {
@@ -589,7 +595,8 @@ export function ConversationView({ conversation, initialMessages, initialHasEarl
                 }}
               />
             </div>
-            <div className="sticky bottom-0 -mx-4 bg-canvas pt-2 max-[18em]:static [@media(max-height:30rem)]:static lg:static lg:mx-0 lg:mt-8 lg:bg-transparent lg:pt-0">{composerEl("bottom")}</div>
+            {/* Under the suggestions, in the middle of a tall window, and held at the bottom of a window too short for both (stage 370). */}
+            <div className="sticky bottom-0 -mx-4 bg-canvas pt-2 max-[18em]:static [@media(max-height:30rem)]:static lg:mx-0 lg:mt-6 lg:[@media(max-height:58rem)]:mt-0">{composerEl("bottom")}</div>
           </div>
         </div>
       ) : (
@@ -677,28 +684,28 @@ function EmptyState({ onPick, demo }: { onPick: (s: (typeof SUGGESTIONS)[number]
   return (
     <div className="text-center motion-safe:animate-[chat-rise_320ms_cubic-bezier(0.16,1,0.3,1)_both]">
       {/* The cat in his orbit, as on the homepage: drawn in 2D everywhere, in 3D on desktops that can afford it, still
-          under reduced motion. He leans toward the pointer and hops when pressed. Sized by the screen's height, so the
-          message box is never pushed off a short screen. */}
+          under reduced motion. He leans toward the pointer and hops when pressed. Sized by the screen's height, and on a
+          laptop's shorter window each suggestion is its icon and its name on one line, so everything here and the message box fit. */}
       <div className="mx-auto w-[clamp(7.5rem,22svh,12.5rem)]">
         <HeroVisual sizes="200px" />
       </div>
       <h1 className={`relative mt-1 ${FOCUSED_TITLE}`}>What can I help you with?</h1>
       <p className="mx-auto mt-2 max-w-md text-body leading-relaxed text-ink-2">Think freely. Create boldly. Get more done with Farbaek.</p>
       {demo ? <p className="mx-auto mt-3 max-w-md text-sm text-ink-3">This is the demo workspace: open the sample chat in the sidebar to see how answers look.</p> : null}
-      <ul className="mx-auto mt-6 grid max-w-2xl grid-cols-2 gap-2.5 text-left sm:mt-8 sm:grid-cols-3">
+      <ul className="mx-auto mt-6 grid max-w-2xl grid-cols-2 gap-2.5 text-left sm:mt-8 sm:grid-cols-3 lg:[@media(max-height:58rem)]:mt-5">
         {SUGGESTIONS.map((s, i) => (
           <li key={s.title} className={`${i >= 4 ? "max-sm:hidden " : ""}motion-safe:animate-[chat-rise_280ms_cubic-bezier(0.16,1,0.3,1)_both]`} style={{ animationDelay: `${60 + i * 40}ms` }}>
             <button
               type="button"
               onClick={() => onPick(s)}
               style={{ "--tone": s.tone } as CSSProperties}
-              className="group flex h-full min-h-20 w-full flex-col gap-2 rounded-md border border-line bg-surface p-3.5 text-left shadow-e1 transition-[border-color,box-shadow,transform] duration-200 ease-standard hover:-translate-y-0.5 hover:border-[color-mix(in_oklab,var(--tone)_42%,var(--color-line))] hover:shadow-[0_14px_30px_-18px_color-mix(in_oklab,var(--tone)_60%,transparent)] active:scale-[0.98] sm:p-4"
+              className="group flex h-full min-h-20 w-full scroll-mb-[calc(var(--chat-composer,7rem)+0.75rem)] flex-col gap-2 rounded-md border border-line bg-surface p-3.5 text-left shadow-e1 transition-[border-color,box-shadow,transform] duration-200 ease-standard hover:-translate-y-0.5 hover:border-[color-mix(in_oklab,var(--tone)_42%,var(--color-line))] hover:shadow-[0_14px_30px_-18px_color-mix(in_oklab,var(--tone)_60%,transparent)] active:scale-[0.98] sm:p-4 lg:[@media(max-height:58rem)]:min-h-14 lg:[@media(max-height:58rem)]:flex-row lg:[@media(max-height:58rem)]:items-center lg:[@media(max-height:58rem)]:gap-3 lg:[@media(max-height:58rem)]:p-3"
             >
-              <span aria-hidden className="flex size-8 items-center justify-center rounded-full transition-transform duration-200 ease-standard group-hover:scale-110" style={{ background: "color-mix(in oklab, var(--tone) 11%, var(--color-surface))", color: "var(--tone)" }}>
+              <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-full transition-transform duration-200 ease-standard group-hover:scale-110" style={{ background: "color-mix(in oklab, var(--tone) 11%, var(--color-surface))", color: "var(--tone)" }}>
                 <s.icon size={16} weight="fill" />
               </span>
               <span className="text-sm font-medium text-ink">{s.title}</span>
-              <span className="hidden text-xs leading-snug text-ink-3 sm:block">{s.detail}</span>
+              <span className="hidden text-xs leading-snug text-ink-3 sm:block lg:[@media(max-height:58rem)]:hidden">{s.detail}</span>
             </button>
           </li>
         ))}

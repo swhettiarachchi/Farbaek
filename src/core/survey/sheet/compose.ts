@@ -13,6 +13,7 @@ import { BEARING_CONVENTION, formatDms, toDms } from "../angles";
 import { drawClitches, reserveClitches } from "./clitches";
 import { drawStrips } from "./strips";
 import { drawDimensions } from "./dimensions";
+import { drawOwnPoints } from "./own-points";
 import { codeOf, codesAreCommonList, entryFor, lookupCode } from "../codes";
 import type { CrsRecord } from "../crs";
 import { deedExtentFace, entireAreaM2 } from "../deed-extent";
@@ -35,7 +36,7 @@ import { sketchNumbers } from "../sketchintel/number-sides";
 import { Placer, atPage, textQuad, cornerCode, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawRoads, drawScaleBar, drawSketchNumbers, drawSimpleNorth, overlappingEntities, overlappingLabels, scaleBarMetres, suggestScale, type DrawCtx } from "./draw";
 import { textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
 import { MAX_GRID_PLACES, MAX_SHEETS, clipItems, gridEdges, keyToSheets, matchLines, matchSpot, numberSheets, showsDrawing, tileGrid, type Sheet } from "./tiles";
-import { drawingLines, type SheetTemplate } from "./template";
+import { drawingLines, drawingText, type SheetTemplate } from "./template";
 
 export { fmt } from "../units";
 export { overlappingLabels, suggestScale } from "./draw";
@@ -482,12 +483,16 @@ function composePanel(input: ComposeInput): ComposedSheet {
   let viewport: Viewport | null = null;
   let suggested: number | null = null;
   let scale: number | null = null;
-  const sizes = { label: t.text.label, small: t.text.small, lotLabel: t.text.body * 1.35, body: t.text.body, heading: t.text.heading };
+  // The template's sizes for the sheet's own furniture (the north arrow, the scale bar, the check line), and the surveyor's lettering
+  // size over them for the drawing's words (stage 359, ADR 0363).
+  const plainSizes = { label: t.text.label, small: t.text.small, lotLabel: t.text.body * 1.35, body: t.text.body, heading: t.text.heading };
+  const sizes = drawingText(doc.settings, plainSizes);
   const strokes = drawingLines(doc.settings, t.lines);
   const slant = doc.settings.slant ? 12 : 0;
   // One sheet's drawing: everything in the drawing area, at the viewport given, words kept within `bounds`.
   const drawPlan = (out: SceneItem[], v: Viewport, bounds: [number, number, number, number], reserve: (ctx: DrawCtx) => void = () => {}): DrawCtx => {
     const ctx = drawCtx(out, v, input, sizes, strokes, slant, bounds);
+    ctx.markSize = plainSizes.small;
     reserve(ctx);
     // The symbols the surveyor placed (stage 346): their room first, so every word the plan writes keeps clear of them.
     reservePlaced(ctx);
@@ -501,6 +506,7 @@ function composePanel(input: ComposeInput): ComposedSheet {
     drawPlacedSymbols(ctx);
     drawCorners(ctx, input.lots, { numbers: true, circles: doc.settings.noCornerCircles !== true });
     drawLoosePoints(ctx, input.points, input.lots);
+    drawOwnPoints(ctx);
     // Reservation strips (stage 336, ADR 0339): the posts' line inside each, and its words outside.
     drawStrips(ctx);
     // The surveyor's clitches (stage 332, ADR 0335), across their lines and wells, before the numbers and words, which keep clear of them.
@@ -512,9 +518,10 @@ function composePanel(input: ComposeInput): ComposedSheet {
     drawDimensions(ctx, doc.dimensions ?? [], doc.settings.distanceDecimals);
     drawTexts(ctx, first ? atPage(ctx, first.labelAt) : null);
     drawPlacedWords(ctx);
-    drawSimpleNorth(ctx, v.x + v.w - 10, v.y + 12, input.crs?.kind === "local");
-    drawScaleBar(ctx, v.x + 4, v.y + v.h - 6, true);
-    if (v.w >= 104) drawCheckLine(ctx, v.x + 2, v.y + 6);
+    const furniture: DrawCtx = { ...ctx, sizes: plainSizes };
+    drawSimpleNorth(furniture, v.x + v.w - 10, v.y + 12, input.crs?.kind === "local");
+    drawScaleBar(furniture, v.x + 4, v.y + v.h - 6, true);
+    if (v.w >= 104) drawCheckLine(furniture, v.x + 2, v.y + 6);
     return ctx;
   };
   // The sheets the drawing is cut into (ADR 0275), when it doesn't fit one at the scale chosen and the surveyor asked for that.

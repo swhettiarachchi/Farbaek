@@ -155,10 +155,20 @@ export interface Reservation {
   grant: GrantSpec | null;
 }
 
+/** One call to be paid for from the plan, before how much is set aside for it. */
+interface PlanCall {
+  orgId: string;
+  userId: string;
+  taskId: string | null;
+  operation: UsageOperation;
+  manual: string;
+  billing?: ResolvedPlan;
+}
+
 /** Reserves room for one call. The database refuses when the grants don't hold enough. */
 export async function reserveUsage(
   deps: UsageContext & AiUsageDeps,
-  input: { orgId: string; userId: string; taskId: string | null; operation: UsageOperation; units: number; manual: string; billing?: ResolvedPlan },
+  input: PlanCall & { units: number },
 ): Promise<WriteResult<Reservation>> {
   const now = deps.now();
   const resolved = input.billing ? { ok: true as const, value: input.billing } : await resolvePlan(deps, input.orgId);
@@ -176,6 +186,30 @@ export async function reserveUsage(
   }
   return { ok: true, value: { entryId: reserved.value, units, plan, grant } };
 }
+
+/**
+ * Reserves for the longest reply there is room for (ADR 0377). A reservation covers the most a call could write, and on a model
+ * priced like Claude Sonnet that worst case can be a third of a small plan's month, so a workspace with usage left would be told it
+ * has none. `rooms` are the replies' limits to try, longest first; the call must then be given the limit that was reserved. Only a
+ * refusal for want of usage tries a shorter one. Anything else is the answer.
+ */
+export async function reserveRoom(
+  deps: UsageContext & AiUsageDeps,
+  input: PlanCall & { units: (outputTokens: number) => number },
+  rooms: readonly number[],
+): Promise<WriteResult<Reservation & { outputTokens: number }>> {
+  let last: WriteResult<Reservation & { outputTokens: number }> = fail("QUOTA_EXCEEDED");
+  for (const outputTokens of rooms) {
+    const reserved = await reserveUsage(deps, { ...input, units: input.units(outputTokens) });
+    if (reserved.ok) return { ok: true, value: { ...reserved.value, outputTokens } };
+    last = reserved;
+    if (reserved.code !== "QUOTA_EXCEEDED" && reserved.code !== "TRIAL_CAP_REACHED") break;
+  }
+  return last;
+}
+
+/** The replies to try for a draft or a suggested change: its full length, then half. Its button works while the half still fits. */
+export const draftRooms = (maxOutputTokens: number): readonly [number, number] => [maxOutputTokens, Math.floor(maxOutputTokens / 2)];
 
 /** A free call's reservation: no plan, no grant, only Farbaek's own daily limits. Settled and refunded as any other. */
 export async function reserveFreeUsage(

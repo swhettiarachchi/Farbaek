@@ -96,6 +96,25 @@ export const LINE_MM_CHOICES = [0.1, 0.13, 0.18, 0.25, 0.35] as const;
 /** The thicknesses offered for the lots' boundaries beside them, mm. */
 export const BOUNDARY_MM_CHOICES = [0.18, 0.25, 0.35, 0.45, 0.5] as const;
 
+/** The sizes offered for the drawing's lettering, as shares of the template's (stage 359, ADR 0363). 1 is the template's own, kept as no setting. */
+export const TEXT_SCALE_CHOICES = [0.85, 1, 1.15, 1.3] as const;
+
+/** A lettering size as people read it: "Standard", or "Smaller (85%)", "Larger (115%)". */
+export function textScaleName(scale: number | undefined): string {
+  const s = scale ?? 1;
+  return s === 1 ? "Standard" : `${s < 1 ? "Smaller" : "Larger"} (${Math.round(s * 100)}%)`;
+}
+
+/**
+ * The drawing's lettering sizes, mm (stage 359, ADR 0363): the template's, each multiplied by the plan's lettering size when one is
+ * set. Only the drawing's words are sized by it; a sheet's title, schedule and notes are not passed through here.
+ */
+export function drawingText<T extends Record<string, number>>(settings: { textScale?: number }, sizes: T): T {
+  const k = settings.textScale;
+  if (k === undefined || k === 1) return sizes;
+  return Object.fromEntries(Object.entries(sizes).map(([name, mm]) => [name, mm * k])) as T;
+}
+
 /**
  * The drawing's line weights, mm (stage 304, ADR 0310). With the plan's line thickness set, every line of the drawing is drawn at it, and
  * the lots' boundaries at theirs when that's set. Without it (a plan made before), the template's weights, the boundaries at the other

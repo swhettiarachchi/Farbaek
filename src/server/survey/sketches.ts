@@ -17,10 +17,9 @@ import type { CloseUp } from "./close-ups";
 import { PHOTO_MAX } from "@/core/survey/sketchintel/check-record";
 import { imageSize } from "@/core/chat/files";
 import type { SurveyPoint } from "@/core/survey/parcel";
+import { failureCode, type ClaudeFailure } from "@/server/ai/claude-status";
 import type { ProviderUsage } from "@/server/ai/contract-drafter";
-import { TIERS, tierModels } from "@/core/agent/routing";
-import { routeModel } from "@/server/ai/routing";
-import { platformModels } from "@/server/platform/state";
+import { surveyModel } from "@/server/ai/routing";
 import { SKETCH_READ_PROMPT, SKETCH_TOKENS_PER_IMAGE, sketchReadMessage, type SketchImage, type SketchReadOutcome, type SketchReader } from "@/server/ai/sketch-reader";
 import { refundUsage, reserveMetered, resolveMetering, settleUsage, type AiUsageDeps, type FreeUsageDeps, type ModelSource } from "@/server/workspace/ai-usage";
 import { fail, requireContributor, type WriteDeps, type WriteResult } from "@/server/workspace/use-cases";
@@ -49,7 +48,9 @@ const FAILURES = {
   INCOMPLETE: "The sketches couldn't be read completely, so it wasn't counted. Try again.",
   PROVIDER_BUSY: "The AI provider is busy, so it wasn't counted. Try again in a minute.",
   PROVIDER_ERROR: "Reading the sketches didn't finish, so it wasn't counted. Try again.",
-} as const;
+  PROVIDER_OFF: "Farbaek's AI is off right now, so the sketches weren't read and nothing was counted. The cause is on Farbaek's side: trying again won't help until it's put right.",
+  OWN_KEY_OFF: "Claude didn't accept this workspace's own AI key, so the sketches weren't read and nothing was counted. An owner or admin can check the key, and its credit, in Settings.",
+} as const satisfies Record<ClaudeFailure, string>;
 
 type Deps = WriteDeps & AiUsageDeps & FreeUsageDeps & SurveyDraftDeps;
 
@@ -68,10 +69,7 @@ export async function readFieldSketches(
 
   const metering = await resolveMetering(deps, input.orgId, "survey_read");
   if (!metering.ok) return metering;
-  // Tracing a surveyor's linework decides the whole plan (ADR 0249): the strongest model the plan allows, and never below the standard
-  // tier, since a fast model can't follow a sketch's lines reliably. Reads are rare and capped per person per day.
-  const choice = routeModel({ plan: metering.value.plan, family: source.family, step: "review", effort: "deep" });
-  const reader = source.create(TIERS.indexOf(choice.tier) < TIERS.indexOf("standard") ? { ...choice, model: tierModels(source.family, platformModels())["standard"] } : choice);
+  const reader = source.create(surveyModel(source.family));
   const promptTokens = approxTokens(SKETCH_READ_PROMPT) + approxTokens(sketchReadMessage(images)) + SKETCH_TOKENS_PER_IMAGE * images.length;
   // Read three times, side by side (stages 252 and 257, ADRs 0260 and 0265): a model misses a different line each time, and adds a
   // different stray one. What any read saw is kept, merged, and each line says how many reads drew it, so the lot comes from what they
@@ -88,7 +86,7 @@ export async function readFieldSketches(
   if (worked.length === 0) {
     const first = outcomes[0] as Extract<SketchReadOutcome, { ok: false }>;
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage, reason: "failed" });
-    return fail(first.failure === "PROVIDER_BUSY" ? "AI_BUSY" : first.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", FAILURES[first.failure]);
+    return fail(failureCode(first.failure), FAILURES[first.failure]);
   }
   // Each read's numbers settled by where they're written (stage 312, ADR 0316), before the reads are merged; then the numbers the reads
   // gave differently at one place. Each photo is fitted once, from every read's numbers (stage 317, ADR 0321), so a number one read got
@@ -143,7 +141,9 @@ const CHECK_FAILURES = {
   INCOMPLETE: "The check against the sketch didn't finish, so it wasn't counted.",
   PROVIDER_BUSY: "The AI provider is busy, so the check against the sketch wasn't counted. Try it again in a minute.",
   PROVIDER_ERROR: "The check against the sketch didn't finish, so it wasn't counted.",
-} as const;
+  PROVIDER_OFF: "Farbaek's AI is off right now, so the plan wasn't checked against the sketch and nothing was counted. The cause is on Farbaek's side.",
+  OWN_KEY_OFF: "Claude didn't accept this workspace's own AI key, so the plan wasn't checked against the sketch and nothing was counted. An owner or admin can check the key in Settings.",
+} as const satisfies Record<ClaudeFailure, string>;
 
 /**
  * An independent check of the plan against the sketch's photos (stage 263, ADR 0271), metered as a sketch read (survey_read): one call,
@@ -164,9 +164,7 @@ export async function checkPlanAgainstSketch(
   if (items.length === 0) return fail("INVALID_REQUEST", "The plan draws nothing to check against the sketch yet.");
   const metering = await resolveMetering(deps, input.orgId, "survey_read");
   if (!metering.ok) return metering;
-  // The same model a read takes (never below the standard tier): judging a hand-drawn line needs it as much as reading one does.
-  const choice = routeModel({ plan: metering.value.plan, family: source.family, step: "review", effort: "deep" });
-  const checker = opts.checker ?? source.create(TIERS.indexOf(choice.tier) < TIERS.indexOf("standard") ? { ...choice, model: tierModels(source.family, platformModels())["standard"] } : choice);
+  const checker = opts.checker ?? source.create(surveyModel(source.family));
   const places = input.places ?? [];
   const closeUps = input.closeUps ?? [];
   // A close-up is up to 900 pixels square, about two thirds of a photo as input (stage 340).
@@ -176,7 +174,7 @@ export async function checkPlanAgainstSketch(
   const outcome = await checker.check(images, items, undefined, places, closeUps).catch((): SketchCheckOutcome => ({ ok: false, failure: "PROVIDER_ERROR", usage: null }));
   if (!outcome.ok) {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
-    return fail(outcome.failure === "PROVIDER_BUSY" ? "AI_BUSY" : outcome.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", CHECK_FAILURES[outcome.failure]);
+    return fail(failureCode(outcome.failure), CHECK_FAILURES[outcome.failure]);
   }
   let check: SketchCheck;
   try {

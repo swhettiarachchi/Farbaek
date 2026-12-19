@@ -29,7 +29,7 @@ export interface SuggestedPlan {
 export const SUGGESTED_PLANS: readonly SuggestedPlan[] = [
   { key: "starter", name: "Starter", priceUsd: 3.99, sandboxHours: 0, seats: 1, who: "Everyday questions and writing." },
   { key: "plus", name: "Plus", priceUsd: 20, sandboxHours: 2, seats: 1, who: "Daily use, research, and a first site or app." },
-  { key: "pro", name: "Pro", priceUsd: 50, sandboxHours: 10, seats: 1, who: "Building for a living: the agent, stronger models, more test space." },
+  { key: "pro", name: "Pro", priceUsd: 50, sandboxHours: 10, seats: 1, who: "Building for a living: the agent, more AI usage, more test space." },
   { key: "business", name: "Business", priceUsd: 100, sandboxHours: 25, seats: 5, who: "A small team sharing projects and one allowance." },
   { key: "scale", name: "Scale", priceUsd: 200, sandboxHours: 60, seats: 15, who: "A larger team, or agents that run most days." },
 ];

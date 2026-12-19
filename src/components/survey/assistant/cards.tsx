@@ -2,21 +2,23 @@
 
 /**
  * The drafting assistant's cards (stage 195): what will change, with every value large beside its role and a tick to leave any one out;
- * the engine's answers; a question with answers to tap; a hand-over to a tool; and plain notes. Each card rises from the bar it answers,
- * and stays put under reduced motion.
+ * the engine's answers; a question with answers to tap; a hand-over to a tool; and plain notes. Each is an entry in the conversation
+ * (stage 364: nothing of the assistant's floats over the sheet), and stays put under reduced motion.
  */
-import { ArrowSquareOutIcon, CheckIcon, EyeIcon, EyeSlashIcon, PencilSimpleIcon, WarningCircleIcon, XIcon } from "@/components/icons";
+import { ArrowRightIcon, ArrowSquareOutIcon, CheckIcon, DownloadSimpleIcon, EyeIcon, EyeSlashIcon, PaperclipIcon, PencilSimpleIcon, PlusIcon, PrinterIcon, WarningCircleIcon, XIcon } from "@/components/icons";
 import type { ReactNode } from "react";
+import type { HelpPress } from "@/core/survey/assistant/help";
+import type { NextChoice, NextPrompt } from "@/core/survey/assistant/proactive";
 import type { Answer } from "@/core/survey/assistant/answer";
 import type { Described } from "@/core/survey/assistant/describe";
 import { tierOf, type AssistQuestion, type PlanOp } from "@/core/survey/assistant/ops";
 import { buttonClasses } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 
-/** The surface every card shares: solid (content never sits on glass), a 20px card, and a short rise in. */
+/** What every card shares: an entry in the conversation, solid, with a short rise in. The conversation does the scrolling. */
 export function CardShell({ children, label, live = "polite" }: { children: ReactNode; label: string; live?: "polite" | "off" }) {
   return (
-    <section aria-label={label} aria-live={live} className="pointer-events-auto w-full max-w-3xl overflow-y-auto rounded-md bg-surface p-3 shadow-e2 ring-1 ring-line max-h-[min(60vh,34rem)] sm:p-4 lg:ml-auto lg:max-h-[min(46vh,30rem)] lg:max-w-[26rem] motion-safe:animate-[usage-in_220ms_cubic-bezier(0.16,1,0.3,1)_both]">
+    <section aria-label={label} aria-live={live} className="w-full rounded-md bg-surface p-3 ring-1 ring-line motion-safe:animate-[usage-in_220ms_cubic-bezier(0.16,1,0.3,1)_both]">
       {children}
     </section>
   );
@@ -91,6 +93,8 @@ export function ChangeCard(props: {
   approvedVersion: boolean;
   comparing: boolean;
   onCompare(on: boolean): void;
+  /** Brings the sheet, which shows the change, into view; null where it's beside this card. */
+  onSheet: (() => void) | null;
   onApply(): void;
   onEdit(): void;
   onDiscard(): void;
@@ -101,10 +105,18 @@ export function ChangeCard(props: {
     <CardShell label="The change to check">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <StatusBadge status="approval" label="Check, then apply" />
-        <button type="button" aria-pressed={props.comparing} onClick={() => props.onCompare(!props.comparing)} className={buttonClasses("ghost", "sm", "!px-3 text-xs")}>
-          {props.comparing ? <EyeIcon size={14} weight="bold" aria-hidden /> : <EyeSlashIcon size={14} weight="bold" aria-hidden />}
-          {props.comparing ? "Show the change" : "Show the plan without it"}
-        </button>
+        <span className="-mr-1 flex flex-wrap items-center gap-1">
+          {props.onSheet ? (
+            <button type="button" onClick={props.onSheet} className={buttonClasses("ghost", "sm", "!px-2.5 text-xs")}>
+              <EyeIcon size={14} weight="bold" aria-hidden />
+              See it on the sheet
+            </button>
+          ) : null}
+          <button type="button" aria-pressed={props.comparing} onClick={() => props.onCompare(!props.comparing)} className={buttonClasses("ghost", "sm", "!px-2.5 text-xs")}>
+            {props.comparing ? <EyeIcon size={14} weight="bold" aria-hidden /> : <EyeSlashIcon size={14} weight="bold" aria-hidden />}
+            {props.comparing ? "Show the change" : "Show the plan without it"}
+          </button>
+        </span>
       </div>
       <div className="mt-2 grid gap-1.5">
         <Words words={props.words} quotes={props.ops.map((o) => o.quote)} />
@@ -146,7 +158,7 @@ export function ChangeCard(props: {
       {props.readOnly ? <p className="mt-3 text-label text-ink-3">{props.readOnly}</p> : null}
       {/* On phones one row: Apply takes the width, and the other two keep their names for screen readers as 44 px icon buttons, so
           the values above stay in view. */}
-      <div className="sticky -bottom-3 -mx-3 -mb-3 mt-3 flex items-center gap-2 border-t border-line bg-surface px-3 py-2 max-[18em]:!flex-nowrap sm:-bottom-4 sm:-mx-4 sm:-mb-4 sm:flex-wrap sm:px-4">
+      <div className="sticky -bottom-3 -mx-3 -mb-3 mt-3 flex items-center gap-2 rounded-b-md border-t border-line bg-surface px-3 py-2 max-[18em]:!flex-nowrap sm:flex-wrap">
         <button type="button" onClick={props.onApply} disabled={count === 0 || Boolean(props.readOnly)} className={buttonClasses("primary", "sm", "max-sm:flex-1 max-[18em]:min-w-0 max-[18em]:!min-h-[48px] max-[18em]:!gap-[6px] max-[18em]:!px-[12px]")}>
           <CheckIcon size={14} weight="bold" aria-hidden />
           {/* At the largest text sizes the button says "Apply"; the ticks above say which. */}
@@ -168,32 +180,102 @@ export function ChangeCard(props: {
   );
 }
 
-export function AnswerCard({ words, answers, onDone }: { words: string; answers: readonly Answer[]; onDone(): void }) {
+/** One answer from the engine: its rows, its sentence, and the way to where the thing is dealt with. */
+export function AnswerBlock({ answer: a, narrow = false, onGo, onAct }: { answer: Answer; narrow?: boolean; onGo?(go: NonNullable<Answer["go"]>): void; onAct?(act: NonNullable<Answer["act"]>): void }) {
   return (
-    <CardShell label="The answer">
-      <Words words={words} quotes={[]} />
-      {answers.map((a, k) => (
-        <div key={k} className="mt-4 grid gap-2">
-          <h4 className="text-base font-medium text-ink">{a.title}</h4>
-          {a.rows.length > 0 ? (
-            <dl className="grid gap-2">
-              {a.rows.map(([role, value], i) => (
-                <div key={i} className="grid gap-0.5 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] sm:items-baseline sm:gap-4">
-                  <dt className="text-xs text-ink-3">{role}</dt>
-                  <dd className="break-words text-body font-medium text-ink tabular">{value}</dd>
-                </div>
-              ))}
-            </dl>
+    <div className="grid gap-2">
+      <h4 className="text-base font-medium text-ink">{a.title}</h4>
+      {a.rows.length > 0 ? (
+        <dl className="grid gap-2">
+          {a.rows.map(([role, value], i) => (
+            <div key={i} className={narrow ? "grid gap-0.5" : "grid gap-0.5 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] sm:items-baseline sm:gap-4"}>
+              <dt className="text-xs text-ink-3">{role}</dt>
+              <dd className={`break-words font-medium text-ink tabular ${narrow ? "text-sm" : "text-body"}`}>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {a.note ? <p className="text-label text-ink-2">{a.note}</p> : null}
+      {(a.go && onGo) || (a.act && onAct) ? (
+        <div className="flex flex-wrap gap-2">
+          {a.act && onAct ? (
+            <button type="button" onClick={() => onAct(a.act!)} className={buttonClasses("primary", "sm")}>
+              <PrinterIcon size={16} weight="bold" aria-hidden />
+              Print
+            </button>
           ) : null}
-          {a.note ? <p className="text-label text-ink-2">{a.note}</p> : null}
+          {a.go && onGo ? (
+            <button type="button" onClick={() => onGo(a.go!)} className={buttonClasses("secondary", "sm")}>
+              {a.go.label}
+              <ArrowRightIcon size={14} weight="bold" aria-hidden />
+            </button>
+          ) : null}
         </div>
-      ))}
-      <p className="mt-3 text-xs text-ink-3">Worked out by Farbaek&apos;s survey engine from the plan, not by the AI.</p>
-      <div className="sticky -bottom-3 -mx-3 -mb-3 mt-3 border-t border-line bg-surface px-3 py-2 sm:-bottom-4 sm:-mx-4 sm:-mb-4 sm:px-4">
-        <button type="button" onClick={onDone} className={buttonClasses("secondary", "sm")}>
-          <CheckIcon size={16} weight="bold" aria-hidden />
-          Done
-        </button>
+      ) : null}
+    </div>
+  );
+}
+
+const PRESSES: Record<HelpPress, { label: string; icon: typeof PrinterIcon }> = {
+  add_file: { label: "Add a file", icon: PaperclipIcon },
+  ready: { label: "Ready messages", icon: PlusIcon },
+  print: { label: "Print", icon: PrinterIcon },
+  download: { label: "Download PDF", icon: DownloadSimpleIcon },
+  export: { label: "Open the Export step", icon: ArrowRightIcon },
+};
+
+/** What the assistant can do, one to a line, with the buttons that do it (stage 369): under its own words when it answers for itself. */
+export function HelpBlock({ points, presses, onPress }: { points: readonly string[]; presses: readonly HelpPress[]; onPress(press: HelpPress, from: HTMLButtonElement): void }) {
+  return (
+    <>
+      {points.length > 0 ? (
+        <ul className="grid list-disc gap-1 pl-5 text-sm text-ink-2">
+          {points.map((p) => (
+            <li key={p} className="break-words">
+              {p}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {presses.length > 0 ? (
+        <div className="flex flex-wrap gap-2 pt-1">
+          {presses.map((p, i) => {
+            const { label, icon: Icon } = PRESSES[p];
+            return (
+              <button key={p} type="button" onClick={(e) => onPress(p, e.currentTarget)} className={buttonClasses(i === 0 ? "secondary" : "ghost", "sm")}>
+                <Icon size={14} weight="bold" aria-hidden />
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Something the assistant brings up without being asked (stage 363): a fact worked out from the plan by tested rules, with one press
+ * to act on it. Quieter than a card that waits for an answer: no badge, the sentence and its buttons.
+ */
+export function PromptCard({ prompt, onChoose, onClose }: { prompt: NextPrompt; onChoose(choice: NextChoice): void; onClose?(): void }) {
+  return (
+    <CardShell label="From the assistant" live="off">
+      <div className="flex items-start gap-2">
+        <p className="min-w-0 flex-1 text-sm text-ink">{prompt.text}</p>
+        {onClose && !prompt.choices.some((c) => "dismiss" in c) ? (
+          <button type="button" aria-label="Put this away" title="Put this away" onClick={onClose} className="inline-flex tap -mr-2 -mt-2 size-10 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 hover:bg-canvas-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+            <XIcon size={14} weight="bold" aria-hidden />
+          </button>
+        ) : null}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {prompt.choices.map((c, i) => (
+          <button key={c.label} type="button" onClick={() => onChoose(c)} className={buttonClasses(i === 0 && !("dismiss" in c) ? "secondary" : "ghost", "sm")}>
+            {c.label}
+            {"go" in c ? <ArrowRightIcon size={14} weight="bold" aria-hidden /> : null}
+          </button>
+        ))}
       </div>
     </CardShell>
   );

@@ -78,6 +78,14 @@ Looked at and left as they are, with the reason in ADR 0359: the kit and the des
 - **A failure the first whole run found.** `tests/design/plain-words.test.ts` read the sentence that gives the model a person's earlier messages as one written for people, because it says "contract", the word the agent's loop uses to the model. The test keeps prompts to a model exact, so that one sentence was given its exception there, and the whole suite was run again.
 - **Words.** The added lines were scanned for long dashes and for anything from a real survey job: none.
 
+## Brought up to date (2026-12-19)
+
+This waited while stages 359 to 370 were merged. Main was merged into it. No code overlapped: only this page's two neighbours, the state and threat notes, did, and both sides' lines were kept.
+
+- The whole suite on the two together: 7,258 passed, 20 skipped, none failed. Types are clean.
+- A build that is taken up goes through the same model gateway as any other, so it asks Claude Sonnet 5.5 (ADR 0377).
+- The migration's file is unchanged (SHA-256 56e3870f…).
+
 ## Not verified
 
 - **A real stop signal with a real build.** No build was run on a server and stopped. The executor's tests stop a run with the same call the signal makes and load the code afresh for "the next server"; they use a stand-in for the model and for the database's store.

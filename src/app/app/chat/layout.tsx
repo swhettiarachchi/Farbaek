@@ -52,6 +52,7 @@ export default async function ChatLayout({ children }: Readonly<{ children: Reac
       level={level}
       demo={!live}
       user={{ email: ctx.user.email }}
+      viewerId={live ? ctx.user.id : null}
       workspaceName={ws.name}
       planLabel={planLabel}
       signOut={live ? signOut : null}

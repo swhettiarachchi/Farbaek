@@ -49,7 +49,7 @@ const HOME_FAQ: FaqItem[] = [
   },
   {
     q: "Which AI models does it use?",
-    a: "Claude models from Anthropic for plans and code, and Google's Gemini for images. Farbaek records which model worked on each task and never switches quietly.",
+    a: "Claude Sonnet from Anthropic, for plans, code and chat. Models from OpenAI and Google make images, and OpenAI's can take a second look at a change. Farbaek records which model worked on each task and never switches quietly.",
   },
   {
     q: "Is there lock-in?",

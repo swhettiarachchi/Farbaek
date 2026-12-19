@@ -12,6 +12,7 @@ import { suggestColumns } from "../import/columns";
 import { IMPORT_LIMITS, previewDelimited, type ColumnRole, type Delimiter, type ImportedPoint, type ImportIssue } from "../import/delimited";
 import { IMPORT_FORMATS, detectFormat, unreadableFile, type ImportFormat } from "../import/detect";
 import { readPoints, type PointsRead } from "../import/read";
+import { spreadsheetNotRead } from "../import/workbook";
 import type { AdjustMethod, InstrumentPrecision } from "../adjust";
 import { jobFacts, type JobFacts } from "./job-facts";
 
@@ -22,12 +23,14 @@ export type UploadKind = "survey-data" | "sketch" | "document" | "unreadable";
 export const START_LIMITS = { files: 12, dataBytes: 5 * 1024 * 1024 } as const;
 
 const IMAGE = /\.(?:jpe?g|png|webp|heic|heif|gif|bmp|tiff?)$/i;
-// A DXF drawing is read for its points (stage 242, ADR 0250); a DWG isn't.
-const DOCUMENT = /\.(?:pdf|docx?|xlsx?|dwg)$/i;
+// A DXF drawing is read for its points (stage 242, ADR 0250); a DWG isn't. An Excel workbook (.xlsx, .xlsm) is read for its sheets
+// (stage 359, ADR 0361), so it isn't here; Excel's older and binary formats and OpenDocument sheets aren't read.
+const DOCUMENT = /\.(?:pdf|docx?|xls|xlsb|ods|dwg)$/i;
 
 /**
- * What a file is, from its name and type, before its text is read. Pictures are field sketches or photos; a PDF, Word, Excel or CAD
- * file is a document. Everything else is read as text and goes to the survey readers, which settle what it really is.
+ * What a file is, from its name and type, before it is read. Pictures are field sketches or photos; a PDF, a Word file, a DWG or a
+ * spreadsheet in a format Farbaek doesn't read is a document. Everything else is survey data: an Excel workbook's sheets become text
+ * (workbook.ts), and text goes to the survey readers, which settle what it really is.
  */
 export function kindOfUpload(name: string, mimeType: string): Exclude<UploadKind, "unreadable"> {
   if (mimeType.startsWith("image/") || IMAGE.test(name)) return "sketch";
@@ -38,7 +41,8 @@ export function kindOfUpload(name: string, mimeType: string): Exclude<UploadKind
 /** Why a document isn't read: said beside it, so nothing looks read that wasn't. Sketches are read with Claude (sketch.ts). */
 export function notReadYet(name: string): string {
   if (/\.dwg$/i.test(name)) return "DWG drawings can't be read. Upload the survey's points file instead.";
-  if (/\.xlsx?$/i.test(name)) return "Excel files aren't read. Save the sheet as CSV and upload that.";
+  const sheet = spreadsheetNotRead(name);
+  if (sheet) return sheet;
   return "Documents aren't read yet. Upload the survey's points file.";
 }
 
@@ -97,7 +101,8 @@ export function readSurveyFile(name: string, text: string, crs: CrsRecord | null
   const errors = result.issues.filter((i) => i.severity === "error");
   if (errors.length > 0) {
     const first = errors[0]!;
-    const where = first.line !== null ? `Line ${first.line}: ` : "";
+    // Most readers' messages already begin with their line.
+    const where = first.line !== null && !/^Line \d/.test(first.message) ? `Line ${first.line}: ` : "";
     return { ok: false, name, problem: `${where}${first.message}${errors.length > 1 ? ` (${errors.length - 1} more ${errors.length === 2 ? "problem" : "problems"} like this.)` : ""}` };
   }
   if (result.points.length === 0) return { ok: false, name, problem: "This file has no points in it." };

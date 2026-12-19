@@ -30,10 +30,10 @@ probe() {
   fi
   echo "$name: HTTP $code $(grep -oE '"type":"[a-z_]+_error"|"message":"[^"]{0,220}"|"stop_reason":"[a-z_]+"' "$tmp/out" | head -n3 | tr '\n' ' ')"
 }
-probe "Plain request (Haiku)" "" '{"model":"claude-haiku-5-5","max_tokens":5,"messages":[{"role":"user","content":"Say ok"}]}'
+probe "Plain request (Sonnet)" "" '{"model":"claude-sonnet-5-5","max_tokens":5,"messages":[{"role":"user","content":"Say ok"}]}'
 probe "As Farbaek drafts (Sonnet)" "server-side-fallback-2026-07-01" '{"model":"claude-sonnet-5-5","max_tokens":16,"fallbacks":"default","thinking":{"type":"adaptive"},"messages":[{"role":"user","content":"Say ok"}]}'
-# A trial's plan is drafted on Haiku with a schema, the way the SDK sends it (src/server/ai/anthropic.ts).
-probe "As a trial's plan is drafted (Haiku, schema)" "structured-outputs-2025-12-15" '{"model":"claude-haiku-5-5","max_tokens":400,"thinking":{"type":"adaptive"},"output_config":{"effort":"medium","format":{"type":"json_schema","schema":{"type":"object","properties":{"ok":{"type":"string"}},"required":["ok"],"additionalProperties":false}}},"messages":[{"role":"user","content":"Say ok"}]}'
+# A plan is drafted on Sonnet with a schema, the way the SDK sends it (src/server/ai/anthropic.ts).
+probe "As a plan is drafted (Sonnet, schema)" "structured-outputs-2025-12-15" '{"model":"claude-sonnet-5-5","max_tokens":400,"thinking":{"type":"adaptive"},"output_config":{"effort":"medium","format":{"type":"json_schema","schema":{"type":"object","properties":{"ok":{"type":"string"}},"required":["ok"],"additionalProperties":false}}},"messages":[{"role":"user","content":"Say ok"}]}'
 
 # OpenAI (stage 202): the image studio, the chat's second model and the second check. Two free
 # model lookups and one tiny text request; no picture is made.

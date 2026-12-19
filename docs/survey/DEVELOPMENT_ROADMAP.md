@@ -52,7 +52,7 @@ Stage 190 built the foundation and one complete workflow; stage 191 added severa
 ## Stage 195: talk or type to the plan (done)
 
 The drafting assistant ([ASSISTANT.md](ASSISTANT.md), ADR 0210): a bar on the Plan step's sheet that takes spoken or typed instructions.
-- **Two readers:** a local reader for frequent instructions; Claude's fast tier for the rest.
+- **Two readers:** a local reader for frequent instructions; Claude Sonnet 5.5 for the rest (ADR 0376).
 - **Values come from words:** every value is read by code from the surveyor's own words and checked.
 - **Applying:** changes are shown on the sheet and applied as one undo step; answers come from the engine.
 - **Hand-overs:** divisions and dictated measurements are handed to the divide panel and the typed tables.

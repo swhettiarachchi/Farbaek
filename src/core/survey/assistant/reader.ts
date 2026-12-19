@@ -9,8 +9,10 @@
  * common ones (විශාල කරන්න "make larger", සුරකින්න "save") and wait for a
  * review by surveyors who work in Sinhala (docs/survey/ASSISTANT.md).
  */
+import { COMMON_CODES, lookupCode } from "../codes";
 import type { LayerId } from "../document";
 import type { AssistField, AssistOp, AssistOutput } from "./ops";
+import { looseQuestion } from "./questions";
 
 export type Control = "apply" | "discard" | "stop" | "save" | "readback" | "goto";
 export const STEP_IDS = ["import", "points", "draft", "boundary", "plan", "check", "export", "history", "settings"] as const;
@@ -103,7 +105,11 @@ export function readCommand(original: string): ReadResult {
   // Dictated measurements first: their commas and "then"s belong to the field book, not to separate instructions.
   const measured = readMeasurements(original, t);
   if (measured) return measured;
-  return readClauses(original) ?? readOne(original);
+  const exact = readClauses(original) ?? readOne(original);
+  if (exact) return exact;
+  // A question about the whole plan in other words, or misspelt (stage 364). It only ever answers; nothing on the plan changes.
+  const topic = looseQuestion(original);
+  return topic ? out([{ op: "answer", topic, target: "" }]) : null;
 }
 
 /**
@@ -245,6 +251,12 @@ function readOne(original: string): ReadResult {
   if (/^(?:read (?:it|that|them) back|repeat(?: that)?|say (?:it|that) again)$/.test(t)) return { kind: "control", control: "readback" };
   const go = /^(?:go to|open|show me) (?:the )?(\w+)(?: step| page)?$/.exec(t);
   if (go && STEP_WORDS[go[1]!] && !["plan", "sheet"].includes(go[1]!)) return { kind: "control", control: "goto", step: STEP_WORDS[go[1]!] };
+
+  // Today's date (stage 363), before the title fields so "the survey date is today" is never read as a date called today. The day itself
+  // is read by code from the surveyor's own clock (check.ts); these rules only say which date they mean.
+  if (/^(?:add|put|use|set|write|insert|fill in) today(?:['’]s)? date(?: (?:to|on|in|for|as) (?:the |this |my )?(?:survey )?(?:plan|sheet)(?:['’]s)?(?: date)?)?$|^(?:date (?:it|the plan|this plan) today|(?:the )?plan(?:['’]s)? date (?:is )?today|today(?:['’]s)? date|use today)$/.test(t))
+    return out([{ op: "set_today", field: "planDate", quote: original }]);
+  if (/^(?:surveyed today|(?:the )?survey date (?:is )?today|(?:it|the land) was surveyed today|i surveyed (?:it |the land )?today)$/.test(t)) return out([{ op: "set_today", field: "surveyDate", quote: original }]);
 
   // History and the view.
   if (/^(?:undo|undo (?:it|that|the last (?:change|step))|take (?:it|that) back)$/.test(t)) return out([{ op: "history", action: "undo", quote: original }]);
@@ -436,6 +448,51 @@ function readOne(original: string): ReadResult {
   if (lotArea) return out([{ op: "answer", topic: "lot_area", target: lotArea[1]! }]);
   if (/^(?:what(?:'s| are) )?(?:the )?(?:lot areas|lot extents|(?:areas|extents) of (?:the|each|every) lots?)$/.test(t)) return out([{ op: "answer", topic: "lot_area", target: "" }]);
   if (/^(?:what(?:'s| is) )?(?:the )?perimeter$/.test(t)) return out([{ op: "answer", topic: "perimeter", target: "" }]);
+  // ---- Stage 363: today's date, and the questions a surveyor asks of the whole plan ----------------------------------------------------
+  // Everything on the old plan, against the new one.
+  const OLD = "(?:the |my )?(?:old|previous|earlier|original|uploaded) (?:survey )?plan(?: i uploaded)?";
+  const ALL = "(?:everything|every detail|all(?: of)?(?: the)? (?:details|information|writing))";
+  if (
+    new RegExp(`^(?:what(?:'s| is) (?:missing|left out|not (?:included|carried over|transferred)) from ${OLD}|(?:have you|did you|have we) (?:included?|transferr?ed|transfer|carried|carry|copied|copy|got|get)(?: over)? ${ALL} (?:from|on|of) ${OLD}|(?:is|was) ${ALL} (?:from|on|of) ${OLD} (?:on (?:it|the (?:new )?plan|this plan)|included|transferred|carried over)|(?:compare|check)(?: it| the plan| this plan| the new plan)? (?:with|against|to) ${OLD}|what(?:'s| is) different from ${OLD})$`).test(t)
+  )
+    return out([{ op: "answer", topic: "old_plan", target: "" }]);
+  // Whether it can be printed.
+  if (/^(?:is (?:it|the plan|this plan) ready (?:to print|for print(?:ing)?)|can i print(?: it| the plan| this)?|what (?:stops|blocks|marks) (?:the )?print(?:ing)?|(?:why is|what marks) (?:it|the plan|the print|the copy)(?: marked)?(?: as)? ["']?not finished["']?|(?:make|get) (?:it|this plan|the plan|my plan) ready (?:to print|for print(?:ing)?)|ready (?:to print|for print(?:ing)?)|print check)$/.test(t))
+    return out([{ op: "answer", topic: "print", target: "" }]);
+  // ---- Stage 365: after changes by hand, and the point or line picked on the sheet ----------------------------------------------------
+  // What a short form means (stage 366): "what is WF". Only one of the usual codes is taken here; the answer reads this plan's own list.
+  const codeAsked = /^(?:what(?:'s| is| does| do)?(?: the)?(?: meaning of| code)?|explain(?: the code)?|meaning of|what (?:is )?mean(?:ing)?(?: of| by)?) ([a-z]{2,4})(?: (?:means?|stands? for|code))?$/.exec(t)?.[1];
+  if (codeAsked && lookupCode(COMMON_CODES, codeAsked)) return out([{ op: "answer", topic: "code", target: asSaid(original, codeAsked) }]);
+  // One point by its number, or whatever is picked: "check point 12", "what is wrong with this corner", "what are the dimensions of this line".
+  const THING = "(?:point|corner|line|side|boundary|wall|building|road|lot|shape|outline|one|item|selection)";
+  const PICKED_ONE = `(?:(?:this|that|the (?:selected|picked)|my (?:selected|picked)) (?:(?:new|drawn|surveyed) )?${THING}|the selection|what i(?:'ve| have)? (?:picked|selected))`;
+  const pickedOne = new RegExp(
+    `^(?:(?:check|investigate|inspect|explain|look at|look into|tell me about|show(?: me)? the (?:details|figures|measurements|dimensions) of|what(?:'s| is)(?: wrong with| the matter with)?|is there (?:anything|something) wrong with|find (?:the (?:problem|error|mistake) with|what(?:'s| is) wrong with)|(?:what(?:'s| are| is)|calculate|work out|give me) the (?:dimensions?|measurements?|lengths?|distances?|bearings?|bearings? and distances?|coordinates|sides) of|how long is) ${PICKED_ONE}|(?:is|are) ${PICKED_ONE} (?:right|correct|ok|okay|accurate|wrong|incorrect)|${PICKED_ONE} (?:is|looks) (?:wrong|incorrect))$`,
+  );
+  if (pickedOne.test(t)) return out([{ op: "answer", topic: "picked", target: "" }]);
+  const onePoint = /^(?:(?:check|investigate|inspect|explain|look at|look into|tell me about|what(?:'s| is)(?: wrong with| the matter with)|is there (?:anything|something) wrong with|what(?:'s| are) the coordinates of) (?:point|corner) ([a-z]{0,3}\d[a-z0-9]*)|is (?:point|corner) ([a-z]{0,3}\d[a-z0-9]*) (?:right|correct|ok|okay|accurate|wrong|incorrect)|(?:point|corner) ([a-z]{0,3}\d[a-z0-9]*) (?:is|looks) (?:wrong|incorrect))$/.exec(t);
+  if (onePoint) return out([{ op: "answer", topic: "picked", target: asSaid(original, (onePoint[1] ?? onePoint[2] ?? onePoint[3])!) }]);
+  // What was changed by hand since the plan was saved, and what came up with it.
+  if (
+    /^(?:(?:check|review|verify|show|list|look at|go through)(?: me)? (?:my|the|all my|all the|these|what) (?:last |latest |recent |manual |hand )?(?:changes?|edits?)(?: (?:i made|i(?:'ve| have) made|to the plan|by hand|again))?|what (?:did i|have i) (?:change|changed|edit|edited|move|moved)(?: (?:on|in) (?:the|this|my) plan)?|what(?:'s| is| has)? changed(?: (?:on|in) (?:the|this|my) plan)?(?: since (?:i saved|the last (?:save|version)|it was saved))?|did (?:i|my (?:changes?|edits?)) (?:break|affect|upset) anything(?: else)?|(?:check|see|tell me) (?:whether|if) (?:any |the |other )?(?:related |other )*(?:measurements|dimensions|figures|lines|things) (?:need|needs|must be|have to be|need to be) (?:updat(?:ing|ed)|chang(?:ing|ed))|does anything (?:else )?need (?:updating|to be updated)|(?:check|find|show)(?: me)? (?:the |any |all )?inconsistenc(?:y|ies)(?: (?:after|from|in) (?:my|the) (?:changes?|edits?|plan))?|check (?:the plan|it|everything)(?: again)? after my (?:changes?|edits?))$/.test(
+      t,
+    )
+  )
+    return out([{ op: "answer", topic: "changes", target: "" }]);
+  // The points. The assistant says what the checks find; it never moves one.
+  if (
+    /^(?:check (?:the |all (?:the )?|my )?points|are (?:the |all (?:the )?|my )?points (?:right|correct|accurate|ok|okay|placed (?:right|correctly|accurately))|(?:any|are there any) (?:problems|errors|issues) with (?:the |my )?points|what(?:'s| is) wrong with (?:the |my )?points|(?:some|the) points are (?:wrong|incorrect)(?: (?:please )?(?:identify|find|fix|correct)(?: and (?:correct|fix))? them)?|i (?:need|want) (?:all )?(?:the |my )?points(?: (?:in|on) (?:my |the )?(?:survey )?plan)? to be (?:placed |plotted |drawn )?(?:accurately|correctly|right|accurate|correct))$/.test(
+      t,
+    )
+  )
+    return out([{ op: "answer", topic: "points", target: "" }]);
+  // The figures on the sheet come from the points, so "correct the dimensions" is answered with where they come from.
+  if (/^(?:correct|fix|recalculate|recompute|redo|update) (?:the |all (?:the )?)?(?:dimensions|measurements|bearings and distances|distances|bearings)(?: and (?:regenerate|redraw|remake|rebuild|update) (?:the |my )?plan)?$/.test(t)) return out([{ op: "answer", topic: "dimensions", target: "" }]);
+  if (/^check (?:whether|if|that) (?:all )?(?:the )?(?:measurements|dimensions|boundaries)(?: and (?:the )?(?:measurements|dimensions|boundaries))? are (?:accurate|correct|right)$/.test(t)) return out([{ op: "answer", topic: "checks", target: "" }]);
+  if (/^(?:what details are missing|(?:find|identify|show)(?: me)? (?:the |any )?missing (?:details|information)|are there (?:any )?missing details|there are missing details(?: in (?:my|the|this) plan)?(?: can you (?:identify|find|show)(?: me)? them)?)$/.test(t)) return out([{ op: "answer", topic: "missing", target: "" }]);
+  // "Generate my plan": the sheet is already drawn from the data, so the answer is what it still needs.
+  if (/^(?:generate|regenerate|make|create|draw|redraw|build)(?: me)? (?:my |the |a |this )?(?:new )?(?:survey )?plan$/.test(t))
+    return out([{ op: "answer", topic: "missing", target: "" }], "The plan on the sheet is drawn from your points and details, and drawn again whenever one of them changes. This is what it still needs.");
   if (/^(?:what(?:'s| is) (?:missing|left|still needed)|what else (?:is needed|do i need)|is (?:it|the plan) (?:finished|complete|ready)(?: for approval| to approve)?|can i approve (?:it|the plan|this)|ready for approval)$/.test(t)) return out([{ op: "answer", topic: "missing", target: "" }]);
   if (/^(?:what (?:stops|blocks) (?:approval|export|it)|any (?:problems|errors|issues)|are there any (?:problems|errors|issues)|what do the checks say|(?:run|show) (?:the )?checks|check (?:the plan|it|this))$/.test(t)) return out([{ op: "answer", topic: "checks", target: "" }]);
   if (/^(?:(?:add|show|put in|draw|insert|where is) )?(?:the |a )?north (?:arrow|point)$/.test(t)) return out([{ op: "answer", topic: "always_printed", target: "" }]);

@@ -272,7 +272,7 @@ export function PlanView({ t, from, approvedAt, compact = false }: { t: number; 
           version={1}
           expectedTaskVersion={1}
           sha256={SAMPLE.planHash}
-          estimates={{ fast: { low: 2, high: 4, model: "claude-sonnet-5-5" }, balanced: { low: 4, high: 7, model: "claude-opus-5-5" }, deep: { low: 7, high: 12, model: "claude-opus-5-5" } }}
+          estimates={{ fast: { low: 2, high: 4, model: "claude-sonnet-5-5" }, balanced: { low: 4, high: 7, model: "claude-sonnet-5-5" }, deep: { low: 7, high: 12, model: "claude-sonnet-5-5" } }}
           disabledReason={null}
           skills={FARBAEK_SKILLS.map((k) => ({ id: k.id, label: k.label, description: k.description })).slice(0, compact ? 4 : 8)}
           suggested={FARBAEK_SKILLS.slice(0, 3).map((k) => k.id)}
@@ -355,7 +355,7 @@ export function RunView({ t, from, layout = "wide" }: { t: number; from: number;
           <p className="text-xs text-ink-3">{done ? "Finished" : "Working"}</p>
           <p className="truncate text-[17px] font-medium tracking-[-0.01em]">{phase}</p>
           <p className="mt-0.5 text-xs text-ink-3">
-            {done ? `${shown.length} steps in a` : `Step ${Math.max(1, shown.length)} of a`} balanced run on {modelName("claude-opus-5-5")}.
+            {done ? `${shown.length} steps in a` : `Step ${Math.max(1, shown.length)} of a`} balanced run on {modelName("claude-sonnet-5-5")}.
           </p>
         </div>
       </div>

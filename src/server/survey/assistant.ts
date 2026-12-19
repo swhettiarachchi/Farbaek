@@ -9,19 +9,21 @@
  */
 import { approxTokens, reserveUnits } from "@/core/billing/rate-card";
 import { checkTurn } from "@/core/survey/assistant/check";
-import { assistContext } from "@/core/survey/assistant/context";
+import { assistContext, type AssistFacts } from "@/core/survey/assistant/context";
 import type { AssistLanguage } from "@/core/survey/assistant/languages";
 import type { AssistOutput, PlanOp } from "@/core/survey/assistant/ops";
 import type { SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { SURVEY_FREE_BOOST, surveyFreeBoosted } from "@/server/ai/config";
-import { routeModel } from "@/server/ai/routing";
+import { failureCode, type ClaudeFailure } from "@/server/ai/claude-status";
+import { surveyModel } from "@/server/ai/routing";
 import { SURVEY_ASSIST_PROMPT, surveyAssistMessage, type SurveyAssistOutcome, type SurveyAssistant } from "@/server/ai/survey-assistant";
 import { refundUsage, reserveMetered, resolveMetering, settleUsage, type AiUsageDeps, type FreeUsageDeps, type ModelSource } from "@/server/workspace/ai-usage";
 import { fail, requireContributor, type RpcResult, type WriteDeps, type WriteResult } from "@/server/workspace/use-cases";
 
 export const MANUAL_SURVEY_ASSIST = "Without AI the assistant still zooms, shows and hides layers, sets the paper and scale, moves labels and answers the area; the Lots and Plan steps have every other tool.";
-export const ASSIST_LIMITS = { words: 2_000, recent: 6 } as const;
+/** `reply` is the record's own limit (survey_assistant_turns, v96). */
+export const ASSIST_LIMITS = { words: 2_000, recent: 6, reply: 400 } as const;
 
 /** What one person may ask Survey Studio's free AI in a UTC day while it's tested (ADR 0212): instructions, drafts and photo reads. */
 export const SURVEY_AI_DAILY = { assist: 300, draft: 20, read: 20 } as const;
@@ -44,7 +46,10 @@ const FAILURES = {
   INCOMPLETE: "The answer came back incomplete, so it wasn't counted. Try again, or say it more simply.",
   PROVIDER_BUSY: "The AI provider is busy, so it wasn't counted. Try again in a minute.",
   PROVIDER_ERROR: "The assistant didn't finish, so it wasn't counted. Try again.",
-} as const;
+  // Turned away because of the account, not the words (stage 364): trying again can't help, so it isn't suggested.
+  PROVIDER_OFF: "Farbaek's AI is off right now. The cause is on Farbaek's side, not in your words, and nothing was counted.",
+  OWN_KEY_OFF: "Claude didn't accept this workspace's own AI key, so nothing was read or counted. An owner or admin can check the key, and its credit, in Settings.",
+} as const satisfies Record<ClaudeFailure, string>;
 
 /**
  * The operations as kept in the turn's record, inside the table's 64 KB check: each quote shortened, and when they're still too large
@@ -76,6 +81,21 @@ export interface AssistInput {
   lang: AssistLanguage;
   inputMethod: "voice" | "typed";
   recent: readonly string[];
+  /** The surveyor's own day (2026-12-18), for "today's date" (stage 363); absent when the browser's isn't near the server's. */
+  today?: string;
+  /** Counts the model may know, to route a question. Never trusted for anything else. */
+  facts?: AssistFacts;
+}
+
+/**
+ * The surveyor's day as their browser says it, if it is a real date within two days of the server's clock: the world's time zones
+ * are never further apart than that. Anything else is no day at all, so today's date is then asked for as a date.
+ */
+export function todayFrom(browser: unknown, now: Date = new Date()): string | undefined {
+  if (typeof browser !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(browser)) return undefined;
+  const at = Date.parse(`${browser}T12:00:00Z`);
+  if (Number.isNaN(at) || new Date(at).toISOString().slice(0, 10) !== browser) return undefined;
+  return Math.abs(at - now.getTime()) <= 2 * 86_400_000 ? browser : undefined;
 }
 
 export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssistant>, input: AssistInput, signal?: AbortSignal): Promise<WriteResult<{ turnId: string | null; output: AssistOutput; model: string }>> {
@@ -84,13 +104,13 @@ export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssista
   const words = input.words.trim();
   if (!words) return fail("INVALID_REQUEST", "Say or type an instruction first.");
   if (words.length > ASSIST_LIMITS.words) return fail("INVALID_REQUEST", `Keep one instruction under ${ASSIST_LIMITS.words.toLocaleString("en-US")} characters.`);
-  const context = assistContext({ doc: input.document, points: input.points, selection: input.selection, recent: input.recent.slice(-ASSIST_LIMITS.recent), step: "plan" });
+  const context = assistContext({ doc: input.document, points: input.points, selection: input.selection, recent: input.recent.slice(-ASSIST_LIMITS.recent), step: "plan", ...(input.facts ? { facts: input.facts } : {}) });
   const request = { words, lang: input.lang, plan: context.plan };
 
   // Free while Survey Studio is tested (ADR 0212): no plan is read, and nothing is drawn from the workspace.
   const metering = await resolveMetering(deps, input.orgId, "survey_assist");
   if (!metering.ok) return metering;
-  const assistant = source.create(routeModel({ plan: metering.value.plan, family: source.family, step: "plan", effort: "fast" }));
+  const assistant = source.create(surveyModel(source.family));
   const units = reserveUnits(assistant.model, approxTokens(SURVEY_ASSIST_PROMPT) + approxTokens(surveyAssistMessage(request)) + 200, assistant.maxOutputTokens);
   const reserved = await reserveMetered(deps, metering.value, { orgId: input.orgId, userId: input.userId, taskId: null, operation: "survey_assist", units, manual: MANUAL_SURVEY_ASSIST });
   if (!reserved.ok) return reserved;
@@ -103,15 +123,15 @@ export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssista
   }
   if (!outcome.ok) {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
-    return fail(outcome.failure === "PROVIDER_BUSY" ? "AI_BUSY" : outcome.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", FAILURES[outcome.failure]);
+    return fail(failureCode(outcome.failure), FAILURES[outcome.failure]);
   }
 
   // The same checks the browser runs: what survives is what the surveyor will see.
   let usable: boolean;
   let checked: ReturnType<typeof checkTurn>;
   try {
-    checked = checkTurn({ instruction: words, output: outcome.output, doc: input.document, points: input.points, selection: input.selection, refs: context.refs, inputMethod: input.inputMethod });
-    usable = checked.ops.length > 0 || checked.question !== null;
+    checked = checkTurn({ instruction: words, output: outcome.output, doc: input.document, points: input.points, selection: input.selection, refs: context.refs, inputMethod: input.inputMethod, ...(input.today ? { today: input.today } : {}) });
+    usable = checked.ops.length > 0 || checked.question !== null || checked.explain !== "";
   } catch {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
     return fail("AI_INCOMPLETE", FAILURES.INCOMPLETE);
@@ -129,7 +149,7 @@ export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssista
       lang: input.lang,
       inputMethod: input.inputMethod,
       words,
-      reply: checked.say,
+      reply: (checked.explain || checked.say).slice(0, ASSIST_LIMITS.reply),
       operations: recordedOps(checked.ops),
       dropped: recordedDropped(checked.dropped),
       outcome: usable ? "suggested" : "failed",

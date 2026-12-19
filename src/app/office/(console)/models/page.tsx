@@ -24,10 +24,10 @@ import { BEZEL, PAGE_STACK } from "@/components/ui/surfaces";
 export const metadata: Metadata = { title: "Models" };
 
 const TIER_WORDS: Record<Tier, { label: string; use: string }> = {
-  fast: { label: "Fast", use: "Reading, searching and planning, and everything on Free." },
-  standard: { label: "Standard", use: "Writing code and drafting." },
-  strong: { label: "Strong", use: "Deep effort and retries, from Pro up." },
-  frontier: { label: "Frontier", use: "Deep effort on Max 2x and up." },
+  fast: { label: "Fast", use: "Reading, searching and planning, quick chat answers, and everything on Free." },
+  standard: { label: "Standard", use: "Writing code, drafting, harder chat questions, and everything in Survey Studio." },
+  strong: { label: "Strong", use: "Never chosen by Farbaek. People on Pro and up can pick it in Chat." },
+  frontier: { label: "Frontier", use: "Never chosen by Farbaek. People on Max 2x and up can pick it in Chat." },
 };
 
 const POLICY_WORDS: Record<string, string> = {
@@ -238,7 +238,7 @@ export default async function OfficeModels() {
             <tr key={model.id}>
               <Cell>{model.name}</Cell>
               <Cell>{PROVIDER_NAMES[model.provider]}</Cell>
-              <Cell>{model.roles.map((role) => ROLE_NAMES[role]).join(", ")}</Cell>
+              <Cell>{model.roles.map((role) => ROLE_NAMES[role]).join(", ") || (model.note ?? "Not used now")}</Cell>
               <Cell mono={Boolean(model.priceReadOn)} muted={!model.priceReadOn}>
                 {model.priceReadOn ?? "No day recorded"}
               </Cell>

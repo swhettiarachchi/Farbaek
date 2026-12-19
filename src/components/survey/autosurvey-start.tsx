@@ -1,10 +1,10 @@
 "use client";
 
-import { ArrowCounterClockwiseIcon, CameraIcon, FileTextIcon, ImageIcon, InfoIcon, PencilSimpleIcon, UploadSimpleIcon, WarningCircleIcon, XIcon } from "@/components/icons";
+import { ArrowCounterClockwiseIcon, CameraIcon, ChatCircleTextIcon, FileTextIcon, ImageIcon, InfoIcon, PencilSimpleIcon, UploadSimpleIcon, WarningCircleIcon, XIcon } from "@/components/icons";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
-import { readSketchesAction, readTitleIntoPlanAction } from "@/app/app/survey/ai-actions";
+import { readSketchesAction, readTitleIntoPlanAction, startFromOldPlanAction } from "@/app/app/survey/ai-actions";
 import { generateSurveyPlanAction, type GenerateState } from "@/app/app/survey/actions";
 import { commonCodes } from "@/core/survey/codes";
 import { CRS_REGISTRY, LOCAL_CRS, crsById } from "@/core/survey/crs";
@@ -15,13 +15,15 @@ import { LIBRARY_LIMITS, libraryFor, librarySummary, looksLikeCodeLibrary, parse
 import { START_LIMITS, gridProblem, gridsThatFit, importOrder, kindOfUpload, notReadYet, pointClashes, readSurveyFile, readTogether, drawsWithDsrList, type FileRead } from "@/core/survey/autosurvey/start";
 import { jobFactsTogether, startName } from "@/core/survey/autosurvey/job-facts";
 import type { AdjustMethod } from "@/core/survey/adjust";
+import { SURVEY_HANDOFF_KEY, handOffWords, readSurveyHandOff, type SurveyHandOff } from "@/core/survey/from-chat";
 import { IMPORT_LIMITS } from "@/core/survey/import/delimited";
+import { isWorkbookName } from "@/core/survey/import/workbook";
 import { buttonClasses } from "@/components/ui/button";
 import { LABEL_CLASSES, inputClasses } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { photoSize, shrink } from "./photo";
 import { sketchesKey, stage, staged, startKey, unstage } from "./staging";
-import { DEED_LIMITS, decodeSurveyText, fromKept, toKept, type Upload } from "./start-uploads";
+import { DEED_LIMITS, decodeSurveyText, fromKept, toKept, withNewPhotos, workbookUploads, type Upload } from "./start-uploads";
 import { StartPreview } from "./start-preview";
 import { TraverseChoice } from "./traverse-choice";
 
@@ -39,6 +41,12 @@ const COMMON_CODES = commonCodes();
 /** How each kind of photo's read ended, for its own card: read, nothing on it read, failed, or not read at all. */
 type ReadOutcome = "read" | "empty" | "failed" | null;
 type Drawn = { next: string; failed: boolean; message: string; sketch: ReadOutcome; deed: ReadOutcome };
+
+/** How a file that came from Chat is known on this screen (stage 359): by its key, which a chosen file's never starts with. */
+const FROM_CHAT = "chat:";
+
+/** The files the screen holds at most. Whoever cuts a list with this says how many it left out. */
+const fit = (list: Upload[]): Upload[] => list.slice(0, START_LIMITS.files);
 
 const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
@@ -88,15 +96,19 @@ export function AutoSurveyStart({
   disabledReason,
   sketchOff,
   aiCost,
+  canKeepScans = false,
   carried = { codes: null, sheet: null },
   profiles = [],
   lastProfile = null,
   lastCrsId = null,
   userId = null,
+  viewerId = null,
   orgId = null,
 }: {
   /** Whose files these are, so what's kept in this browser until the plan is generated is theirs alone (ADR 0258); null keeps nothing. */
   userId?: string | null;
+  /** The signed-in person, whether or not they can save here: what Chat left for someone else is never shown to them (stage 359). */
+  viewerId?: string | null;
   /** The workspace the files are chosen in: kept files never come back in another workspace. */
   orgId?: string | null;
   /** The workspace's office profiles (ADR 0256): one is picked by the files' formats, the one used last, or the only one. */
@@ -111,6 +123,8 @@ export function AutoSurveyStart({
   sketchOff: string | null;
   /** What reading them costs, in a sentence. */
   aiCost: string;
+  /** Whether this Farbaek can keep an old plan's scans with the plan (schema v113): the choice is offered only where it can. */
+  canKeepScans?: boolean;
   /** What a new plan takes from this surveyor's own recent plans (ADR 0237). */
   carried?: { codes: { from: string; count: number } | null; sheet: { from: string; paper: string; orientation: string } | null; grammar?: { id: GrammarId; from: string } | null; habits?: { from: string; said: string[] } | null };
 }) {
@@ -126,7 +140,12 @@ export function AutoSurveyStart({
     setChosen(yes);
     rememberChoice(choiceKey, yes);
   };
-  const [phase, setPhase] = useState<"drawing" | "reading" | "title">("drawing");
+  const [phase, setPhase] = useState<"drawing" | "reading" | "title" | "old">("drawing");
+  // A plan started from an old plan alone (stage 360): whether its scans are kept with the plan, and why a start failed.
+  const [keepOld, setKeepOld] = useState(false);
+  const [oldError, setOldError] = useState<string | null>(null);
+  // A plan that was made before the start failed: said with the way to it, never left for the surveyor to find.
+  const [oldStarted, setOldStarted] = useState<string | null>(null);
   const [drawn, setDrawn] = useState<Drawn | null>(null);
   // Where the drawn plan opens while its sketches are read: the read goes on on the server if the surveyor opens it (ADR 0239).
   const [opening, setOpening] = useState<string | null>(null);
@@ -164,7 +183,8 @@ export function AutoSurveyStart({
 
   const reread = (list: Upload[], chosen = crs): Upload[] =>
     list.map((u) => {
-      if (u.kind !== "survey-data") return u;
+      // A file that was never read (too large, a workbook that couldn't be opened) keeps its own reason: there is no text to read again.
+      if (u.kind !== "survey-data" || (u.content === "" && u.problem !== null)) return u;
       const r = readSurveyFile(u.name, u.content, chosen, u.adjust);
       return r.ok ? { ...u, read: r.read, problem: null } : { ...u, read: null, problem: r.problem };
     });
@@ -172,6 +192,11 @@ export function AutoSurveyStart({
   // What was chosen before a refresh or a dropped connection comes back, kept in this browser until the plan is generated (ADR 0258).
   // Nothing is kept until what was there has been looked at, so an empty screen never wipes it.
   const [restored, setRestored] = useState<{ count: number; sent: boolean } | null>(null);
+  // Files that didn't fit under the screen's limit, said in a line: never left out without a word.
+  const [over, setOver] = useState(0);
+  /** How many files were kept from before and how many Chat left, for saying how many didn't fit when both arrive. */
+  const keptCount = useRef(0);
+  const chatCount = useRef(0);
   const [ready, setReady] = useState(false);
   // Files added before what was kept had been looked at win: nothing kept is brought back over them.
   const touched = useRef(false);
@@ -189,13 +214,15 @@ export function AutoSurveyStart({
       const back = s.status === "found" && !touched.current ? fromKept(s.value, () => `${(counter.current += 1)}-kept`) : null;
       if (!back || back.uploads.length === 0) return;
       const chosen = crsById(back.crsId) ?? crsById(startingCrsId);
-      setUploads(
-        back.uploads.map((u) => {
-          if (u.kind !== "survey-data") return u;
-          const r = readSurveyFile(u.name, u.content, chosen, u.adjust);
-          return r.ok ? { ...u, read: r.read, problem: null } : { ...u, read: null, problem: r.problem };
-        }),
-      );
+      const kept = back.uploads.map((u) => {
+        if (u.kind !== "survey-data") return u;
+        const r = readSurveyFile(u.name, u.content, chosen, u.adjust);
+        return r.ok ? { ...u, read: r.read, problem: null } : { ...u, read: null, problem: r.problem };
+      });
+      // What is on the screen by now can only have come from Chat (stage 359): it stays, ahead of the kept files, and both are said.
+      keptCount.current = kept.length;
+      setOver(Math.max(0, keptCount.current + chatCount.current - START_LIMITS.files));
+      setUploads((now) => fit([...now, ...kept]));
       setRestored({ count: back.uploads.length, sent: back.sent });
       if (chosen) {
         setCrsId(chosen.id);
@@ -217,8 +244,52 @@ export function AutoSurveyStart({
     }, 400);
     return () => clearTimeout(timer);
   }, [key, ready, pending, drawn, uploads, title, crsId]);
+  // Survey data handed over from Chat (stage 359, ADR 0364): the rows the person typed there and the files they attached, taken from
+  // this tab's storage once and checked before use, and only when it was left for this person. They arrive as files chosen by hand
+  // do, read by the same readers, and nothing is made until Generate is pressed. Files kept here from before come back beside them
+  // (above), each said by its own line, so nothing the person chose is lost and nothing joins a plan unseen.
+  // Not looked at yet (undefined), nothing there or already taken (null), or what Chat left.
+  const handOff = useRef<SurveyHandOff | null | undefined>(undefined);
+  const [chatNote, setChatNote] = useState<Pick<SurveyHandOff, "leftOut" | "skipped"> | null>(null);
+  useEffect(() => {
+    if (handOff.current === undefined) {
+      let raw: string | null = null;
+      try {
+        raw = window.sessionStorage.getItem(SURVEY_HANDOFF_KEY);
+        if (raw !== null) window.sessionStorage.removeItem(SURVEY_HANDOFF_KEY);
+      } catch {
+        // Storage can't be read: nothing was carried.
+      }
+      handOff.current = readSurveyHandOff(raw, Date.now(), viewerId);
+    }
+    const left = handOff.current;
+    if (!left) return;
+    chatCount.current = left.files.length;
+    // After this render, as a chosen file arrives. Kept in the ref until then, so a screen that is set up twice still gets them once.
+    const timer = setTimeout(() => {
+      handOff.current = null;
+      const chosen = crsById(startingCrsId);
+      // The moment is in the key, so a file handed over now never shares one with a file kept from an earlier hand-over.
+      const when = Date.now().toString(36);
+      const carriedIn = left.files.map((f): Upload => {
+        const r = readSurveyFile(f.name, f.content, chosen, null);
+        const base = { key: `${FROM_CHAT}${when}-${(counter.current += 1)}:${f.name}`, name: f.name, size: f.content.length, kind: "survey-data" as const, content: f.content, encoding: null, adjust: null };
+        return r.ok ? { ...base, read: r.read, problem: null } : { ...base, read: null, problem: r.problem };
+      });
+      // Ahead of anything already here, so what was just handed over is never the part that doesn't fit.
+      setUploads((now) => fit([...carriedIn, ...now]));
+      setOver(Math.max(0, keptCount.current + chatCount.current - START_LIMITS.files));
+      setChatNote({ leftOut: left.leftOut, skipped: left.skipped });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [startingCrsId, viewerId]);
+  // How many of the files on the screen came from Chat, counted from the files themselves: remove them and the line goes too.
+  const fromChat = uploads.filter((u) => u.key.startsWith(FROM_CHAT)).length;
+
   const forget = () => {
     setRestored(null);
+    setChatNote(null);
+    setOver(0);
     setUploads([]);
     setTitle("");
     setOwnName(false);
@@ -258,6 +329,11 @@ export function AutoSurveyStart({
         added.push({ key, name: file.name, size: file.size, kind, photo: problem ? null : photo, problem });
         continue;
       }
+      if (isWorkbookName(file.name)) {
+        // An Excel workbook (stage 359, ADR 0361): each sheet that could hold points is read as its own file, by the same readers as a CSV.
+        added.push(...(await workbookUploads(file, () => `${(counter.current += 1)}-${file.name}`)));
+        continue;
+      }
       if (file.size > IMPORT_LIMITS.maxBytes) {
         added.push({ key, name: file.name, size: file.size, kind, content: "", read: null, problem: `This file is larger than ${IMPORT_LIMITS.maxBytes / 1024 / 1024} MB. Export only this survey's points.`, encoding: null, adjust: null });
         continue;
@@ -269,11 +345,14 @@ export function AutoSurveyStart({
       }
       added.push({ key, name: file.name, size: file.size, kind, content, read: null, problem: null, encoding, adjust: null });
     }
-    setUploads((now) => reread([...now, ...added].slice(0, START_LIMITS.files)));
+    setOver(Math.max(0, uploads.length + added.length - START_LIMITS.files));
+    // With no survey file here, a photo can only be an earlier plan or a deed (stage 361): taken as one, and said on its card.
+    setUploads((now) => reread(fit(withNewPhotos(now, added))));
   };
 
   const remove = (key: string) => {
     setResult({ status: "idle" });
+    setOver(0);
     setUploads((now) => now.filter((u) => u.key !== key));
   };
 
@@ -373,7 +452,7 @@ export function AutoSurveyStart({
             : null;
   // A photo is one or the other, chosen on its card.
   const markDeed = (key: string, deed: boolean) =>
-    setUploads((now) => now.map((u) => (u.key === key && u.kind === "sketch" ? (deed ? { ...u, deed: true as const } : { key: u.key, name: u.name, size: u.size, kind: u.kind, photo: u.photo, problem: u.problem }) : u)));
+    setUploads((now) => now.map((u) => (u.key === key && u.kind === "sketch" ? (deed ? { key: u.key, name: u.name, size: u.size, kind: u.kind, photo: u.photo, problem: u.problem, deed: true as const } : { key: u.key, name: u.name, size: u.size, kind: u.kind, photo: u.photo, problem: u.problem }) : u)));
 
   const blocked =
     disabledReason ??
@@ -382,7 +461,7 @@ export function AutoSurveyStart({
       : drawn
       ? "The plan is drawn. Open it below."
       : data.length === 0
-      ? "Add at least one survey data file: a points file or an instrument's job export."
+      ? `Add at least one survey data file: a points file or an instrument's job export.${photos.length > 0 ? " Or mark a photo as a deed or old plan, and Farbaek starts the plan from that alone." : ""}`
       : mustChoose
         ? "Choose the office profile for this plan, or none."
       : !crs
@@ -392,6 +471,36 @@ export function AutoSurveyStart({
           : dataBytes + (library?.content.length ?? 0) > START_LIMITS.dataBytes
             ? `The survey files hold more than ${START_LIMITS.dataBytes / 1024 / 1024} MB together. Generate from fewer, then import the rest.`
             : sketchBlock);
+
+  // With no survey data and a scan marked as a deed or old plan, the plan starts from the old plan alone (stage 360, ADR 0365): its
+  // details into the title, its printed figures kept for the surveyor to check and draw from. Nothing is sent without the say-so.
+  const oldOnly = data.length === 0 && deeds.length > 0 && !drawn;
+  const oldBlocked = !oldOnly ? null : (disabledReason ?? sketchOff ?? (!consent ? "Tick reading it with Claude above, and Farbaek starts the plan from it." : (sketchBlock ?? (deeds.some((u) => u.photo) ? null : "Remove the photo marked above, and add it again."))));
+  const startOld = () => {
+    if (!oldOnly || oldBlocked) return;
+    setResult({ status: "idle" });
+    setOldError(null);
+    setOldStarted(null);
+    startTransition(async () => {
+      setPhase("old");
+      const form = new FormData();
+      form.set("consent", "yes");
+      if (ownName && title.trim()) form.set("title", title);
+      if (keepOld && canKeepScans) form.set("keep", "yes");
+      for (const u of deeds) if (u.photo) form.append("photo", u.photo, u.name);
+      const r = await startFromOldPlanAction(form).catch(() => ({
+        status: "error" as const,
+        message: "The scans couldn't be sent, or the answer didn't come back. They may be too large together, or Farbaek may be updating: try again in a minute. If a plan was started, it is in your list of surveys.",
+      }));
+      if (r.status === "error") {
+        setOldStarted("projectId" in r && typeof r.projectId === "string" ? r.projectId : null);
+        return setOldError(r.message);
+      }
+      generated.current = true;
+      if (key) void unstage(key);
+      if (!left.current) router.push(`/app/survey/${r.projectId}?step=draft`);
+    });
+  };
 
   const generate = () => {
     if (blocked || !crs) return;
@@ -462,6 +571,7 @@ export function AutoSurveyStart({
         form.set("projectId", r.projectId);
         form.set("baseVersion", String(version));
         form.set("consent", "yes");
+        if (keepOld && canKeepScans) form.set("keep", "yes");
         for (const s of titleFrom) form.append("photo", s.photo, s.name);
         const title = await readTitleIntoPlanAction(form).catch(() => ({ status: "error" as const, message: "The connection dropped while the photos were sent." }));
         if (title.status === "error") {
@@ -501,6 +611,7 @@ export function AutoSurveyStart({
       if (u.deed) {
         // The deed or an old plan (stage 294): read into the plan's title, never into its points or measurements.
         if (!consent) return { status: "off", label: "Not read yet", text: "Claude can read the land's name, place and boundaries into the plan's title." };
+        if (oldOnly) return pending && phase === "old" ? { status: "working", label: "Reading", text: "Claude is reading its details, and copying its bearings and distances twice." } : { status: "pending", label: "Read next", text: "Claude reads its details into the new plan's title, and copies its printed bearings, distances and extents for you to check. Each waits for you to confirm it." };
         if (pending && phase === "title") return { status: "working", label: "Reading", text: "Claude is reading the land's name, place, boundaries and extent into the title." };
         return { status: "pending", label: "Read next", text: "Claude reads the land's name, place, boundaries and extent into the plan's title once the plan is drawn. Each fact waits for you to confirm it." };
       }
@@ -542,7 +653,8 @@ export function AutoSurveyStart({
         </span>
         <div className="grid gap-1">
           <p className="text-title-4 font-medium tracking-[-0.01em]">Drop your survey files and field sketches here</p>
-          <p className="mx-auto max-w-[52ch] text-sm text-ink-2">Points files and instrument exports (CSV, TXT, DAT, Sokkia SDR, Leica GSI, LandXML, Trimble JobXML), with photos of your sketches. Farbaek sorts them itself.</p>
+          <p className="mx-auto max-w-[52ch] text-sm text-ink-2">Points files and instrument exports (CSV, Excel, TXT, DAT, Sokkia SDR, Leica GSI, LandXML, Trimble JobXML), with photos of your sketches. Farbaek tells a survey file from a photo itself; a photo of an earlier plan or a deed is read into the new plan when its card says Deed or old plan.</p>
+          <p className="mx-auto max-w-[52ch] text-sm text-ink-2">No survey data yet? Add a scan or photos of an earlier plan, and Farbaek starts the new plan from it.</p>
         </div>
         <div className="flex flex-wrap justify-center gap-2">
           <button type="button" onClick={() => picker.current?.click()} className={buttonClasses("secondary", "md")}>
@@ -556,6 +668,23 @@ export function AutoSurveyStart({
         <input ref={camera} type="file" accept="image/*" capture="environment" multiple className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => void add(e.target.files).then(() => (e.target.value = ""))} />
       </div>
 
+      {chatNote && (fromChat > 0 || uploads.length === 0 || chatNote.leftOut > 0 || chatNote.skipped.length > 0) ? (
+        <p role="status" className="flex items-start gap-2 rounded-md bg-canvas-2 px-4 py-3 text-sm text-ink-2">
+          <ChatCircleTextIcon size={16} weight="bold" className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
+          <span>
+            {handOffWords(chatNote, fromChat)}
+            {fromChat > 0 && restored && uploads.length > fromChat ? " The files you chose here before are listed too: remove them if they belong to another survey." : ""}
+          </span>
+        </p>
+      ) : null}
+      {over > 0 ? (
+        <p role="status" className="flex items-start gap-2 rounded-md bg-canvas-2 px-4 py-3 text-sm text-ink-2">
+          <InfoIcon size={16} weight="bold" className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
+          <span>
+            A plan takes {START_LIMITS.files} files at most here, so the last {over === 1 ? "one" : over} of what you added {over === 1 ? "isn't" : "aren't"} listed. Remove a file to make room, or add {over === 1 ? "it" : "them"} to the plan once it is drawn.
+          </span>
+        </p>
+      ) : null}
       {restored && uploads.length > 0 ? (
         <div role="status" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md bg-canvas-2 px-4 py-3 text-sm text-ink-2">
           <p className="flex min-w-0 items-start gap-2">
@@ -622,6 +751,7 @@ export function AutoSurveyStart({
                     ))}
                   </div>
                 ) : null}
+                {u.kind === "sketch" && u.photo && !u.pdf && u.guessed ? <p className="text-sm text-ink-3">Taken as an earlier plan or a deed, since there is no survey file here for a sketch to be read against. Choose Sketch if it is one.</p> : null}
                 {/* The read asked for where the photo is (stage 301): one press, said in a line, the same choice as the box below. */}
                 {u.kind === "sketch" && u.photo && !consent && !sketchOff && !drawn ? (
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -810,7 +940,8 @@ export function AutoSurveyStart({
               <span>
                 Read my {deeds.length > 0 ? (sketches.length > 0 ? "photos" : deeds.length === 1 ? "deed or old plan" : "deed and old plan photos") : readable === 1 ? "sketch" : readable > 1 ? `${readable} sketches` : "sketches"} with Claude. {photos.some((u) => u.pdf) ? (readable === 1 ? "It goes" : "They go") : readable === 1 ? "The photo goes" : "The photos go"} to Anthropic, outside Sri Lanka, to be read.
                 {sketches.length > 0 ? " When something is read, Farbaek keeps the sketch photos with this plan, so your team can see what each reading came from, until they're read again or the workspace is deleted." : ""}
-                {deeds.length > 0 ? " Photos of the deed or an old plan aren't kept." : ""}
+                {deeds.length > 0 && !(keepOld && canKeepScans) ? " Photos of the deed or an old plan aren't kept." : ""}
+                {oldOnly ? " With no survey data here, the plan starts from the old plan alone: its details go into the title, and its printed bearings and distances are kept for you to check and draw from." : ""}
               </span>
               <span className="text-ink-3">Claude writes down what&apos;s written, as written. Farbaek&apos;s own checks compare every measurement with your survey data, and the plan shows only what differs. {aiCost}</span>
             </span>
@@ -819,7 +950,41 @@ export function AutoSurveyStart({
       </div>
 
       <div className="grid gap-3">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {deeds.length > 0 && canKeepScans && !sketchOff && consent ? (
+          <label className="flex min-h-11 items-start gap-3 text-sm text-ink">
+            <input type="checkbox" checked={keepOld} disabled={pending || Boolean(drawn)} onChange={(e) => setKeepOld(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" />
+            <span className="grid gap-0.5">
+              <span>Keep the old plan&apos;s scans with this plan</span>
+              <span className="text-ink-3">Everyone in this workspace can then see where on the page each detail was read. You can remove them at any time.</span>
+            </span>
+          </label>
+        ) : null}
+        {oldOnly ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <button type="button" onClick={startOld} disabled={Boolean(oldBlocked) || pending} aria-describedby="old-start-note" className={buttonClasses("primary", "md", "w-full sm:w-auto")}>
+              {pending ? "Reading the old plan…" : "Start from the old plan"}
+            </button>
+            <p id="old-start-note" aria-live="polite" className="text-sm text-ink-3">
+              {pending
+                ? "Claude is reading its details and copying its figures twice, which can take two or three minutes. Keep this tab open."
+                : (oldBlocked ?? "Starts a new plan on local coordinates from what the old plan says. Nothing is drawn until you have checked its figures. Add your survey data instead to draw from your own points.")}
+            </p>
+          </div>
+        ) : null}
+        {oldError ? (
+          <p role="alert" className="flex items-start gap-2 text-sm text-failed">
+            <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0" aria-hidden />
+            <span>
+              {oldError}{" "}
+              {oldStarted ? (
+                <a href={`/app/survey/${oldStarted}?step=draft`} className="font-medium text-ink underline underline-offset-2">
+                  Open the plan that was started
+                </a>
+              ) : null}
+            </span>
+          </p>
+        ) : null}
+        <div className={oldOnly ? "hidden" : "flex flex-wrap items-center gap-x-4 gap-y-2"}>
           <button type="button" onClick={generate} disabled={Boolean(blocked) || pending} aria-describedby="generate-note" className={buttonClasses("primary", "md", "w-full sm:w-auto")}>
             {pending ? (phase === "reading" ? "Reading your sketches…" : phase === "title" ? "Reading the deed…" : "Drawing your plan…") : "Generate Plan"}
           </button>

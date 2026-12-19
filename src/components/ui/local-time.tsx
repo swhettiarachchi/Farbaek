@@ -8,14 +8,21 @@ function utcLabel(iso: string): string {
   return `${new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(new Date(iso))} UTC`;
 }
 
+/** The instant in the viewer's own zone; with `brief`, today's is the time alone, as in any conversation. */
+function localLabel(iso: string, date: boolean, brief: boolean): string {
+  const at = new Date(iso);
+  const today = brief && at.toDateString() === new Date().toDateString();
+  return new Intl.DateTimeFormat(undefined, date ? { dateStyle: "long" } : today ? { timeStyle: "short" } : { dateStyle: "medium", timeStyle: "short" }).format(at);
+}
+
 /**
  * Shows an instant in the viewer's own time zone. The server render uses UTC
  * (labelled), then the browser swaps in local time after hydration.
  */
-export function LocalTime({ iso, date = false }: { iso: string; date?: boolean }) {
+export function LocalTime({ iso, date = false, brief = false }: { iso: string; date?: boolean; brief?: boolean }) {
   const text = useSyncExternalStore(
     subscribe,
-    () => new Intl.DateTimeFormat(undefined, date ? { dateStyle: "long" } : { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso)),
+    () => localLabel(iso, date, brief),
     () => (date ? new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "UTC" }).format(new Date(iso)) : utcLabel(iso)),
   );
   return <time dateTime={iso}>{text}</time>;
