@@ -1,6 +1,6 @@
 import { memo, type PointerEvent as ReactPointerEvent } from "react";
 import { drawnText, textBox } from "@/core/survey/lettering/drawn";
-import { shapeData } from "@/core/survey/lettering/face";
+import { shapeData, shapePieces } from "@/core/survey/lettering/face";
 import { entityGroup } from "@/core/survey/sheet/entities";
 import type { SceneColor, SceneItem, SheetPage } from "@/core/survey/sheet/scene";
 
@@ -226,7 +226,11 @@ const Items = memo(function Items(props: ItemsProps & { page: SheetPage; badge: 
           return (
             <g key={i} {...p} style={{ ...p.style, userSelect: "none" }} className={props.draw ? "survey-fade" : undefined} data-words={item.text}>
               <path d={`M${textBox(item).map(([x, y]) => `${x.toFixed(3)} ${y.toFixed(3)}`).join("L")}Z`} fill="transparent" pointerEvents="all" />
-              <path d={shapeData(shape)} fill={shape.pen === null ? ink : "none"} stroke={shape.pen === null ? "none" : ink} strokeWidth={shape.pen ?? undefined} strokeLinecap="round" strokeLinejoin="round" pointerEvents="none" />
+              <g fill={shape.pen === null ? ink : "none"} stroke={shape.pen === null ? "none" : ink} strokeWidth={shape.pen ?? undefined} strokeLinecap="round" strokeLinejoin="round" pointerEvents="none">
+                {shapePieces(shape).map((commands, n) => (
+                  <path key={n} d={shapeData({ commands })} />
+                ))}
+              </g>
               {line}
             </g>
           );

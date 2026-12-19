@@ -15,7 +15,7 @@
  * and nothing loaded from an address.
  */
 import { drawnText } from "../lettering/drawn";
-import { shapeData } from "../lettering/face";
+import { shapeData, shapePieces } from "../lettering/face";
 import { advanceWidth, PRINT_COLORS, type SceneItem, type SceneText, type SheetPage } from "../sheet/scene";
 
 export interface SvgMeta {
@@ -101,7 +101,7 @@ function element(item: SceneItem): string {
   // Lettered in a face (stage 371, ADR 0379): the letters as the lines the PDF draws, with the words beside them for whoever reads the file.
   const { shape, fitted, under } = drawnText(item);
   const line = under ? `<path d="${pathData(under.points, false)}" stroke="${ink}" stroke-width="${svgNumber(under.width)}"/>` : "";
-  if (shape) return `<path aria-label="${xmlText(item.text)}" d="${shapeData(shape)}" ${shape.pen === null ? `fill="${ink}" stroke="none"` : `stroke="${ink}" stroke-width="${svgNumber(shape.pen)}" stroke-linecap="round"`}/>${line}`;
+  if (shape) return `<g aria-label="${xmlText(item.text)}" ${shape.pen === null ? `fill="${ink}" stroke="none"` : `fill="none" stroke="${ink}" stroke-width="${svgNumber(shape.pen)}" stroke-linecap="round" stroke-linejoin="round"`}>${shapePieces(shape).map((commands) => `<path d="${shapeData({ commands })}"/>`).join("")}</g>${line}`;
   const mono = item.font === "mono";
   const attrs = [
     `x="${svgNumber(item.x + (fitted ? fitted.start / fitted.wide : 0))}"`,

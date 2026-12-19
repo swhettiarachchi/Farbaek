@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import PDFDocument from "pdfkit";
 import { drawnText } from "@/core/survey/lettering/drawn";
-import type { LetterShape } from "@/core/survey/lettering/face";
+import { shapePieces, type LetterShape } from "@/core/survey/lettering/face";
 import { pageLabels } from "@/core/survey/sheet/print";
 import { advanceWidth, PRINT_COLORS as COLORS, type SceneItem, type SceneText, type SheetPage } from "@/core/survey/sheet/scene";
 import { SURVEY_ENGINE_VERSION } from "@/core/survey/version";
@@ -96,9 +96,10 @@ function drawShape(doc: PDFKit.PDFDocument, item: SceneText, shape: LetterShape)
   const k = MM_TO_PT;
   doc.save();
   if (shape.commands.length > 0) {
-    doc.addContent(pathOps(shape.commands, k));
-    if (shape.pen === null) doc.fill(COLORS[item.color]);
-    else doc.lineWidth(shape.pen * k).lineJoin("round").lineCap("round").stroke(COLORS[item.color]);
+    // A word at a time, as the screen draws them: a viewer that draws as Chrome does would show one long thin shape too faintly to read.
+    if (shape.pen === null) doc.fillColor(COLORS[item.color]);
+    else doc.lineWidth(shape.pen * k).lineJoin("round").lineCap("round").strokeColor(COLORS[item.color]);
+    for (const commands of shapePieces(shape)) doc.addContent(`${pathOps(commands, k)}\n${shape.pen === null ? "f" : "S"}`);
   }
   doc.restore();
   doc.save();

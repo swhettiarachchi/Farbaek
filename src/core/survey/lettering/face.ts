@@ -167,6 +167,8 @@ export function penFor(size: number, look: Look | undefined, weight: SceneText["
 
 export interface LetterShape {
   commands: LetterCommand[];
+  /** Where in the commands each word after the first starts, and a long word's next dozen letters. */
+  breaks: number[];
   /** The pen's thickness, mm, or null when the shape is filled. */
   pen: number | null;
 }
@@ -202,7 +204,14 @@ export function letterShape(t: SceneText): LetterShape | null {
   const hand = look.hand ?? 0;
   const seed = hand ? seedOf(t.text) : 0;
   const commands: LetterCommand[] = [];
+  const breaks: number[] = [];
+  let since = 0;
   [...t.text].forEach((ch, i) => {
+    since = ch === " " ? PIECE_LETTERS : since + 1;
+    if (ch !== " " && since > PIECE_LETTERS) {
+      if (commands.length > 0) breaks.push(commands.length);
+      since = 1;
+    }
     const w = [0, 1, 2, 3].map((n) => (hand ? (steady(seed, i * 4 + n) - 0.5) * 2 * hand : 0));
     const [tall, tilt, up, side] = [1 + w[0]! * 0.07, w[1]! * 0.07, w[2]! * t.size * 0.035, w[3]! * t.size * 0.02];
     const put = (gx: number, gy: number): [number, number] => {
@@ -218,10 +227,18 @@ export function letterShape(t: SceneText): LetterShape | null {
     }
     x += advanceOf(face, ch) * k * wide + (look.track ?? 0) * t.size;
   });
-  return { commands, pen: face.kind === "stroke" ? penFor(t.size, look, t.weight) : null };
+  return { commands, breaks, pen: face.kind === "stroke" ? penFor(t.size, look, t.weight) : null };
 }
 
-/** A shape as SVG path data, to the thousandth of a millimetre. */
+/**
+ * A shape in pieces, each a word or a dozen letters at most. Chrome draws one long thin filled shape of many letters so faintly at some
+ * sizes that the words can't be read, and the same letters a word at a time sharply, so every place that draws a shape draws its pieces.
+ */
+export const PIECE_LETTERS = 12;
+export const shapePieces = (shape: Pick<LetterShape, "commands" | "breaks">): LetterCommand[][] =>
+  [0, ...shape.breaks].map((from, i) => shape.commands.slice(from, shape.breaks[i] ?? shape.commands.length)).filter((c) => c.length > 0);
+
+/** Lines and curves as SVG path data, to the thousandth of a millimetre. */
 export function shapeData(shape: Pick<LetterShape, "commands">): string {
   const n = (v: number) => String(Math.round(v * 1000) / 1000);
   return shape.commands.map((c) => c[0] + (c as readonly (string | number)[]).slice(1).map((v) => n(v as number)).join(" ")).join("");

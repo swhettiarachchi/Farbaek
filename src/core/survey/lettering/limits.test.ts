@@ -8,6 +8,7 @@ import { textAt, textBox } from "./drawn";
 import { setHeight, shiftStyle } from "./edit";
 import { letteredDocument, letteredSheet, ofRole, sampleInput, textsOf } from "./fixture";
 import { CAP } from "./look";
+import { builtInFace, letterShape, shapePieces } from "./face";
 import { LETTER_PARTS_MAX, letteringSchema, type Lettering, type LetteringStyles } from "./style";
 import { readFont } from "./truetype";
 
@@ -160,6 +161,19 @@ describe("a piece left off", () => {
     // Only what this sheet would have printed is said to be left off.
     expect(leftOff(letteredDocument(off, { template: "panel" })).map(([name]) => name)).toHaveLength(1);
     expect(leftOff(letteredDocument(off)).map(([name]) => name)).toHaveLength(2);
+  });
+});
+
+describe("how letters are handed to a drawing", () => {
+  const shape = (text: string) => letterShape({ kind: "text", x: 5, y: 5, text, size: 3, weight: "regular", anchor: "start", font: "sans", rotate: 0, color: "ink", layer: "TITLE", look: { face: builtInFace("simplex") } })!;
+  it("is a word at a time, or a dozen letters of a longer one, and every line of them once", () => {
+    const s = shape("Land claimed by ABCDEFGHIJKLMNOPQRSTUVWXYZ  owner");
+    const pieces = shapePieces(s);
+    expect(pieces).toHaveLength(3 + 3 + 1);
+    expect(pieces.flat()).toEqual(s.commands);
+    for (const p of pieces) expect(p[0]![0]).toBe("M");
+    expect(shapePieces(shape(" "))).toEqual([]);
+    expect(shapePieces(shape("A"))).toHaveLength(1);
   });
 });
 

@@ -248,6 +248,8 @@ export const PRINT_WORDS = {
   /** The frame couldn't be used and the browser held the new tab back. */
   held: "The print window couldn't open here. Open the PDF and print it from there, at Actual size or 100%.",
   downloaded: "The PDF is in your downloads.",
+  /** Changes made where nothing can be saved, such as on the Sample. */
+  leftOut: "What you changed here isn't on it. Nothing is saved here, so it's the plan as it was when you opened it.",
   unreachable: "Farbaek couldn't be reached. Check the connection, then try again.",
   refused: "This plan couldn't be made into a PDF:",
   /** Print pressed on the Export step's card while there is nothing to print: what it needs is already on the card. */

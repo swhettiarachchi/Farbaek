@@ -1338,6 +1338,7 @@ export function PlanEditor(props: PlanEditorProps) {
       blockers={printStops}
       canSettle={!cannotSave}
       unsaved={dirty && !cannotSave}
+      leftOut={dirty && Boolean(cannotSave)}
       wait={saving}
       // Unsaved edits are saved as a version first, with no question asked: the PDF is always made from a saved version.
       prepare={() => new Promise<number | null>((resolve) => save(resolve, () => resolve(null)))}

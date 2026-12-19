@@ -650,8 +650,8 @@ const JOURNEYS = [
   },
   {
     id: "survey-lettering",
-    title: "A plan is lettered: a style, one piece by hand, the assistant's words, an old plan's lettering, and the same letters in the file",
-    async run(page, step, note) {
+    title: "A plan is lettered: a ready-made style, a piece by its handles, words typed where they stand, the assistant, and an old plan's lettering",
+    async run({ page, step, note }) {
       const canvas = page.locator("[data-plan-canvas]");
       const tools = page.getByRole("radiogroup", { name: "Assistant or plan tools" });
       /** Every piece drawn in a face, by what it says: how many, and how wide its letters are on the screen. */
@@ -706,6 +706,31 @@ const JOURNEYS = [
         await undo();
         await undo();
         await eventually(async () => Math.abs((await piece.boundingBox()).width - before.width) < 1, "two Undos put the words back as they were");
+        // Made as small as they go in one pull, past where the frame has room for all its handles: the pull still ends, as one step.
+        await drag("se", -60, -25);
+        const small = await piece.boundingBox();
+        must(small.width < before.width * 0.8, `the corner didn't make the words smaller (${Math.round(before.width)} to ${Math.round(small.width)} px)`);
+        await page.mouse.move(5, 5);
+        must(Math.abs((await piece.boundingBox()).width - small.width) < 1, "the pull went on after it was let go");
+        await undo();
+        await eventually(async () => Math.abs((await piece.boundingBox()).width - before.width) < 1, "one Undo takes the whole pull back");
+      });
+      await step("two taps on a line of a piece with several open that line to type, not its first", async () => {
+        const line = canvas.locator("g[data-words^='East by' i]").first();
+        await page.getByRole("button", { name: "Whole sheet" }).click();
+        await canvas.scrollIntoViewIfNeeded();
+        await sleep(600);
+        const at = await line.boundingBox();
+        const [x, y] = [at.x + at.width / 2, at.y + at.height / 2];
+        await page.mouse.click(x, y);
+        await eventually(async () => (await page.locator("[data-text-frame]").count()) === 1, "the piece has a frame");
+        await sleep(700);
+        await page.mouse.dblclick(x, y);
+        const field = page.locator("[data-in-place] input, [data-in-place] textarea").first();
+        await eventually(() => field.isVisible(), "the words can be typed where they stand");
+        const said = (await line.getAttribute("data-words")).replace(/^East by\W*/i, "").slice(0, 6).toLowerCase();
+        must((await field.inputValue()).toLowerCase().includes(said), `another line was opened: "${await field.inputValue()}" isn't "${said}"`);
+        await page.keyboard.press("Escape");
       });
       await step("the assistant changes how words look, at once, and says which", async () => {
         await tools.getByRole("radio", { name: /^Assistant/ }).click();
@@ -720,6 +745,10 @@ const JOURNEYS = [
         await eventually(async () => (await piece.boundingBox()).height < was.height * 0.95, "the boundary notes are smaller on the sheet");
         await ask("make all point numbers smaller");
         await eventually(async () => /point numbers/i.test(await area.innerText()) && /aren't|isn't|none|no point numbers/i.test(await area.innerText()), "it says the sheet shows no point numbers");
+        // Two instructions, each one step back: the last changed nothing that's on the sheet.
+        const undone = async () => (await area.innerText()).split("Undone.").length - 1;
+        await ask("undo");
+        await eventually(async () => (await undone()) === 1, "the first undo is said");
         await ask("undo");
         await eventually(async () => Math.abs((await piece.boundingBox()).height - was.height) < 1, "undo, said to the assistant, takes it back");
       });
