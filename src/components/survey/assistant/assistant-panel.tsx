@@ -20,6 +20,7 @@ import { assistContext } from "@/core/survey/assistant/context";
 import { describeOp, describeTurn, readBack } from "@/core/survey/assistant/describe";
 import { LANGUAGES, SURVEY_PHRASES, browserFamily, languageOf, scriptOf, voiceAvailability, type AssistLanguage } from "@/core/survey/assistant/languages";
 import { tierOf, type AssistOutput, type CheckedTurn, type EarlierTurn, type PlanOp } from "@/core/survey/assistant/ops";
+import { checksSince, type Before } from "@/core/survey/assistant/look";
 import { KEPT_MOST, keepMessage, readyMessages } from "@/core/survey/assistant/messages";
 import { NEXT_WORDS, aftermath, dayIsNear, waitsForYou, whatNext, type NextChoice, type NextPrompt } from "@/core/survey/assistant/proactive";
 import { readCommand, type StepId } from "@/core/survey/assistant/reader";
@@ -80,6 +81,8 @@ export interface EditorBridge {
   goto(step: StepId, hash?: string): void;
   /** The checks as they stand for a plan document, with nothing previewed: the plan as it is, or as a change leaves it. */
   checksOf(doc: SurveyDocument): Finding[];
+  /** The plan as it was last saved, with its checks then, while it has changes since (stage 365); null when it has none. */
+  before: Before | null;
 }
 
 const CANNOT: Record<NonNullable<CheckedTurn["cannot"]>, string> = {
@@ -125,6 +128,8 @@ const answerInput = (b: EditorBridge) => ({
   transfer: b.plan.transfer ?? null,
   prints: b.plan.sheet.pages.length > 0 ? sheetNow(b.plan.sheet) : null,
   approved: b.approved && !b.dirty,
+  // Nothing changed since the save is an answer too: the plan beside itself.
+  before: b.before ?? { doc: b.doc, findings: b.plan.findings },
 });
 
 /** What the empty conversation offers to start with; each is read by the local rules, so it works with the AI off. The rest are under +. */
@@ -869,8 +874,8 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
   const describedChanges = useMemo(() => describeTurn(changeOps, ctx), [changeOps, ctx]);
   // What the assistant brings up by itself (stage 363): worked out from the plan by tested rules, and put away for the visit by a press.
   const prompts = useMemo(
-    () => whatNext({ doc: bridge.doc, points: bridge.points, findings: bridge.plan.findings, transfer: bridge.plan.transfer ?? null, approved: bridge.approved && !bridge.dirty, readOnly: Boolean(bridge.readOnly) }).filter((p) => !a.dismissed.includes(p.id)),
-    [bridge.doc, bridge.points, bridge.plan, bridge.approved, bridge.dirty, bridge.readOnly, a.dismissed],
+    () => whatNext({ doc: bridge.doc, points: bridge.points, findings: bridge.plan.findings, transfer: bridge.plan.transfer ?? null, approved: bridge.approved && !bridge.dirty, readOnly: Boolean(bridge.readOnly), raisedByEdits: bridge.before ? checksSince(bridge.before.findings, bridge.plan.findings).raised.length : 0 }).filter((p) => !a.dismissed.includes(p.id)),
+    [bridge.doc, bridge.points, bridge.plan, bridge.approved, bridge.dirty, bridge.readOnly, bridge.before, a.dismissed],
   );
   const ready = useMemo(() => readyMessages({ doc: bridge.doc, oldPlan: Boolean(bridge.plan.transfer), approved: bridge.approved && !bridge.dirty, readOnly: Boolean(bridge.readOnly) }), [bridge.doc, bridge.plan, bridge.approved, bridge.dirty, bridge.readOnly]);
   // Nothing is being heard, worked out or waited for, so there is room to bring something up.

@@ -10,7 +10,7 @@
  */
 import type { ANSWER_TOPICS } from "./ops";
 
-export type LooseTopic = Extract<(typeof ANSWER_TOPICS)[number], "old_plan" | "points" | "print" | "total_area" | "checks" | "missing">;
+export type LooseTopic = Extract<(typeof ANSWER_TOPICS)[number], "old_plan" | "points" | "print" | "total_area" | "checks" | "missing" | "changes">;
 
 const list = (s: string) => s.split(" ");
 /** Words that carry no meaning of their own here. */
@@ -43,6 +43,8 @@ const RULES: Rule[] = [
     needs: [OLD, PAPER],
     may: [...MOVED, ...SHEET, ...list("details detail information info data writing words missing left out lost forgotten compare compared comparing match matches matching different difference differences same correct correctly right properly complete completed completely fully finished one")],
   },
+  // What was changed by hand. "Change" alone asks for a change, so it isn't here: only what has been done.
+  { topic: "changes", needs: [list("changes changed edits edited")], may: [...SHEET, ...list("made hand manual manually last latest recent since saved save version after line lines measurements measurement dimensions boundary boundaries point points related update updated updating problem problems error errors mistake mistakes wrong right correct correctly affect affected break broke else")] },
   { topic: "points", needs: [list("point points"), list("right correct correctly wrong incorrect accurate accurately ok okay good bad problem problems error errors mistake mistakes issue issues")], may: [...SHEET, ...list("placed plotted drawn survey surveyed position positions")] },
   { topic: "print", needs: [list("print printing printed printer printable")], may: [...SHEET, ...list("ready correctly right good paper stops stopping stop blocks blocking prevents finished complete")] },
   { topic: "total_area", needs: [list("area extent size perches hectares acres perch acre hectare")], may: [...SHEET, ...list("land total much many big large property calculate calculated measure entire full")] },

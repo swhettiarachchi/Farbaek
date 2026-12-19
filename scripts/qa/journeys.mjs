@@ -493,6 +493,46 @@ const JOURNEYS = [
         await eventually(async () => (await area.innerText()).includes("A change still waits for you."), "the change still waits after a question");
         must((await area.innerText()).includes("Fill in the title: village"), "the waiting change was put away by a question");
       });
+      await step("a lot's corner is dragged: the surveyed point stays, the area is said, and Undo takes it back (stage 365)", async () => {
+        // A fresh page, so the change left waiting above isn't in the way.
+        await open(page, "/app/survey/sample?step=plan");
+        const canvas = page.locator("[data-plan-canvas]");
+        await eventually(() => canvas.isVisible(), "the sheet is drawn", OPENS);
+        await page.getByRole("toolbar", { name: "Plan tools" }).scrollIntoViewIfNeeded();
+        await canvas.scrollIntoViewIfNeeded();
+        await sleep(2500);
+        // A lot's name is the surest place to pick it by: the sheet says where it drew it.
+        const name = canvas.locator('text[data-entity="lot:lot-b3"], [data-entity="lot:lot-b3"] text').first();
+        const spot = await eventually(() => name.boundingBox(), "lot B3's name is on the sheet");
+        await page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
+        const grips = canvas.locator("[data-handle]");
+        await eventually(async () => (await grips.count()) >= 3, "the lot's corners can be taken hold of");
+        const corner = await grips.nth(2).boundingBox();
+        const from = { x: corner.x + corner.width / 2, y: corner.y + corner.height / 2 };
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        for (let k = 1; k <= 6; k++) await page.mouse.move(from.x + k * 3, from.y + k * 2);
+        await page.mouse.up();
+        await eventually(async () => /stays as it was measured/.test(await page.locator("body").innerText()), "it says the surveyed point stays as it was measured");
+        must(/m² now/.test(await page.locator("body").innerText()), "it doesn't say what the change did to the lot's area");
+        await page.getByRole("button", { name: "Undo", exact: true }).first().click();
+        await eventually(async () => !/stays as it was measured/.test(await page.locator("body").innerText()), "Undo takes the change back");
+      });
+      await step("a line is drawn with the tools, and the assistant says what changed with no AI (stage 365)", async () => {
+        await page.getByRole("toolbar", { name: "Drawing tools" }).getByRole("button", { name: "Line", exact: true }).click();
+        const box = await page.locator("[data-plan-canvas]").boundingBox();
+        await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.6);
+        await sleep(200);
+        await page.mouse.click(box.x + box.width * 0.6, box.y + box.height * 0.62);
+        await page.getByRole("button", { name: /^Finish/ }).first().click();
+        await page.keyboard.press("Escape");
+        await page.getByRole("radiogroup", { name: "Assistant or plan tools" }).getByRole("radio", { name: /^Assistant/ }).click();
+        const area = page.locator('section[aria-label="Assistant"]');
+        await area.locator("[data-assist-input]").fill("did I break anything?");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(async () => /What you changed/.test(await area.innerText()) && /since the plan was last saved/.test(await area.innerText()), "the assistant goes through the changes");
+        must(/drawn by hand/i.test(await area.innerText()), "the new line's points aren't said to be drawn by hand");
+      });
       await step("the Export step opens", async () => {
         await page.locator('a[href*="step=export"]').first().click();
         await eventually(async () => new URL(page.url()).searchParams.get("step") === "export", "Export opens", OPENS);

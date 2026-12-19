@@ -9,8 +9,8 @@ import { joinWords } from "@/core/survey/sketchintel/interpret";
 import { buttonClasses } from "@/components/ui/button";
 import { PLAN_UNSAVED_REASON, usePlanUnsaved } from "./unsaved-plan";
 
-/** The surveyor's answer to a near miss: keep it as surveyed (recorded in a new version), or check it again. */
-export function KeepAsSurveyed({ projectId, baseVersion, keyId, kept, readOnly, label = "Keep as surveyed" }: { projectId: string; baseVersion: number; keyId: string; kept: boolean; readOnly: string | null; label?: string }) {
+/** The surveyor's answer to a near miss, or to a lot's corner drawn by hand (stage 365): keep it (recorded in a new version), or check it again. */
+export function KeepAsSurveyed({ projectId, baseVersion, keyId, kept, readOnly, label = keyId.startsWith("drawn:") ? "It's right as drawn" : "Keep as surveyed" }: { projectId: string; baseVersion: number; keyId: string; kept: boolean; readOnly: string | null; label?: string }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);

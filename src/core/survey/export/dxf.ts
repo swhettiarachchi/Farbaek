@@ -29,6 +29,7 @@ import { TOUCH_TOLERANCE_M } from "../geometry";
 import { clearOfLines, landAt } from "../sheet/number-place";
 import { fmt, formatArp, roundTo, toArp } from "../units";
 import { SURVEY_ENGINE_VERSION } from "../version";
+import { ownPointIds } from "../sheet/own-points";
 import { placedAt, placedWords, shownPlaced } from "../sheet/placed";
 import { glyphParts, librarySymbol, UNKNOWN_PARTS } from "../symbols/library";
 
@@ -497,6 +498,26 @@ export function writeDxf(input: DxfInput): string {
     }
   }
 
+  // Points the surveyor added by themselves (stage 365): a POINT and its name, on layers of their own, so none is taken for a surveyed one.
+  const ownPoints = [...ownPointIds(doc)].flatMap((id) => byId.get(id) ?? []);
+  for (const p of ownPoints) {
+    all.push(p);
+    entities.push((w) => {
+      w.pair(0, "POINT");
+      w.pair(8, "DRAWN_POINTS");
+      w.pair(10, num(p.e));
+      w.pair(20, num(p.n));
+      w.pair(30, "0.0");
+      w.pair(0, "TEXT");
+      w.pair(8, "DRAWN_NAMES");
+      w.pair(10, num(p.e + h(1)));
+      w.pair(20, num(p.n + h(1)));
+      w.pair(30, "0.0");
+      w.pair(40, num(h(1.9) * lettering, 3));
+      w.pair(1, dxfText(p.pointId));
+    });
+  }
+
   // Words the surveyor wrote on the plan (stage 255): on the Text layer, at the point or the middle of the line, turned to read along it.
   for (const t of doc.texts ?? []) {
     const a = byId.get(t.at);
@@ -701,6 +722,8 @@ export function writeDxf(input: DxfInput): string {
     : [];
   // The placed symbols' two layers (stage 346), while any is drawn.
   const symbolLayers = placed.length > 0 ? ["SYMBOLS", "SYMBOL_WORDS"] : [];
+  // The points drawn by hand (stage 365), while any is drawn: off when the sheet's own points or their numbers are.
+  if (ownPoints.length > 0) fieldLayers.push({ name: "DRAWN_POINTS", on: doc.layers.POINTS.visible }, { name: "DRAWN_NAMES", on: doc.layers.POINT_NUMBERS.visible });
   w.pair(70, layers.length + 1 + fieldLayers.length + symbolLayers.length);
   w.pair(0, "LAYER");
   w.pair(2, "0");

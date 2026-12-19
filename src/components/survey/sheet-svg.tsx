@@ -32,6 +32,8 @@ export interface SheetSvgProps {
   marks?: ReadonlySet<string>;
   /** Whether an item can be dragged (a label on an unlocked layer), so it shows a move cursor. */
   draggable?: (item: SceneItem) => boolean;
+  /** The selected line moves when it's dragged (stage 365), so the pointer over it says so. */
+  grabs?: boolean;
   onEntityPointerDown?: (item: SceneItem, event: ReactPointerEvent<SVGElement>) => void;
   label: string;
   className?: string;
@@ -84,7 +86,7 @@ function itemProps(item: SceneItem, props: ItemsProps, picked: ReadonlySet<strin
   const marked = entity !== undefined && props.marks !== undefined && (props.marks.has(entity) || props.marks.has(entityGroup(entity)));
   return {
     "data-entity": entity,
-    style: entity && props.draggable?.(item) ? { cursor: "move" } : entity && props.onEntityPointerDown ? { cursor: "pointer" } : undefined,
+    style: entity && (props.draggable?.(item) || (selected && props.grabs && item.kind === "path")) ? { cursor: "move" } : entity && props.onEntityPointerDown ? { cursor: "pointer" } : undefined,
     onPointerDown: entity && props.onEntityPointerDown ? (e: ReactPointerEvent<SVGElement>) => props.onEntityPointerDown!(item, e) : undefined,
     selected,
     marked,
@@ -187,8 +189,8 @@ const Items = memo(function Items(props: ItemsProps & { page: SheetPage; badge: 
           return (
             <g key={i}>
               {/* The fill's own opacity, not color-mix(): before Chrome 111 an SVG fill it can't read is drawn black (stage 293). */}
-              {marked ? <path d={d} fill={item.closed ? "var(--color-accent)" : "none"} fillOpacity={0.07} stroke="var(--color-accent)" strokeWidth={item.width + 2.2} strokeOpacity={0.22} strokeLinejoin="round" /> : null}
-              {selected ? <path d={d} fill="none" stroke="var(--color-accent)" strokeWidth={item.width + 1.2} strokeOpacity={0.35} strokeLinejoin="round" /> : null}
+              {marked ? <path d={d} fill={item.closed ? "var(--color-accent)" : "none"} fillOpacity={0.07} stroke="var(--color-accent)" strokeWidth={item.width + 2.2} strokeOpacity={0.22} strokeLinejoin="round" pointerEvents="none" /> : null}
+              {selected ? <path d={d} fill="none" stroke="var(--color-accent)" strokeWidth={item.width + 1.2} strokeOpacity={0.35} strokeLinejoin="round" pointerEvents="none" /> : null}
               <path
                 {...p}
                 d={d}

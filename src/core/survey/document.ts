@@ -12,7 +12,7 @@
  * documents are upgraded when read (`parseSurveyDocument`).
  */
 import { z } from "zod";
-import { CONSTRUCTED_MAX, constructedPointSchema, recipeInputs } from "./construct";
+import { CONSTRUCTED_MAX, constructedPointSchema, recipeInputs, type ConstructedPoint } from "./construct";
 import { ARCS_PER_LINE } from "./arcs";
 import { sketchRecordSchema } from "./autosurvey/sketch";
 import { codeEntrySchema, commonCodes, type CodeEntry } from "./codes";
@@ -451,7 +451,8 @@ export const surveyDocumentSchema = z.object({
     .optional(),
   /**
    * Corners a sketch draws square that nobody surveyed (stage 262, ADR 0270), as recipes from surveyed points (construct.ts), never
-   * coordinates. Only lines and outlines use them; a lot's corner is always surveyed. Absent until the first, so earlier approvals stand.
+   * coordinates; and the points the surveyor drew by hand while editing the plan (stage 365, ADR 0373), each with the place they gave it.
+   * Absent until the first, so earlier approvals stand.
    */
   constructed: z
     .array(constructedPointSchema)
@@ -637,24 +638,25 @@ export function emptyDocument(): SurveyDocument {
 /**
  * Every surveyed point a document uses, by id: a line's constructed corners (ADR 0270) count as the surveyed points they're worked out
  * from, so the approval covers those. Anything else naming a constructed corner (a lot, a road) names a point that isn't surveyed, and
- * is refused like any unknown point.
+ * is refused like any unknown point. A point drawn by hand (stage 365, ADR 0373) may be used anywhere and stands on no surveyed point: the
+ * approval covers it whole, since its place is in the document itself.
  */
 export function usedPointIds(doc: SurveyDocument): Set<string> {
   // The first recipe for an id, as the plan's build takes it (a document never holds two: the schema refuses them).
   const made = new Map<string, NonNullable<SurveyDocument["constructed"]>[number]>();
   for (const c of doc.constructed ?? []) if (!made.has(c.id)) made.set(c.id, c);
-  // A clitch on a building's side may stand on a constructed corner too, which counts as the points it's worked out from.
-  const lines = [...doc.features.flatMap((f) => f.points), ...(doc.clitches ?? []).flatMap(clitchPoints)].flatMap((id) => {
+  const byHand = (id: string) => made.get(id)?.kind === "drawn";
+  const inputs = (id: string) => {
     const c = made.get(id);
     return c ? recipeInputs(c) : [id];
-  });
+  };
+  // A clitch on a building's side may stand on a constructed corner too, which counts as the points it's worked out from.
+  const lines = [...doc.features.flatMap((f) => f.points), ...(doc.clitches ?? []).flatMap(clitchPoints)].flatMap(inputs);
   // A lot's corner at a reservation strip's edge (stage 336) counts as the surveyed points it's worked out from, as a line's does, and so
   // does a label for adjoining land beside that side.
-  const lotCorners = [...doc.lots.flatMap((l) => l.points), ...doc.adjoining.flatMap((a) => [a.from, a.to])].flatMap((id) => {
-    const c = made.get(id);
-    return c ? recipeInputs(c) : [id];
-  });
-  return new Set([...lotCorners, ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...lines, ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...placedPointIds(doc)]);
+  const lotCorners = [...doc.lots.flatMap((l) => l.points), ...doc.adjoining.flatMap((a) => [a.from, a.to])].flatMap(inputs);
+  const others = [...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...placedPointIds(doc)];
+  return new Set([...lotCorners, ...lines, ...others].filter((id) => !byHand(id)));
 }
 
 /** The surveyed points placed symbols stand at (stage 346), hidden ones too: the approval covers them, and a save checks they're here. */
@@ -662,20 +664,26 @@ export function placedPointIds(doc: SurveyDocument): string[] {
   return (doc.placedSymbols?.items ?? []).flatMap((s) => ("point" in s.at ? [s.at.point] : []));
 }
 
-/** Every point the drawing draws, constructed corners too, but not the points a corner is only squared to: for its extent. */
+/** Every point the drawing draws, constructed corners too, and points added by themselves, but not the points a corner is only squared to: for its extent. */
 export function drawnPointIds(doc: SurveyDocument): Set<string> {
-  return new Set([...doc.lots.flatMap((l) => l.points), ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...doc.adjoining.flatMap((a) => [a.from, a.to]), ...doc.features.flatMap((f) => f.points), ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...(doc.clitches ?? []).flatMap(clitchPoints)]);
+  return new Set([...(doc.constructed ?? []).flatMap((c) => (c.kind === "drawn" && c.own ? [c.id] : [])), ...doc.lots.flatMap((l) => l.points), ...(doc.strips ?? []).flatMap((s) => [s.from, s.to]), ...doc.roads.flatMap((r) => [...r.edgeA, ...r.edgeB]), ...doc.adjoining.flatMap((a) => [a.from, a.to]), ...doc.features.flatMap((f) => f.points), ...(doc.symbols ?? []).map((s) => s.point), ...(doc.texts ?? []).flatMap((t) => (t.along ? [t.at, t.along] : [t.at])), ...(doc.dimensions ?? []).flatMap((x) => [x.from, x.to]), ...(doc.clitches ?? []).flatMap(clitchPoints)]);
 }
 
 /** The surveyed points a clitch stands on: its line's two, or its well's. */
 export const clitchPoints = (c: Clitch): string[] => (onWell(c) ? [c.point] : [c.from, c.to]);
 
-/** The document without constructed corners no line uses any more, and without the field once none is left (so approvals stand). */
+/**
+ * The document without constructed corners no line uses any more, and without the field once none is left (so approvals stand). A point
+ * drawn by hand stays while anything at all uses it (a road, a dimension line, words, a symbol, a corner worked out from it), and one the
+ * surveyor added by itself stays until they take it off (stage 365).
+ */
 export function pruneConstructed(doc: SurveyDocument): SurveyDocument {
   if (doc.constructed === undefined) return doc;
   // A clitch on a building's side may stand on one: kept while it does, so the clitch is said to have lost its line, not refused on save.
   const used = new Set([...doc.features.flatMap((f) => f.points), ...(doc.clitches ?? []).flatMap(clitchPoints), ...doc.lots.flatMap((l) => l.points), ...(doc.strips ?? []).flatMap((s) => s.corners)]);
-  const kept = doc.constructed.filter((c) => used.has(c.id));
+  const stands = (c: ConstructedPoint) => used.has(c.id);
+  const byHand = new Set([...drawnPointIds(doc), ...placedPointIds(doc), ...doc.constructed.filter(stands).flatMap(recipeInputs)]);
+  const kept = doc.constructed.filter((c) => (c.kind === "drawn" ? c.own === true || byHand.has(c.id) : stands(c)));
   if (kept.length === doc.constructed.length && kept.length > 0) return doc;
   const { constructed: _, ...rest } = doc;
   void _;

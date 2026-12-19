@@ -344,7 +344,7 @@ describe("answers about the whole plan", () => {
 
   it("answers a request to correct the dimensions with where they come from", () => {
     const a = ask("dimensions", base(sampleDocument()));
-    expect(a.note).toMatch(/worked out from the surveyed points each time the plan is drawn/);
+    expect(a.note).toMatch(/worked out from its points each time the plan is drawn/);
     expect(a.go?.step).toBe("points");
   });
 

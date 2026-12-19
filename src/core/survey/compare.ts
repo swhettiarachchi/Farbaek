@@ -12,6 +12,7 @@ import type { SurveyPoint } from "./parcel";
 import { minimumText } from "./rules";
 import { textScaleName } from "./sheet/template";
 import { runIds } from "./lotcurves";
+import { wordAnchors } from "./snap";
 
 export type ChangeArea = "Lots" | "Roads" | "Adjoining lands" | "Lines and outlines" | "Words and symbols" | "Title" | "Sheet" | "Codes" | "Notes" | "Checks";
 export interface Change {
@@ -148,7 +149,7 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   const where = (doc: SurveyDocument, a: SurveyDocument["adjoining"][number]) => {
     const l = doc.lots.find((x) => x.id === a.lot);
     if (!l) return "a lot that's no longer on the plan";
-    return `lot ${lotTitle(l)} between ${numbers.get(a.from) ?? "?"} and ${numbers.get(a.to) ?? "?"}`;
+    return `lot ${lotTitle(l)} between ${ring([a.from])} and ${ring([a.to])}`;
   };
   const adj = pair(before.adjoining, after.adjoining, (x) => x.text);
   for (const [was, a] of adj.matched) {
@@ -196,7 +197,25 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   const ob = onOf(before);
   const rerun = [...onOf(after)].filter(([id, r]) => ob.has(id) && ob.get(id) !== r).length;
   // A constructed point's whole recipe (its kind, its points and any measurements), so a change to any of it is said.
-  const recipe = (d: SurveyDocument) => new Map((d.constructed ?? []).map((c) => [c.id, JSON.stringify({ ...c, id: undefined })]));
+  // One drawn by hand (stage 365) is said by its name and how far it moved, since its place is the surveyor's own.
+  const drawnOf = (d: SurveyDocument) => {
+    const anchors = wordAnchors(d);
+    return new Map((d.constructed ?? []).flatMap((c) => (c.kind === "drawn" && !anchors.has(c.id) ? [[c.id, c] as const] : [])));
+  };
+  const [drawnBefore, drawnAfter] = [drawnOf(before), drawnOf(after)];
+  const names = (list: readonly string[]) => (list.length > 8 ? `${list.slice(0, 8).join(", ")} and ${list.length - 8} more` : list.join(", "));
+  const drawnNew = [...drawnAfter.values()].filter((c) => !drawnBefore.has(c.id)).map((c) => c.name);
+  const drawnGone = [...drawnBefore.values()].filter((c) => !drawnAfter.has(c.id)).map((c) => c.name);
+  if (drawnNew.length > 0) add("Lines and outlines", `${drawnNew.length === 1 ? "A point" : `${drawnNew.length} points`} drawn by hand: ${names(drawnNew)}.`);
+  if (drawnGone.length > 0) add("Lines and outlines", `${drawnGone.length === 1 ? "A point" : `${drawnGone.length} points`} drawn by hand ${drawnGone.length === 1 ? "was" : "were"} taken out: ${names(drawnGone)}.`);
+  for (const [id, c] of drawnAfter) {
+    const was = drawnBefore.get(id);
+    if (!was) continue;
+    if (was.name !== c.name) add("Lines and outlines", `The point drawn by hand as ${was.name} is now called ${c.name}.`);
+    const by = Math.hypot(c.e - was.e, c.n - was.n);
+    if (by > 0.0005) add("Lines and outlines", `${c.name}, drawn by hand, moved ${by.toFixed(3)} m.`);
+  }
+  const recipe = (d: SurveyDocument) => new Map((d.constructed ?? []).flatMap((c) => (c.kind === "drawn" ? [] : [[c.id, JSON.stringify({ ...c, id: undefined })] as const])));
   const [rb, ra] = [recipe(before), recipe(after)];
   const cornersAdded = [...ra.keys()].filter((k) => !rb.has(k)).length;
   const cornersGone = [...rb.keys()].filter((k) => !ra.has(k)).length;
@@ -241,11 +260,19 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
   }
 
   // Words on the plan and symbols given to points (stage 255).
-  const placeOf = (x: NonNullable<SurveyDocument["texts"]>[number]) => (x.along ? `along ${ring([x.at])} to ${ring([x.along])}` : `beside ${ring([x.at])}`);
+  // Words put on the sheet by hand (stage 365) stand at a place of their own, which has no name to say.
+  const ownPlace = (d: SurveyDocument) => {
+    const anchors = wordAnchors(d);
+    return new Map((d.constructed ?? []).flatMap((c) => (c.kind === "drawn" && anchors.has(c.id) ? [[c.id, c] as const] : [])));
+  };
+  const [placeBefore, placeAfter] = [ownPlace(before), ownPlace(after)];
+  const placeOf = (x: NonNullable<SurveyDocument["texts"]>[number]) => (x.along ? `along ${ring([x.at])} to ${ring([x.along])}` : placeBefore.has(x.at) || placeAfter.has(x.at) ? "where you put it on the sheet" : `beside ${ring([x.at])}`);
   const words = pair(before.texts ?? [], after.texts ?? [], (x) => x.text);
   for (const [was, x] of words.matched) {
     if (was.text !== x.text) add("Words and symbols", `"${short(was.text)}" now reads "${short(x.text)}".`);
     if (placeOf(was) !== placeOf(x)) add("Words and symbols", `"${short(x.text)}" is now ${placeOf(x)}.`);
+    const [p0, p1] = [placeBefore.get(was.at), placeAfter.get(x.at)];
+    if (p0 && p1 && Math.hypot(p1.e - p0.e, p1.n - p0.n) > 0.0005) add("Words and symbols", `"${short(x.text)}" moved on the sheet.`);
     if ((was.size ?? 1) !== (x.size ?? 1) || was.turn !== x.turn) add("Words and symbols", `"${short(x.text)}" is drawn at another size or angle.`);
   }
   for (const x of words.added) add("Words and symbols", `"${short(x.text)}" added, ${placeOf(x)}.`);
@@ -305,7 +332,9 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
       if (size(a) !== size(b)) add("Sheet", `${SETTING_LABELS[key]} changed from ${size(a)} to ${size(b)}.`);
     } else if (a !== b) add("Sheet", key === "scale" ? `Scale changed from ${a ? `1:${a}` : "automatic"} to ${b ? `1:${b}` : "automatic"}.` : changed(SETTING_LABELS[key], a, b));
   }
-  const moved = new Set([...Object.keys(before.labelOffsets), ...Object.keys(after.labelOffsets)].filter((k) => JSON.stringify(before.labelOffsets[k]) !== JSON.stringify(after.labelOffsets[k]))).size;
+  // Words added or taken out bring their own offset with them, and were said above.
+  const inBoth = (k: string) => !k.startsWith("text:") || [before, after].every((d) => (d.texts ?? []).some((t) => `text:${t.id}` === k));
+  const moved = new Set([...Object.keys(before.labelOffsets), ...Object.keys(after.labelOffsets)].filter((k) => inBoth(k) && JSON.stringify(before.labelOffsets[k]) !== JSON.stringify(after.labelOffsets[k]))).size;
   if (moved > 0) add("Sheet", `${moved} ${moved === 1 ? "label was" : "labels were"} moved on paper.`);
   const layerChanges = (Object.keys(after.layers) as (keyof SurveyDocument["layers"])[]).filter((k) => before.layers[k]?.visible !== after.layers[k]?.visible);
   if (layerChanges.length > 0) add("Sheet", `${layerChanges.length} ${layerChanges.length === 1 ? "layer was" : "layers were"} shown or hidden.`);

@@ -147,6 +147,8 @@ export interface NextInput {
   approved: boolean;
   /** The plan can't be changed here (the sample, a viewer): questions that would change it aren't asked. */
   readOnly: boolean;
+  /** How many checks came up with changes made since the plan was saved (stage 365); none, or nothing changed, is 0. */
+  raisedByEdits?: number;
 }
 
 /** The words each question's answer sends. The local rules read every one of them, so they work with the AI off. */
@@ -157,6 +159,7 @@ export const NEXT_WORDS = {
   today: "add today's date to the plan",
   points: "check the points",
   ready: "is it ready to print",
+  changes: "check my changes",
 } as const;
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -179,6 +182,17 @@ export function whatNext(input: NextInput): NextPrompt[] {
   } else if (doc.lots.length === 0) {
     out.push({ id: "no-lots", text: `${count(points.length, "point is", "points are")} in, and no lot is drawn through them yet.`, choices: [{ label: "Open Lots", go: "boundary" }] });
   }
+
+  const raised = input.raisedByEdits ?? 0;
+  if (raised > 0)
+    out.push({
+      id: `changes:${raised}`,
+      text: `${count(raised, "check came up", "checks came up")} with your changes since the plan was saved. Shall I go through what changed?`,
+      choices: [
+        { label: "Check my changes", send: NEXT_WORDS.changes },
+        { label: "Not now", dismiss: true },
+      ],
+    });
 
   if (open > 0) {
     out.push({
