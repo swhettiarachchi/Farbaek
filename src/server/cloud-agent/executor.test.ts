@@ -1,9 +1,10 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelStep, ModelToolCall, ToolModel } from "@/agent-runtime/models/types";
 import type { CommandRunner } from "@/agent-runtime/runners";
+import type { RunCheckpoint } from "@/core/agent/run-checkpoint";
 import type { SkillPin } from "@/core/agent/skill-pins";
 import type { AutonomyLimits } from "@/core/trust/policy";
 import { INTENT_CONTRACT_SCHEMA, type IntentContract } from "@/core/realityloop/contract";
@@ -11,8 +12,8 @@ import type { TaskState } from "@/core/realityloop/task-machine";
 import { sha256Hex } from "@/core/trust/canonical-json";
 import type { GatewayDeps, GatewayModel } from "@/server/agent/gateway";
 import type { ProposalInput } from "@/server/agent/service";
-import { abortCloudRuns, answerRunApproval, cancelCloudRun, drainCloudRuns, isRunLiveHere, runsToDrainHere, sendRunMessage, startCloudRun, type ExecutorDeps, type RunPerson } from "./executor";
-import type { RunPatch, RunStore } from "./store";
+import { abortCloudRuns, answerRunApproval, cancelCloudRun, drainCloudRuns, isRunLiveHere, resumeCloudRun, runsToDrainHere, sendRunMessage, serverStopping, startCloudRun, type ExecutorDeps, type RunPerson } from "./executor";
+import type { ClaimedCheckpoint, RunPatch, RunStore } from "./store";
 import type { VerificationOutcome } from "@/server/verification/runner";
 
 const README = "# Demo\nRun the tests.\n";
@@ -82,7 +83,24 @@ const finish = { id: "f", name: "finish", input: { summary: "README names pnpm t
  * (and stops the sandbox and sends the email), so a second run with the same
  * id can have its folder removed under it. Production run ids are UUIDs.
  */
-async function deps(over: { runId?: string; model?: ToolModel; state?: TaskState; sandbox?: CommandRunner | null; runError?: string; extraFiles?: { path: string; content: string }[]; taskId?: string; gateway?: ExecutorDeps["gateway"]; pins?: Map<string, SkillPin>; autonomy?: AutonomyLimits | null; applyFails?: string; contract?: IntentContract; verify?: VerificationOutcome | null; slowEnd?: number }) {
+async function deps(over: { runId?: string; model?: ToolModel; state?: TaskState; sandbox?: CommandRunner | null; runError?: string; extraFiles?: { path: string; content: string }[]; taskId?: string; gateway?: ExecutorDeps["gateway"]; pins?: Map<string, SkillPin>; autonomy?: AutonomyLimits | null; applyFails?: string; contract?: IntentContract; verify?: VerificationOutcome | null; slowEnd?: number;
+  /** A store that keeps checkpoints (stage 357): true, or "fails" for one whose save is refused. Without it the store has none, as before. */
+  checkpoints?: boolean | "fails";
+  /** The README's revision in the project now, when someone changed it since; and the approved plan's hash, when it changed. */
+  readmeRevision?: number;
+  contractSha?: string;
+  archived?: boolean;
+  /** The task can't be read just now (the database is away). */
+  taskReadFails?: boolean;
+  /** Put together without a model, as a run that is only having its work kept is. */
+  noModel?: boolean;
+  /** What the database says of a pause or a suspension when a run being taken up asks once more; "unreadable" when it can't say. */
+  heldNow?: "pause" | "suspended" | "unreadable";
+  /** A save that takes this long, for what arrives while a run is being written down. */
+  slowSave?: number;
+  /** The project's files can't be listed until this resolves: a run that is still being put together. */
+  filesGate?: Promise<void>;
+}) {
   const patches: RunPatch[] = [];
   const proposals: ProposalInput[] = [];
   const synced: string[][] = [];
@@ -90,6 +108,12 @@ async function deps(over: { runId?: string; model?: ToolModel; state?: TaskState
   const verified: { path: string; content: string }[][] = [];
   /** The tasks whose run ended and were handed on to whatever waits on them (a workflow's step). */
   const settled: string[] = [];
+  const saved: RunCheckpoint[] = [];
+  const settledCheckpoints: string[] = [];
+  const emails: { status: string; outcome: string }[] = [];
+  const sandboxKeys: (number | undefined)[] = [];
+  /** How many saves have begun, finished or not. */
+  const saving = { count: 0 };
   const runs: RunStore = {
     start: async () => (over.runError ? { ok: false, error: over.runError } : { ok: true, value: over.runId ?? "run-1" }),
     update: async (_id, p) => {
@@ -100,16 +124,33 @@ async function deps(over: { runId?: string; model?: ToolModel; state?: TaskState
     },
     createRunProposal: async (_id, input) => (proposals.push(input), { ok: true, value: "proposal-1" }),
     interruptStale: async () => 0,
+    ...(over.checkpoints
+      ? {
+          saveCheckpoint: async (_id: string, checkpoint: RunCheckpoint) => {
+            saving.count += 1;
+            if (over.slowSave) await new Promise((r) => setTimeout(r, over.slowSave));
+            return over.checkpoints === "fails" ? { ok: false as const, error: "AGENTS_PAUSED" } : (saved.push(structuredClone(checkpoint)), { ok: true as const, value: null });
+          },
+          settleCheckpoint: async (id: string) => (settledCheckpoints.push(id), { ok: true as const, value: null }),
+          runHeld: async () => (over.heldNow === "unreadable" ? { ok: false as const, error: "connection refused" } : { ok: true as const, value: over.heldNow ?? null }),
+        }
+      : {}),
   };
   const sha = await sha256Hex(README);
   let n = 0;
   const d: ExecutorDeps = {
     runs,
     checks: {
-      loadTask: async () => ({ id: over.taskId ?? "t1", title: "Name the test command", projectId: "p1", state: over.state ?? "CONTRACT_APPROVED", version: 4 }),
-      approvedContract: async () => ({ version: 1, sha256: "c".repeat(64), body: over.contract ?? contract }),
-      project: async () => ({ id: "p1", name: "Storefront", archived: false }),
-      projectFiles: async () => [{ path: "README.md", revision: 5, sha256: sha, sizeBytes: README.length }, ...(over.extraFiles ?? []).map((f) => ({ path: f.path, revision: 1, sha256: "e".repeat(64), sizeBytes: f.content.length }))],
+      loadTask: async () => {
+        if (over.taskReadFails) throw new Error("Couldn't load the task.");
+        return { id: over.taskId ?? "t1", title: "Name the test command", projectId: "p1", state: over.state ?? "CONTRACT_APPROVED", version: 4 };
+      },
+      approvedContract: async () => ({ version: 1, sha256: over.contractSha ?? "c".repeat(64), body: over.contract ?? contract }),
+      project: async () => ({ id: "p1", name: "Storefront", archived: over.archived === true }),
+      projectFiles: async () => {
+        if (over.filesGate) await over.filesGate;
+        return [{ path: "README.md", revision: over.readmeRevision ?? 5, sha256: sha, sizeBytes: README.length }, ...(over.extraFiles ?? []).map((f) => ({ path: f.path, revision: 1, sha256: "e".repeat(64), sizeBytes: f.content.length }))];
+      },
       fileContents: async () => new Map([["README.md", README], ...(over.extraFiles ?? []).map((f) => [f.path, f.content] as [string, string])]),
       billing: async () => ({ state: "active", paidPlanId: "pro" }),
       countEvaluations: async () => 0,
@@ -118,11 +159,13 @@ async function deps(over: { runId?: string; model?: ToolModel; state?: TaskState
       now: () => new Date("2026-10-18T12:00:00Z"),
     },
     gateway: over.gateway ?? { deps: {} as GatewayDeps, model: {} as GatewayModel },
+    ...(over.noModel ? { noModel: true } : {}),
     sandboxAvailable: () => over.sandbox !== undefined && over.sandbox !== null,
     skillPins: async () => over.pins ?? new Map(),
     autonomy: async () => over.autonomy ?? null,
     applyWithinLimits: async (input) => (applied.push(input), over.applyFails ? { ok: false, message: over.applyFails } : { ok: true }),
     async sandbox(input) {
+      sandboxKeys.push(input.attempt);
       if (!over.sandbox) return null;
       const runner = over.sandbox;
       return {
@@ -140,6 +183,7 @@ async function deps(over: { runId?: string; model?: ToolModel; state?: TaskState
     },
     makeModel: over.model ? () => over.model! : undefined,
     afterRun: async (taskId) => void settled.push(taskId),
+    notify: { buildFinished: async (m) => void emails.push({ status: m.status, outcome: m.outcome }) },
     workRoot: root,
   };
   const ended = async () => {
@@ -158,7 +202,7 @@ async function deps(over: { runId?: string; model?: ToolModel; state?: TaskState
     }
     throw new Error("No approval was asked for.");
   };
-  return { d, patches, proposals, synced, ended, waiting, applied, verified, settled };
+  return { d, patches, proposals, synced, ended, waiting, applied, verified, settled, saved, settledCheckpoints, emails, sandboxKeys, saving };
 }
 
 const ok = { exitCode: 0, stdout: "ok", stderr: "", truncated: false, timedOut: false, cancelled: false, leftRunning: false, durationMs: 5 };
@@ -223,7 +267,7 @@ describe("cloud runs", () => {
     const sandbox: CommandRunner = { where: "sandbox", run: async () => ok };
     const install = { id: "i", name: "run_command", input: { program: "npm", args: ["install"], reason: "Install." } };
     const notes = (patches: RunPatch[]) => patches.flatMap((p) => p.events ?? []).flatMap((e) => (e.kind === "note" ? [(e.payload as { text: string }).text] : []));
-    const RESTARTING = "Farbaek's server is restarting, so this run is stopping. What it changed so far is being saved as a change for you to review.";
+    const RESTARTING = "Farbaek's server is restarting, so this run is stopping here. What it changed so far is being saved.";
     // A run's last acts (its email, removing its folder) come after its end is written: wait for those before counting.
     const allSettled = () => expect.poll(() => runsToDrainHere(), { timeout: 8_000 }).toBe(0);
 
@@ -346,6 +390,662 @@ describe("cloud runs", () => {
       expect(isRunLiveHere("run-slow-1")).toBe(true);
       release();
       expect(await t.ended()).toMatchObject({ status: "interrupted" });
+    });
+  });
+
+  describe("carried on by the next server (stage 357, ADR 0359)", () => {
+    const sandbox: CommandRunner = { where: "sandbox", run: async () => ok };
+    const install = { id: "i", name: "run_command", input: { program: "npm", args: ["install"], reason: "Install." } };
+    const notes = (patches: RunPatch[]) => patches.flatMap((p) => p.events ?? []).flatMap((e) => (e.kind === "note" ? [(e.payload as { text: string }).text] : []));
+    const allSettled = () => expect.poll(() => runsToDrainHere(), { timeout: 8_000 }).toBe(0);
+    const hasEnded = (patches: RunPatch[]) => patches.some((p) => p.status && ["finished", "failed", "cancelled", "interrupted"].includes(p.status));
+    const EDITED = "# Demo\nRun the tests with pnpm test.\n";
+    const carried: RunCheckpoint = { v: 1, changes: [{ path: "README.md", kind: "edit", baseRevision: 5, content: EDITED, reason: "Name the command." }], messages: [], earlier: [], spentUnits: 3, workedMs: 60_000, skills: [], kitTier: "core", designPass: false, theme: "light" };
+    /** The server that starts next: the same code, loaded afresh, as a new process is. It has not been told to stop. */
+    const nextServer = async () => {
+      vi.resetModules();
+      // A new process has not been told to stop. That is kept where every copy of the code in one process sees it.
+      delete (globalThis as { __farbaekServerLifecycle?: unknown }).__farbaekServerLifecycle;
+      return import("./executor");
+    };
+    /** A checkpoint as the database hands it out. */
+    const claimed = (runId: string, checkpoint: RunCheckpoint | null, over: Partial<ClaimedCheckpoint> = {}): ClaimedCheckpoint => ({
+      runId,
+      orgId: "o1",
+      taskId: "t1",
+      projectId: "p1",
+      startedBy: "u-alice",
+      effort: "balanced",
+      mode: "sandboxed",
+      contractVersion: 1,
+      contractSha256: "c".repeat(64),
+      capUnits: null,
+      steps: 2,
+      inputTokens: 200,
+      outputTokens: 40,
+      attempt: 1,
+      checkpoint,
+      held: null,
+      ...over,
+    });
+    /** A stand-in for the model on the next server: it finishes at once, and keeps what it was told. */
+    const finisher = (heard: { opening: string[]; steps: (string | undefined)[] }): ToolModel => ({
+      provider: "farbaek",
+      model: "auto",
+      begin(setup) {
+        heard.opening.push(setup.message);
+        let i = 0;
+        return {
+          async send(input): Promise<ModelStep> {
+            heard.steps.push(input.text);
+            const calls = i++ === 0 ? [finish] : [];
+            return { text: "", toolCalls: calls, stop: calls.length ? "tool_use" : "end_turn", usage: { inputTokens: 50, outputTokens: 10 }, model: "claude-sonnet-5-5" };
+          },
+        };
+      },
+    });
+
+    it("writes down where it stood when the server is stopping, and stays live: no partial change, nothing settled, no email", async () => {
+      await allSettled();
+      // It has edited the README and is waiting for a yes to an install when the server is told to stop.
+      const t = await deps({ runId: "run-carry-1", model: scripted([[edit], [install]]), sandbox, checkpoints: true });
+      await startCloudRun(t.d, { person: alice, taskId: "t1", effort: "balanced" });
+      await t.waiting();
+      expect(sendRunMessage(alice, { runId: "run-carry-1", text: "Use British spelling." })).toEqual({ ok: true, value: null });
+
+      expect(await drainCloudRuns(8_000)).toBe(1);
+
+      expect(serverStopping()).toBe(true);
+      expect(t.saved).toHaveLength(1);
+      expect(t.saved[0]).toMatchObject({
+        v: 1,
+        changes: [{ path: "README.md", kind: "edit", baseRevision: 5, content: EDITED, reason: "Name the command." }],
+        // The message it had not read yet goes with it.
+        messages: ["Use British spelling."],
+        skills: [],
+        kitTier: "core",
+        designPass: false,
+        theme: "light",
+      });
+      // The run has not ended. Nothing is suggested, nothing that waits on it is settled, and nobody is written to.
+      expect(hasEnded(t.patches)).toBe(false);
+      expect(t.proposals).toEqual([]);
+      expect(t.settled).toEqual([]);
+      expect(t.emails).toEqual([]);
+      expect(notes(t.patches)).toEqual(expect.arrayContaining(["Farbaek's server is restarting, so this run is stopping here. What it changed so far is being saved.", "Saved. This run carries on by itself when the server is back, usually within a minute."]));
+      // Its unread message is in the checkpoint, so it is not said to be lost. And nobody declined the install it was
+      // waiting on: the run stopped first.
+      expect(notes(t.patches).join(" ")).not.toMatch(/ended before the agent read|Declined/);
+      expect(notes(t.patches)).toContain("The command didn't run: the run stopped before anyone answered.");
+      expect(isRunLiveHere("run-carry-1")).toBe(false);
+      expect(runsToDrainHere()).toBe(0);
+      // A run on its first server has no older checkpoint to remove.
+      expect(t.settledCheckpoints).toEqual([]);
+    });
+
+    it("is taken up by the next server as the same run, with its earlier change in place and its unread message, and finishes", async () => {
+      await allSettled();
+      const first = await deps({ runId: "run-carry-2", model: scripted([[edit], [install]]), sandbox, checkpoints: true });
+      await startCloudRun(first.d, { person: alice, taskId: "t1", effort: "balanced" });
+      await first.waiting();
+      sendRunMessage(alice, { runId: "run-carry-2", text: "Use British spelling." });
+      await drainCloudRuns(8_000);
+      await allSettled();
+
+      const next = await nextServer();
+      expect(next.serverStopping()).toBe(false);
+      // The next server's model never edits the README: the change it finishes with is the one that was carried over.
+      const heard = { opening: [] as string[], steps: [] as (string | undefined)[] };
+      const t = await deps({ runId: "run-carry-2", model: finisher(heard), sandbox, checkpoints: true });
+      expect(await next.resumeCloudRun(t.d, { claimed: claimed("run-carry-2", first.saved[0]!), person: alice })).toBe("resumed");
+      expect(await t.ended()).toMatchObject({ status: "finished", outcome: "Finished. The change is waiting for your review." });
+
+      expect(t.proposals).toHaveLength(1);
+      expect(t.proposals[0]).toMatchObject({
+        taskId: "t1",
+        actor: "u-alice",
+        changes: [{ path: "README.md", kind: "edit", baseRevision: 5, content: EDITED, reason: "Name the command." }],
+        // What the run used before the restart and since, together.
+        usage: { inputTokens: 250, outputTokens: 50 },
+      });
+      const said = notes(t.patches);
+      expect(said).toContain("Farbaek's server restarted. This run is carrying on from where it was. Its change to README.md was kept.");
+      // Said once, when the run began: not again.
+      expect(said.some((n) => n.startsWith("Copied "))).toBe(false);
+      // The model is told what the working copy already holds, as a record, after the task.
+      expect(heard.opening).toHaveLength(1);
+      expect(heard.opening[0]).toContain("The task, its approved contract and the project's files, as JSON data:");
+      expect(heard.opening[0]).toContain("is carrying on now");
+      expect(heard.opening[0]).toContain('"path": "README.md"');
+      expect(heard.opening[0]).not.toContain("Run the tests with pnpm test.");
+      // The message the person sent before the restart reaches the agent at its first step.
+      expect(heard.steps[0]).toContain("- Use British spelling.");
+      // Its checkpoint is gone once it is going again, it has a test space of its own, and what waited on it is settled at its end.
+      expect(t.settledCheckpoints).toEqual(["run-carry-2"]);
+      expect(t.sandboxKeys).toEqual([1]);
+      expect(t.settled).toEqual(["t1"]);
+      expect(t.emails).toEqual([{ status: "finished", outcome: "Finished. The change is waiting for your review." }]);
+      await allSettled();
+    });
+
+    it("keeps a file somebody changed in the meantime as they left it, drops the run's own change to it, and says so", async () => {
+      await allSettled();
+      const next = await nextServer();
+      const heard = { opening: [] as string[], steps: [] as (string | undefined)[] };
+      // The README is at revision 6 now: someone changed it while the server was away.
+      const t = await deps({ runId: "run-carry-3", model: finisher(heard), checkpoints: true, readmeRevision: 6 });
+      expect(await next.resumeCloudRun(t.d, { claimed: claimed("run-carry-3", carried, { mode: "review_only" }), person: alice })).toBe("resumed");
+      expect(await t.ended()).toMatchObject({ status: "finished", outcome: "Finished without changing any files." });
+      expect(t.proposals).toEqual([]);
+      expect(notes(t.patches)).toContain("Farbaek's server restarted. This run is carrying on from where it was. README.md was changed by someone else in the meantime, so the run's own change there was dropped and it will look again.");
+      expect(heard.opening[0]).toContain('"changedBySomeoneElse"');
+      expect(heard.opening[0]).not.toContain('"reason": "Name the command."');
+      await allSettled();
+    });
+
+    it("ends a run that may not carry on, with nothing suggested: a pause, a suspension, a person who may not run builds, a plan that changed", async () => {
+      await allSettled();
+      const next = await nextServer();
+      let begun = 0;
+      const never: ToolModel = { provider: "farbaek", model: "auto", begin: () => ((begun += 1), { send: async () => Promise.reject(new Error("The model must not be asked.")) }) };
+      const end = (patches: RunPatch[]) => patches.find((p) => p.status);
+
+      const paused = await deps({ runId: "run-carry-4", model: never, checkpoints: true });
+      expect(await next.resumeCloudRun(paused.d, { claimed: claimed("run-carry-4", carried, { held: "pause" }), person: alice })).toBe("ended");
+      expect(end(paused.patches)).toMatchObject({ status: "cancelled", outcome: "Stopped, because AI work was paused. Nothing was suggested." });
+      expect(paused.proposals).toEqual([]);
+      expect(paused.settledCheckpoints).toEqual(["run-carry-4"]);
+      // What waited on the run is settled, and the person is told, as for a run that was live when the pause came.
+      expect(paused.settled).toEqual(["t1"]);
+      expect(paused.emails).toEqual([{ status: "cancelled", outcome: "Stopped, because AI work was paused. Nothing was suggested." }]);
+
+      const suspended = await deps({ runId: "run-carry-5", model: never, checkpoints: true });
+      expect(await next.resumeCloudRun(suspended.d, { claimed: claimed("run-carry-5", carried, { held: "suspended" }), person: alice })).toBe("ended");
+      expect(end(suspended.patches)).toMatchObject({ status: "cancelled", outcome: "Stopped, because this workspace was suspended. Nothing was suggested." });
+
+      // A viewer today, whatever they were when they started it. They are not written to.
+      const demoted = await deps({ runId: "run-carry-6", model: never, checkpoints: true });
+      expect(await next.resumeCloudRun(demoted.d, { claimed: claimed("run-carry-6", carried), person: { ...alice, role: "viewer" } })).toBe("ended");
+      expect(end(demoted.patches)).toMatchObject({ status: "cancelled", outcome: expect.stringContaining("can no longer run builds in this workspace") });
+      expect(demoted.emails).toEqual([]);
+      // And one an owner has since turned running builds off for.
+      const withheld = await deps({ runId: "run-carry-7", model: never, checkpoints: true });
+      expect(await next.resumeCloudRun(withheld.d, { claimed: claimed("run-carry-7", carried), person: { ...alice, permissions: { run_agents: false } } })).toBe("ended");
+      expect(end(withheld.patches)).toMatchObject({ status: "cancelled" });
+
+      const replanned = await deps({ runId: "run-carry-8", model: never, checkpoints: true, contractSha: "d".repeat(64) });
+      expect(await next.resumeCloudRun(replanned.d, { claimed: claimed("run-carry-8", carried), person: alice })).toBe("ended");
+      expect(end(replanned.patches)).toMatchObject({ status: "interrupted", outcome: expect.stringContaining("The task or its plan changed in the meantime") });
+      expect(replanned.proposals).toEqual([]);
+
+      const moved = await deps({ runId: "run-carry-9", model: never, checkpoints: true, state: "APPROVAL_PENDING" });
+      expect(await next.resumeCloudRun(moved.d, { claimed: claimed("run-carry-9", carried), person: alice })).toBe("ended");
+      expect(end(moved.patches)).toMatchObject({ status: "interrupted" });
+
+      const archived = await deps({ runId: "run-carry-10", model: never, checkpoints: true, archived: true });
+      expect(await next.resumeCloudRun(archived.d, { claimed: claimed("run-carry-10", carried), person: alice })).toBe("ended");
+      expect(end(archived.patches)).toMatchObject({ status: "interrupted", outcome: expect.stringContaining("archived") });
+
+      // What was stored can't be read as a checkpoint: nothing is carried on from something half understood.
+      const unreadable = await deps({ runId: "run-carry-11", model: never, checkpoints: true });
+      expect(await next.resumeCloudRun(unreadable.d, { claimed: claimed("run-carry-11", null), person: alice })).toBe("ended");
+      expect(end(unreadable.patches)).toMatchObject({ status: "interrupted", outcome: expect.stringContaining("couldn't be read") });
+
+      // Somebody else's run is never taken up as this person.
+      const other = await deps({ runId: "run-carry-12", model: never, checkpoints: true });
+      expect(await next.resumeCloudRun(other.d, { claimed: claimed("run-carry-12", carried, { startedBy: "u-bob" }), person: alice })).toBe("skipped");
+      expect(other.patches).toEqual([]);
+
+      expect(begun).toBe(0);
+      expect(runsToDrainHere()).toBe(0);
+    });
+
+    it("stops asking for more after being cut off three times: what it had is kept as a partial change, and no model step runs", async () => {
+      await allSettled();
+      const next = await nextServer();
+      let sent = 0;
+      const never: ToolModel = { provider: "farbaek", model: "auto", begin: () => ({ send: async () => ((sent += 1), Promise.reject(new Error("The model must not be asked."))) }) };
+      const t = await deps({ runId: "run-carry-13", model: never, checkpoints: true });
+      expect(await next.resumeCloudRun(t.d, { claimed: claimed("run-carry-13", carried, { attempt: 4, mode: "review_only" }), person: alice })).toBe("kept");
+      expect(await t.ended()).toMatchObject({
+        status: "finished",
+        outcome: "Farbaek's server restarted while this run was working. It had been taken up 3 times already without finishing, so it stopped here. The work so far is waiting for your review as a partial change: apply it and choose Keep going to carry on.",
+      });
+      expect(t.proposals).toHaveLength(1);
+      expect(t.proposals[0]).toMatchObject({ changes: [{ path: "README.md", kind: "edit", baseRevision: 5, content: EDITED }], usage: { inputTokens: 200, outputTokens: 40 } });
+      expect(sent).toBe(0);
+      expect(t.applied).toEqual([]);
+      await expect.poll(() => t.settledCheckpoints, { timeout: 4_000 }).toEqual(["run-carry-13"]);
+      await allSettled();
+    });
+
+    it("keeps that work without a model, and carries nothing on without one", async () => {
+      await allSettled();
+      const next = await nextServer();
+      // Farbaek's AI couldn't be reached each time it was handed out: the fourth time, its work is kept with no model at all.
+      const kept = await deps({ runId: "run-carry-18", checkpoints: true, noModel: true });
+      expect(await next.resumeCloudRun(kept.d, { claimed: claimed("run-carry-18", carried, { attempt: 4, mode: "review_only" }), person: alice })).toBe("kept");
+      expect(await kept.ended()).toMatchObject({ status: "finished", outcome: expect.stringContaining("waiting for your review as a partial change") });
+      expect(kept.proposals).toHaveLength(1);
+      await allSettled();
+      // The same deps, asked to carry a run on: not taken up, and nothing written.
+      const asked = await deps({ runId: "run-carry-19", checkpoints: true, noModel: true });
+      expect(await next.resumeCloudRun(asked.d, { claimed: claimed("run-carry-19", carried), person: alice })).toBe("skipped");
+      expect(asked.patches).toEqual([]);
+      expect(next.isRunLiveHere("run-carry-19")).toBe(false);
+    });
+
+    it("ends nothing when the task can't be read: the run waits for its lease", async () => {
+      await allSettled();
+      const next = await nextServer();
+      const t = await deps({ runId: "run-carry-20", model: scripted([[finish]]), checkpoints: true, taskReadFails: true });
+      await expect(next.resumeCloudRun(t.d, { claimed: claimed("run-carry-20", carried), person: alice })).rejects.toThrow("Couldn't load the task.");
+      expect(t.patches).toEqual([]);
+      expect(t.settledCheckpoints).toEqual([]);
+      expect(t.settled).toEqual([]);
+      expect(next.isRunLiveHere("run-carry-20")).toBe(false);
+    });
+
+    it("keeps the work as a partial change, as before, when where it stood can't be written down", async () => {
+      await allSettled();
+      // The database refuses the save (a pause that this server had not heard of, or a database before migration v111).
+      const t = await deps({ runId: "run-carry-14", model: scripted([[edit], [install]]), sandbox, checkpoints: "fails" });
+      await startCloudRun(t.d, { person: alice, taskId: "t1", effort: "balanced" });
+      await t.waiting();
+      expect(await drainCloudRuns(8_000)).toBe(1);
+      expect(t.saved).toEqual([]);
+      expect(t.patches.find((p) => p.status === "finished")?.outcome).toBe("Farbaek's server restarted while this run was working. The work so far is waiting for your review as a partial change: apply it and choose Keep going to carry on.");
+      expect(t.proposals).toHaveLength(1);
+      expect(notes(t.patches)).not.toContain("Saved. This run carries on by itself when the server is back, usually within a minute.");
+      expect(t.settled).toEqual(["t1"]);
+    });
+
+    it("carries on a run that had only read so far, instead of ending it", async () => {
+      await allSettled();
+      const t = await deps({ runId: "run-carry-15", model: scripted([[install]]), sandbox, checkpoints: true });
+      await startCloudRun(t.d, { person: alice, taskId: "t1", effort: "balanced" });
+      await t.waiting();
+      expect(await drainCloudRuns(8_000)).toBe(1);
+      expect(t.saved).toHaveLength(1);
+      expect(t.saved[0]!.changes).toEqual([]);
+      expect(hasEnded(t.patches)).toBe(false);
+
+      const next = await nextServer();
+      const heard = { opening: [] as string[], steps: [] as (string | undefined)[] };
+      const again = await deps({ runId: "run-carry-15", model: finisher(heard), checkpoints: true });
+      expect(await next.resumeCloudRun(again.d, { claimed: claimed("run-carry-15", t.saved[0]!, { mode: "review_only" }), person: alice })).toBe("resumed");
+      expect(await again.ended()).toMatchObject({ status: "finished", outcome: "Finished without changing any files." });
+      expect(notes(again.patches)).toContain("Farbaek's server restarted. This run is carrying on from where it was. It had not changed any files yet.");
+      await allSettled();
+    });
+
+    it("takes nothing up on a server that is itself stopping, and hands the checkpoint straight back", async () => {
+      await allSettled();
+      await drainCloudRuns(50);
+      expect(serverStopping()).toBe(true);
+      const t = await deps({ runId: "run-carry-16", model: scripted([[finish]]), checkpoints: true });
+      expect(await resumeCloudRun(t.d, { claimed: claimed("run-carry-16", carried), person: alice })).toBe("skipped");
+      // Saved again as it was, which frees it at once for the server that starts next.
+      expect(t.saved).toEqual([carried]);
+      expect(t.patches).toEqual([]);
+      expect(isRunLiveHere("run-carry-16")).toBe(false);
+    });
+
+    it("puts a run down again when the server is told to stop while it is still being set up", async () => {
+      await allSettled();
+      const next = await nextServer();
+      let sent = 0;
+      const counted: ToolModel = { provider: "farbaek", model: "auto", begin: () => ({ send: async () => ((sent += 1), Promise.reject(new Error("The model must not be asked."))) }) };
+      const t = await deps({ runId: "run-carry-17", model: counted, checkpoints: true });
+      expect(await next.resumeCloudRun(t.d, { claimed: claimed("run-carry-17", carried, { mode: "review_only" }), person: alice })).toBe("resumed");
+      // Told to stop at once: the run is still copying the project into its folder.
+      expect(await next.drainCloudRuns(8_000)).toBe(1);
+      expect(sent).toBe(0);
+      expect(hasEnded(t.patches)).toBe(false);
+      // Its work is written down again, for the server after this one. The older checkpoint was never removed: the save replaced it.
+      expect(t.saved).toHaveLength(1);
+      expect(t.saved[0]).toMatchObject({ changes: [{ path: "README.md", content: EDITED, baseRevision: 5 }], spentUnits: 3 });
+      expect(t.saved[0]!.workedMs).toBeGreaterThanOrEqual(60_000);
+      expect(t.settledCheckpoints).toEqual([]);
+      expect(t.proposals).toEqual([]);
+      expect(t.settled).toEqual([]);
+    });
+    it("is one signal for every copy of the code: a copy that never heard the stop takes nothing up either", async () => {
+      await allSettled();
+      // The build holds this file more than once (the start-up code, the routes, the pages). Two copies, as two bundles are.
+      const startup = await nextServer();
+      vi.resetModules();
+      const route = await import("./executor");
+      expect(route.resumeCloudRun).not.toBe(startup.resumeCloudRun);
+      expect(route.serverStopping()).toBe(false);
+      // The signal reaches the start-up code's copy, with nothing live.
+      startup.markServerStopping();
+      expect(route.serverStopping()).toBe(true);
+      const t = await deps({ runId: "run-carry-21", model: scripted([[finish]]), checkpoints: true });
+      expect(await route.resumeCloudRun(t.d, { claimed: claimed("run-carry-21", carried), person: alice })).toBe("skipped");
+      // Handed straight back, for the server that starts next.
+      expect(t.saved).toEqual([carried]);
+      expect(t.patches).toEqual([]);
+      expect(route.isRunLiveHere("run-carry-21")).toBe(false);
+    });
+
+    it("waits, when it is told to stop, for a round of taking runs up and for whatever joins while it waits", async () => {
+      await allSettled();
+      const next = await nextServer();
+      let letFirst: () => void = () => {};
+      let letSecond: () => void = () => {};
+      const round = new Promise<void>((resolve) => (letFirst = resolve));
+      void next.holdForDrain(round);
+      expect(next.runsToDrainHere()).toBe(1);
+      let done = false;
+      const draining = next.drainCloudRuns(8_000).then((n) => ((done = true), n));
+      // Something that was on its way when the signal came joins a moment later: it is waited for too.
+      const late = new Promise<void>((resolve) => (letSecond = resolve));
+      void next.holdForDrain(late);
+      letFirst();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(done).toBe(false);
+      letSecond();
+      expect(await draining).toBe(2);
+      expect(next.runsToDrainHere()).toBe(0);
+      // Work that fails is still work that has ended.
+      void next.holdForDrain(Promise.reject(new Error("boom"))).catch(() => undefined);
+      expect(await next.drainCloudRuns(8_000)).toBe(1);
+    });
+
+    it("looks once more for a pause once the run is in its list of live runs, and ends it there with nothing kept", async () => {
+      await allSettled();
+      const next = await nextServer();
+      let begun = 0;
+      const never: ToolModel = { provider: "farbaek", model: "auto", begin: () => ((begun += 1), { send: async () => Promise.reject(new Error("The model must not be asked.")) }) };
+      // The claim said nothing held it. A pause was pressed while the run was being put together: it walked the list of
+      // live runs before this run was in it.
+      const t = await deps({ runId: "run-carry-22", model: never, sandbox, checkpoints: true, heldNow: "pause" });
+      expect(await next.resumeCloudRun(t.d, { claimed: claimed("run-carry-22", carried), person: alice })).toBe("resumed");
+      expect(await t.ended()).toMatchObject({ status: "cancelled", outcome: "Stopped, because AI work was paused. Nothing was suggested." });
+      await allSettled();
+      expect(begun).toBe(0);
+      // Nothing was copied, no test space was opened and nothing was kept; its checkpoint is gone.
+      expect(t.sandboxKeys).toEqual([]);
+      expect(t.proposals).toEqual([]);
+      expect(t.settledCheckpoints).toEqual(["run-carry-22"]);
+      expect(notes(t.patches)).toContain("AI work was paused, so this run stopped. Nothing it was working on was suggested.");
+      expect(notes(t.patches).join(" ")).not.toMatch(/carrying on/);
+      // The person is told and what waited on the run is settled, as for a run that was live when the pause came.
+      expect(t.emails).toEqual([{ status: "cancelled", outcome: "Stopped, because AI work was paused. Nothing was suggested." }]);
+      expect(t.settled).toEqual(["t1"]);
+
+      const s = await deps({ runId: "run-carry-23", model: never, checkpoints: true, heldNow: "suspended" });
+      expect(await next.resumeCloudRun(s.d, { claimed: claimed("run-carry-23", carried, { mode: "review_only" }), person: alice })).toBe("resumed");
+      expect(await s.ended()).toMatchObject({ status: "cancelled", outcome: "Stopped, because this workspace was suspended. Nothing was suggested." });
+      await allSettled();
+
+      // When the database can't say, the run is neither carried on nor ended: it waits to be handed out again.
+      const u = await deps({ runId: "run-carry-24", model: never, checkpoints: true, heldNow: "unreadable" });
+      expect(await next.resumeCloudRun(u.d, { claimed: claimed("run-carry-24", carried, { mode: "review_only" }), person: alice })).toBe("resumed");
+      await allSettled();
+      expect(hasEnded(u.patches)).toBe(false);
+      expect(u.settledCheckpoints).toEqual([]);
+      expect(u.settled).toEqual([]);
+      expect(notes(u.patches)).toContain("Farbaek couldn't carry this run on just now. It will try again within a quarter of an hour.");
+      expect(begun).toBe(0);
+    });
+
+    it("lets the person's Stop win over a restart that got there first: the run is not carried on", async () => {
+      await allSettled();
+      const next = await nextServer();
+      const t = await deps({ runId: "run-carry-25", model: scripted([[edit], [install]]), sandbox, checkpoints: true });
+      await next.startCloudRun(t.d, { person: alice, taskId: "t1", effort: "balanced" });
+      await t.waiting();
+      // The server is told to stop, and a Stop the person had already pressed is served a moment later.
+      const draining = next.drainCloudRuns(8_000);
+      expect(next.cancelCloudRun(alice, "run-carry-25")).toEqual({ ok: true, value: null });
+      await draining;
+      expect(await t.ended()).toMatchObject({ status: "cancelled", outcome: "Cancelled. Nothing was suggested." });
+      // Never written down for the next server, and nothing suggested.
+      expect(t.saved).toEqual([]);
+      expect(t.proposals).toEqual([]);
+      await allSettled();
+
+      // The same when the Stop lands while the run is being written down: what was just written goes again.
+      const again = await nextServer();
+      const w = await deps({ runId: "run-carry-26", model: scripted([[edit], [install]]), sandbox, checkpoints: true, slowSave: 300 });
+      await again.startCloudRun(w.d, { person: alice, taskId: "t1", effort: "balanced" });
+      await w.waiting();
+      const stopping = again.drainCloudRuns(8_000);
+      await expect.poll(() => w.saving.count, { timeout: 4_000 }).toBe(1);
+      expect(again.cancelCloudRun(alice, "run-carry-26")).toEqual({ ok: true, value: null });
+      await stopping;
+      expect(await w.ended()).toMatchObject({ status: "cancelled", outcome: "Cancelled. Nothing was suggested." });
+      expect(w.saved).toHaveLength(1);
+      await expect.poll(() => w.settledCheckpoints, { timeout: 4_000 }).toEqual(["run-carry-26"]);
+      expect(w.proposals).toEqual([]);
+      expect(notes(w.patches)).not.toContain("Saved. This run carries on by itself when the server is back, usually within a minute.");
+      await allSettled();
+    });
+
+    it("lets a pause outrank a restart that got there first: nothing is written down, and the run says it was the pause", async () => {
+      await allSettled();
+      const next = await nextServer();
+      const t = await deps({ runId: "run-carry-27", model: scripted([[edit], [install]]), sandbox, checkpoints: true });
+      await next.startCloudRun(t.d, { person: alice, taskId: "t1", effort: "balanced" });
+      await t.waiting();
+      const draining = next.drainCloudRuns(8_000);
+      expect(next.abortCloudRuns({ orgId: "o1" })).toBe(1);
+      await draining;
+      expect(await t.ended()).toMatchObject({ status: "cancelled", outcome: "Stopped, because AI work was paused. Nothing was suggested." });
+      expect(t.saved).toEqual([]);
+      expect(t.proposals).toEqual([]);
+      await allSettled();
+    });
+
+    it("takes no message while it is being written down, and says why", async () => {
+      await allSettled();
+      const next = await nextServer();
+      const t = await deps({ runId: "run-carry-28", model: scripted([[edit], [install]]), sandbox, checkpoints: true, slowSave: 200 });
+      await next.startCloudRun(t.d, { person: alice, taskId: "t1", effort: "balanced" });
+      await t.waiting();
+      const draining = next.drainCloudRuns(8_000);
+      const refused = next.sendRunMessage(alice, { runId: "run-carry-28", text: "One more thing." });
+      expect(refused).toMatchObject({ ok: false, message: "Farbaek's server is restarting, so this run can't take a message just now. Send it again in a minute, when the run has carried on." });
+      await draining;
+      // Nothing was taken that the checkpoint doesn't hold, and nothing is shown as sent that wasn't.
+      expect(t.saved).toHaveLength(1);
+      expect(t.saved[0]!.messages).toEqual([]);
+      expect(notes(t.patches)).not.toContain("One more thing.");
+      await allSettled();
+    });
+
+    it("carries what the person said: what the agent had read, what went with the step that was cut off, and what was still waiting", async () => {
+      await allSettled();
+      const first = await nextServer();
+      // A model whose first two steps wait to be let through, and whose third doesn't come back until the run is stopped.
+      const gates: (() => void)[] = [];
+      const asked: (string | undefined)[] = [];
+      const look = { id: "r", name: "read_file", input: { path: "README.md" } };
+      const gated: ToolModel = {
+        provider: "farbaek",
+        model: "auto",
+        begin() {
+          return {
+            send(input, signal): Promise<ModelStep> {
+              asked.push(input.text);
+              const n = asked.length;
+              if (n <= 2) return new Promise((resolve) => gates.push(() => resolve({ text: "", toolCalls: [n === 1 ? edit : look], stop: "tool_use", usage: { inputTokens: 100, outputTokens: 20 }, model: "claude-sonnet-5-5" })));
+              return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("stopped")), { once: true }));
+            },
+          };
+        },
+      };
+      const t = await deps({ runId: "run-carry-29", model: gated, checkpoints: true });
+      await first.startCloudRun(t.d, { person: alice, taskId: "t1", effort: "balanced" });
+      await expect.poll(() => asked.length, { timeout: 4_000 }).toBe(1);
+      first.sendRunMessage(alice, { runId: "run-carry-29", text: "Use British spelling." });
+      gates[0]!();
+      // The second step takes that message with it, and comes back: the agent has read it.
+      await expect.poll(() => asked.length, { timeout: 4_000 }).toBe(2);
+      expect(asked[1]).toContain("- Use British spelling.");
+      first.sendRunMessage(alice, { runId: "run-carry-29", text: "Keep the heading." });
+      gates[1]!();
+      // The third step takes the second message, and never comes back. A third message is still waiting.
+      await expect.poll(() => asked.length, { timeout: 4_000 }).toBe(3);
+      expect(asked[2]).toContain("- Keep the heading.");
+      first.sendRunMessage(alice, { runId: "run-carry-29", text: "And the footer." });
+
+      expect(await first.drainCloudRuns(8_000)).toBe(1);
+      expect(t.saved).toHaveLength(1);
+      expect(t.saved[0]).toMatchObject({ earlier: ["Use British spelling."], messages: ["Keep the heading.", "And the footer."] });
+      expect(notes(t.patches).join(" ")).not.toMatch(/ended before the agent read/);
+      await allSettled();
+
+      const next = await nextServer();
+      const heard = { opening: [] as string[], steps: [] as (string | undefined)[] };
+      const again = await deps({ runId: "run-carry-29", model: finisher(heard), checkpoints: true });
+      expect(await next.resumeCloudRun(again.d, { claimed: claimed("run-carry-29", t.saved[0]!, { mode: "review_only" }), person: alice })).toBe("resumed");
+      expect(await again.ended()).toMatchObject({ status: "finished" });
+      // What it had read is given again with the record, as the person's guidance. What it had not read reaches it at
+      // its first step, as a message does.
+      expect(heard.opening[0]).toContain("Before the restart the person who started this run sent this message, and you had read it.");
+      expect(heard.opening[0]).toContain("- Use British spelling.");
+      expect(heard.opening[0]).not.toContain("Keep the heading.");
+      expect(heard.steps[0]).toContain("- Keep the heading.");
+      expect(heard.steps[0]).toContain("- And the footer.");
+      await allSettled();
+    });
+
+    it("says so when a step that never came back had the person's message with it, and the run ends there", async () => {
+      await allSettled();
+      const next = await nextServer();
+      const asked: (string | undefined)[] = [];
+      let letFirst: () => void = () => {};
+      // The first step waits to be let through; the second takes the message and doesn't come back until the run is stopped.
+      const stuck: ToolModel = {
+        provider: "farbaek",
+        model: "auto",
+        begin() {
+          return {
+            send(input, signal): Promise<ModelStep> {
+              asked.push(input.text);
+              if (asked.length === 1) return new Promise((resolve) => (letFirst = () => resolve({ text: "", toolCalls: [edit], stop: "tool_use", usage: { inputTokens: 100, outputTokens: 20 }, model: "claude-sonnet-5-5" })));
+              return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("stopped")), { once: true }));
+            },
+          };
+        },
+      };
+      const t = await deps({ runId: "run-carry-30", model: stuck });
+      await next.startCloudRun(t.d, { person: alice, taskId: "t1", effort: "balanced" });
+      await expect.poll(() => asked.length, { timeout: 4_000 }).toBe(1);
+      next.sendRunMessage(alice, { runId: "run-carry-30", text: "Use British spelling." });
+      letFirst();
+      await expect.poll(() => asked.length, { timeout: 4_000 }).toBe(2);
+      expect(next.cancelCloudRun(alice, "run-carry-30")).toEqual({ ok: true, value: null });
+      expect(await t.ended()).toMatchObject({ status: "cancelled" });
+      await allSettled();
+      expect(notes(t.patches)).toContain("The run ended before the agent read your last message, so it wasn't used. Send it again under Keep going.");
+    });
+
+    it("says which changes could not be kept when a run is only being kept, and never that it had changed nothing", async () => {
+      await allSettled();
+      const next = await nextServer();
+      // Cut off too often to go again, and its one change was to a file someone else has changed since.
+      const t = await deps({ runId: "run-carry-31", checkpoints: true, noModel: true, readmeRevision: 6 });
+      expect(await next.resumeCloudRun(t.d, { claimed: claimed("run-carry-31", carried, { attempt: 4, mode: "review_only" }), person: alice })).toBe("kept");
+      expect(await t.ended()).toMatchObject({
+        status: "interrupted",
+        outcome: "Farbaek's server restarted while this run was working. It had been taken up 3 times already without finishing, so it stopped here. Nothing it had changed was left to keep. Start the run again.",
+      });
+      expect(notes(t.patches)).toContain("README.md was changed by someone else in the meantime, so the run's own change there was not kept.");
+      expect(t.proposals).toEqual([]);
+      await allSettled();
+    });
+
+    it("keeps nothing of a run that is only being kept when the person stops it, or a pause lands, while it is put together", async () => {
+      await allSettled();
+      const next = await nextServer();
+      let open: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      const t = await deps({ runId: "run-carry-32", checkpoints: true, noModel: true, filesGate: gate });
+      expect(await next.resumeCloudRun(t.d, { claimed: claimed("run-carry-32", carried, { attempt: 4, mode: "review_only" }), person: alice })).toBe("kept");
+      expect(next.cancelCloudRun(alice, "run-carry-32")).toEqual({ ok: true, value: null });
+      open();
+      expect(await t.ended()).toMatchObject({ status: "cancelled", outcome: "Cancelled. Nothing was suggested." });
+      expect(t.proposals).toEqual([]);
+      await allSettled();
+      expect(t.settledCheckpoints).toEqual(["run-carry-32"]);
+
+      let openSecond: () => void = () => {};
+      const second = new Promise<void>((resolve) => (openSecond = resolve));
+      const p = await deps({ runId: "run-carry-33", checkpoints: true, noModel: true, filesGate: second });
+      expect(await next.resumeCloudRun(p.d, { claimed: claimed("run-carry-33", carried, { attempt: 4, mode: "review_only" }), person: alice })).toBe("kept");
+      expect(next.abortCloudRuns({ orgId: "o1" })).toBe(1);
+      openSecond();
+      expect(await p.ended()).toMatchObject({ status: "cancelled", outcome: "Stopped, because AI work was paused. Nothing was suggested." });
+      expect(p.proposals).toEqual([]);
+      await allSettled();
+    });
+
+    it("leaves alone the checkpoint of a run that is still being put together, and removes a leftover once the run is working", async () => {
+      await allSettled();
+      const next = await nextServer();
+      let open: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      let sent = 0;
+      // Once it is going, its first step doesn't come back until the run is stopped.
+      const waits: ToolModel = {
+        provider: "farbaek",
+        model: "auto",
+        begin: () => ({ send: (_input, signal) => ((sent += 1), new Promise<ModelStep>((_, reject) => signal?.addEventListener("abort", () => reject(new Error("stopped")), { once: true }))) }),
+      };
+      const t = await deps({ runId: "run-carry-34", model: waits, checkpoints: true, filesGate: gate });
+      expect(await next.resumeCloudRun(t.d, { claimed: claimed("run-carry-34", carried, { mode: "review_only" }), person: alice })).toBe("resumed");
+      // Handed out a second time while the first is still copying the project: the checkpoint is all there is of the
+      // run until it gets going, so it stays.
+      expect(await next.resumeCloudRun(t.d, { claimed: claimed("run-carry-34", carried, { attempt: 2, mode: "review_only" }), person: alice })).toBe("skipped");
+      expect(t.settledCheckpoints).toEqual([]);
+      open();
+      await expect.poll(() => sent, { timeout: 4_000 }).toBe(1);
+      // Going again: the run removed its own checkpoint.
+      expect(t.settledCheckpoints).toEqual(["run-carry-34"]);
+      // One that turns up after that is a leftover, and must not start the run a second time.
+      expect(await next.resumeCloudRun(t.d, { claimed: claimed("run-carry-34", carried, { attempt: 3, mode: "review_only" }), person: alice })).toBe("skipped");
+      expect(t.settledCheckpoints).toEqual(["run-carry-34", "run-carry-34"]);
+      expect(sent).toBe(1);
+      expect(next.cancelCloudRun(alice, "run-carry-34")).toEqual({ ok: true, value: null });
+      expect(await t.ended()).toMatchObject({ status: "cancelled" });
+      await allSettled();
+    });
+
+    it("says what the person sent while it couldn't be carried on was not kept", async () => {
+      await allSettled();
+      const next = await nextServer();
+      let open: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      // The project's files can't be read, after a moment in which the person sends a message.
+      const away = gate.then(() => Promise.reject(new Error("The database is away.")));
+      away.catch(() => undefined);
+      const t = await deps({ runId: "run-carry-35", model: scripted([[finish]]), checkpoints: true, filesGate: away });
+      const withUnread: RunCheckpoint = { ...carried, messages: ["Use British spelling."] };
+      expect(await next.resumeCloudRun(t.d, { claimed: claimed("run-carry-35", withUnread, { mode: "review_only" }), person: alice })).toBe("resumed");
+      expect(next.sendRunMessage(alice, { runId: "run-carry-35", text: "And the footer." })).toEqual({ ok: true, value: null });
+      open();
+      await allSettled();
+      expect(hasEnded(t.patches)).toBe(false);
+      // The one from its checkpoint is still there; the new one is not, and that is said.
+      expect(notes(t.patches)).toContain("Farbaek couldn't carry this run on just now. It will try again within a quarter of an hour. It didn't keep your last message: send it again once the run is going.");
+      expect(t.settledCheckpoints).toEqual([]);
+    });
+
+    it("writes to nobody who has left the workspace when a held run is ended", async () => {
+      await allSettled();
+      const next = await nextServer();
+      const t = await deps({ runId: "run-carry-36", checkpoints: true });
+      const decision = { kind: "end" as const, status: "cancelled" as const, outcome: "Stopped, because AI work was paused. Nothing was suggested." };
+      await next.endCheckpointedRun(t.d, claimed("run-carry-36", carried, { held: "pause" }), "Name the test command", decision, false);
+      expect(t.patches.find((p) => p.status)).toMatchObject({ status: "cancelled" });
+      expect(t.emails).toEqual([]);
+      // What waited on the run is still settled, and its checkpoint still goes.
+      expect(t.settled).toEqual(["t1"]);
+      expect(t.settledCheckpoints).toEqual(["run-carry-36"]);
     });
   });
 

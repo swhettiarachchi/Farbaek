@@ -11,22 +11,26 @@
  * change without running anything.
  *
  * Runs live in this server process and report to the database as they go.
- * They survive the page closing, not a restart: a run that stops reporting
- * is marked interrupted and never resumed silently. The finished change
- * becomes an ordinary proposal, checked again like any other.
+ * They survive the page closing. A server that is told to stop writes down
+ * where each run stood, and the server that starts next carries it on as the
+ * same run, saying so in its history (stage 357, ADR 0359). When that can't be
+ * written down, the work so far is kept as a partial change (stage 291). A run
+ * whose server went without warning stops reporting and is marked interrupted.
+ * The finished change becomes an ordinary proposal, checked again like any other.
  */
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { FarbaekApiError, type ModelStepReply, type ModelStepRequest } from "@/agent-runtime/farbaek-client";
 import { ProjectFolder } from "@/agent-runtime/fs-guard";
-import { runAgent, type ApprovalAnswer, type RunEvent } from "@/agent-runtime/loop";
+import { DEFAULT_RUN_LIMITS, runAgent, type ApprovalAnswer, type RunEvent, type RunReport } from "@/agent-runtime/loop";
 import { createFarbaekToolModel } from "@/agent-runtime/models/farbaek";
 import type { ToolModel } from "@/agent-runtime/models/types";
 import type { CommandRunner } from "@/agent-runtime/runners";
-import { AgentWorkspace, materialize } from "@/agent-runtime/workspace";
+import { AgentWorkspace, WorkspaceError, materialize } from "@/agent-runtime/workspace";
 import { CLOUD_RUN_MAX_MINUTES, RUN_HEARTBEAT_MS, boundEvent, type CloudRunMode, type RunEventPayload } from "@/core/agent/cloud-run";
 import type { Effort } from "@/core/agent/routing";
+import { buildCheckpoint, carriedBrief, decideResume, fitCarried, notKeptNote, remainingLimits, resumedNote, type CarriedChange, type ResumeDecision } from "@/core/agent/run-checkpoint";
 import { heldSkillsNote, splitByPins, type SkillPin } from "@/core/agent/skill-pins";
 import { projectSkills, type Skill } from "@/core/agent/skills";
 import { getBuiltInSkill } from "@/content/skills";
@@ -38,7 +42,7 @@ import { log } from "@/server/observability/log";
 import { codeFromDatabaseError, fail, MESSAGES, requirePermission, type WriteResult } from "@/server/workspace/use-cases";
 import type { WithheldPermissions } from "@/core/workspace/permissions";
 import { CONTRIBUTOR_ROLES, MANAGER_ROLES, type OrgRole } from "@/server/workspace/types";
-import type { RunPatch, RunStore } from "./store";
+import type { ClaimedCheckpoint, RunPatch, RunStore } from "./store";
 import type { AutonomyLimits } from "@/core/trust/policy";
 import type { KitTier, SiteTheme } from "@/core/media/studio-kit";
 import { autoVerifiedOutcome, VERIFICATION_RESULT_WORDS } from "@/core/realityloop/verification";
@@ -58,8 +62,13 @@ export interface ExecutorDeps {
   /** Task, contract, files and the checks a proposal goes through. */
   checks: ProposalChecks & Pick<AgentStore, "fileContents">;
   gateway: { deps: GatewayDeps; model: GatewayModel };
+  /**
+   * Put together without a model (ADR 0359), for a run that is only having its work kept after being cut off too often:
+   * that must not wait on Farbaek's AI being reachable. No step is ever asked of these.
+   */
+  noModel?: boolean;
   /** Starts the run's sandbox session and returns a runner for it, or null when no verified sandbox is connected. */
-  sandbox(input: { runId: string; taskTitle: string; projectId: string; taskId: string; paths: string[]; pending(): Promise<{ path: string; content: string }[]>; onCommand(info: { command: string; exitCode: number | null; output: string }): void }): Promise<
+  sandbox(input: { runId: string; /** Which time the run is being taken up after a restart; absent the first time (ADR 0359). */ attempt?: number; taskTitle: string; projectId: string; taskId: string; paths: string[]; pending(): Promise<{ path: string; content: string }[]>; onCommand(info: { command: string; exitCode: number | null; output: string }): void }): Promise<
     | {
         runner: CommandRunner;
         sessionId: string;
@@ -97,10 +106,12 @@ export interface ExecutorDeps {
 type OutsideStop = "restart" | "pause" | "suspended";
 /** Said in the run's history the moment it is stopped. */
 const STOP_NOTE: Record<OutsideStop, string> = {
-  restart: "Farbaek's server is restarting, so this run is stopping. What it changed so far is being saved as a change for you to review.",
+  restart: "Farbaek's server is restarting, so this run is stopping here. What it changed so far is being saved.",
   pause: "AI work was paused, so this run stopped. Nothing it was working on was suggested.",
   suspended: "This workspace was suspended, so this run stopped. Nothing it was working on was suggested.",
 };
+/** Said once where the run stood has been written down for the server that starts next (stage 357, ADR 0359). */
+const CARRY_ON_NOTE = "Saved. This run carries on by itself when the server is back, usually within a minute.";
 /** Why a run stopped by a restart ended, as its outcome says it. A reboot and a deploy read the same from here. */
 const RESTART_WHY = "Farbaek's server restarted while this run was working.";
 /**
@@ -126,6 +137,13 @@ interface LiveRun {
    * change. A person's own cancel sets none of this, and neither does a stop that arrives after they cancelled.
    */
   stop?: OutsideStop;
+  /**
+   * The person who started it, or an owner or admin, stopped it. That wins over a restart, whichever came first: the
+   * run is not written down for the next server, and nothing is suggested.
+   */
+  cancelled?: boolean;
+  /** Taken up after a restart, and working again: its old checkpoint is a leftover from here on (ADR 0359). */
+  going?: boolean;
 }
 
 // One registry per server process, kept across hot reloads in development.
@@ -136,11 +154,43 @@ const registry: Map<string, LiveRun> = ((globalThis as { __farbaekCloudRuns?: Ma
  */
 const endings: Set<Promise<void>> = ((globalThis as { __farbaekCloudRunEndings?: Set<Promise<void>> }).__farbaekCloudRunEndings ??= new Set());
 
+/**
+ * This server has been told to stop (stage 357, ADR 0359). It puts its runs down and takes none up again. Kept on
+ * `globalThis`, as the registry is: the build holds this file more than once (the start-up code, the routes and the
+ * pages each have a copy of their own), and every copy must see the one signal. It is true of this process only: the
+ * process that starts next begins without it.
+ */
+const lifecycle: { stopping: boolean } = ((globalThis as { __farbaekServerLifecycle?: { stopping: boolean } }).__farbaekServerLifecycle ??= { stopping: false });
+
+export function serverStopping(): boolean {
+  return lifecycle.stopping;
+}
+
+/** A stop signal has arrived. Said whether or not a run is live: nothing is taken up from here on. */
+export function markServerStopping(): void {
+  lifecycle.stopping = true;
+}
+
+/**
+ * Makes a stopping server wait for work that is not a run but is about one: a round of taking runs up. Without it the
+ * process could exit between a claim and the moment the claimed checkpoint is handed back, and the run would wait out
+ * its whole lease for nobody.
+ */
+export function holdForDrain<T>(work: Promise<T>): Promise<T> {
+  const held: Promise<void> = work.then(
+    () => undefined,
+    () => undefined,
+  );
+  endings.add(held);
+  void held.finally(() => endings.delete(held));
+  return work;
+}
+
 export function isRunLiveHere(runId: string): boolean {
   return registry.has(runId);
 }
 
-/** Runs a stopping server has to wait for: those that are live, and those still writing how they ended. */
+/** What a stopping server has to wait for: runs that are live, runs still writing how they ended, and a round of taking runs up. */
 export function runsToDrainHere(): number {
   return endings.size;
 }
@@ -202,7 +252,7 @@ export async function startCloudRun(deps: ExecutorDeps, input: StartRunInput): P
 
 /** The person's answer to the approval a run is waiting for. Only the person who started it, or an owner or admin, may answer. */
 /** Said when a run isn't in this server's registry: it ended, or the server restarted under it (production deploys on every merge). */
-const NOT_LIVE_HERE = "This run isn't going any more: it finished, or Farbaek's server restarted while it was waiting. Its work so far is kept; if it stopped early, the task offers Keep going.";
+const NOT_LIVE_HERE = "This run isn't going right now: it finished, or Farbaek's server restarted while it was working. If it was cut off, it carries on by itself, usually within a minute; if it stopped early, its work so far is kept and the task offers Keep going.";
 
 export function answerRunApproval(person: RunPerson, input: { runId: string; requestId: string; approved: boolean; bindingHash: string }): WriteResult<null> {
   const live = registry.get(input.runId);
@@ -228,6 +278,8 @@ export function sendRunMessage(person: RunPerson, input: { runId: string; text: 
   const live = registry.get(input.runId);
   if (!live || live.orgId !== person.orgId) return fail("NOT_FOUND", `${NOT_LIVE_HERE} It can't read new messages.`);
   if (live.startedBy !== person.userId && !MANAGER_ROLES.includes(person.role)) return fail("FORBIDDEN", "Only the person who started the run, or an owner or admin, can message it.");
+  // Being written down for the next server: a message taken now would be in neither the run nor what was written.
+  if (live.stop === "restart") return fail("INVALID_TRANSITION", "Farbaek's server is restarting, so this run can't take a message just now. Send it again in a minute, when the run has carried on.");
   const text = input.text.replace(/\s+/g, " ").trim();
   if (!text) return fail("INVALID_TITLE", "Write a message first.");
   if (text.length > RUN_MESSAGE_MAX) return fail("INVALID_TITLE", `Keep messages under ${RUN_MESSAGE_MAX} characters.`);
@@ -241,6 +293,9 @@ export function cancelCloudRun(person: RunPerson, runId: string): WriteResult<nu
   const live = registry.get(runId);
   if (!live || live.orgId !== person.orgId) return fail("NOT_FOUND", NOT_LIVE_HERE);
   if (live.startedBy !== person.userId && !MANAGER_ROLES.includes(person.role)) return fail("FORBIDDEN", "Only the person who started the run, or an owner or admin, can stop it.");
+  // Kept apart from the abort: a server that is stopping has aborted the run already, and a person's Stop must still
+  // be what the run does (ADR 0359). Without this it would be written down and carried on by the next server.
+  live.cancelled = true;
   live.controller.abort();
   for (const p of live.approvals.values()) p.resolve({ approved: false });
   live.approvals.clear();
@@ -251,7 +306,11 @@ export function cancelCloudRun(person: RunPerson, runId: string): WriteResult<nu
 function stopFromOutside(live: LiveRun, why: OutsideStop): void {
   // Whatever stopped it first is what the run says. A person who had already cancelled it is the first: their cancel
   // suggests nothing, and a restart or a pause that lands while it winds down doesn't change that.
-  if (!live.stop && !live.controller.signal.aborted) {
+  const first = !live.stop && !live.controller.signal.aborted;
+  // With one exception: a pause or a suspension outranks a restart that got there first. While either lasts nothing an
+  // agent made is kept, so the run must not be written down as one to carry on.
+  const outranks = live.stop === "restart" && why !== "restart" && !live.cancelled;
+  if (first || outranks) {
     live.stop = why;
     live.record?.({ kind: "note", text: STOP_NOTE[why] });
   }
@@ -277,24 +336,34 @@ export function abortCloudRuns(scope: { orgId: string } | "all", why: Exclude<Ou
 
 /**
  * Stops every live run on this server because the server itself is stopping (production restarts it on every deploy),
- * and waits for each to keep its work so far and write how it ended (stage 291, ADR 0299). A run that was already
- * writing its end is waited for too. Resolves when they have all ended or after `maxMs`, whichever is first, with how
- * many it waited for. A run that hasn't ended by then is found later by the sweep that marks runs that stopped
- * reporting, as before.
+ * and waits for each to write down where it stood for the server that starts next (stage 357, ADR 0359), or, when that
+ * can't be done, to keep its work so far and write how it ended (stage 291, ADR 0299). A run that was already writing
+ * its end is waited for too, and so is a round of taking runs up. Resolves when they have all done so or after `maxMs`,
+ * whichever is first, with how many it waited for. A run that hasn't by then is found later by the sweep that marks
+ * runs that stopped reporting, as before.
  */
 export async function drainCloudRuns(maxMs: number): Promise<number> {
-  for (const live of registry.values()) stopFromOutside(live, "restart");
-  const ending = [...endings];
-  if (ending.length === 0) return 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    Promise.allSettled(ending),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, Math.max(0, maxMs));
-    }),
-  ]);
-  clearTimeout(timer);
-  return ending.length;
+  lifecycle.stopping = true;
+  const deadline = Date.now() + Math.max(0, maxMs);
+  const waited = new Set<Promise<void>>();
+  // More than one pass: a run that was being taken up when the signal came joins the list a moment later. Nothing new
+  // starts once the server is stopping, so this ends; and a pass that finds nothing new is the last.
+  for (;;) {
+    for (const live of registry.values()) stopFromOutside(live, "restart");
+    const ending = [...endings];
+    if (!ending.some((e) => !waited.has(e))) break;
+    for (const e of ending) waited.add(e);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(ending),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+      }),
+    ]);
+    clearTimeout(timer);
+    if (Date.now() >= deadline) break;
+  }
+  return waited.size;
 }
 
 function describeOutcome(kind: string, detail: string | null): string {
@@ -323,10 +392,28 @@ async function execute(
     kitTier: KitTier;
     designPass: boolean;
     theme: SiteTheme;
+    /** Set when the run is being taken up by the server after the one that put it down (stage 357, ADR 0359). */
+    resume?: {
+      changes: readonly CarriedChange[];
+      spentUnits: number;
+      workedMs: number;
+      /** What the run had used before, from its own row. */
+      steps: number;
+      inputTokens: number;
+      outputTokens: number;
+      attempt: number;
+      /** What the person had said to the run that the agent had already read: given to it again, as their guidance. */
+      earlier: readonly string[];
+      /** How many of the run's waiting messages came from its checkpoint, and so are still safe there. */
+      unread: number;
+      /** Don't run the model again: keep what was carried as a partial change, for this reason. */
+      keepOnly?: string;
+    };
   },
 ): Promise<void> {
   const { runId, person, live } = r;
-  const dir = path.join(deps.workRoot ?? path.join(os.tmpdir(), "farbaek-runs"), runId);
+  // A run taken up again works in a folder of its own: the one it left may still be on its way out.
+  const dir = path.join(deps.workRoot ?? path.join(os.tmpdir(), "farbaek-runs"), r.resume ? `${runId}-r${r.resume.attempt}` : runId);
   let stopSandbox: (() => Promise<void>) | null = null;
   let verifyInSandbox: (() => Promise<VerificationOutcome>) | null = null;
 
@@ -337,6 +424,28 @@ async function execute(
   let ended: { status: "finished" | "failed" | "cancelled"; outcome: string } | null = null;
   /** The run wrote an end of any kind, interrupted among them: what waits on it (a workflow's step) is settled. */
   let over = false;
+  /** The run has not ended and is not going here any more: a checkpoint holds it for a server to take up (ADR 0359). */
+  let leftLive = false;
+  /** A run taken up again has reached its first model step. Until then its old checkpoint is the truth and stays. */
+  let goingAgain = false;
+  /**
+   * What the person said to the run. `taken` went with the step now under way and is not read until that step comes
+   * back; `read` is what the agent has had. A run that is cut off loses its conversation, so both are written down.
+   */
+  let taken: string[] = [];
+  const read: string[] = [...(r.resume?.earlier ?? [])];
+  let checkpointSettled = !r.resume;
+  // One at a time, and awaited before a new checkpoint is saved: a late removal must never take a fresh one with it.
+  let settling: Promise<void> = Promise.resolve();
+  const settleCheckpoint = () => {
+    settling = settling.then(async () => {
+      if (checkpointSettled || !deps.runs.settleCheckpoint) return;
+      const settled = await deps.runs.settleCheckpoint(runId).catch(() => null);
+      if (settled?.ok) checkpointSettled = true;
+      else log("warn", "cloud_run.checkpoint_not_settled", { run: runId });
+    });
+    return settling;
+  };
   const queue = (p: RunPatch) => {
     if (p.status === "finished" || p.status === "failed" || p.status === "cancelled" || p.status === "interrupted") over = true;
     if ((p.status === "finished" || p.status === "failed" || p.status === "cancelled") && p.outcome) ended = { status: p.status, outcome: p.outcome };
@@ -367,10 +476,29 @@ async function execute(
   live.record = event;
   const timer = setInterval(() => void flush(), 1_000);
   // A heartbeat, so a run waiting for a person isn't taken for a stopped one.
-  const heartbeat = setInterval(() => void deps.runs.update(runId, {}), RUN_HEARTBEAT_MS);
+  const heartbeat = setInterval(() => {
+    void deps.runs.update(runId, {});
+    // A checkpoint that couldn't be removed when the run got going must not start it a second time: keep trying.
+    if (goingAgain && !checkpointSettled) void settleCheckpoint();
+  }, RUN_HEARTBEAT_MS);
 
   try {
     queue({ status: "working" });
+    if (r.resume) {
+      // The run is in this server's list of live runs now, so a pause or a suspension from here on finds it and stops
+      // it. One pressed while it was being put together walked that list before the run was in it: the database is
+      // asked once more (ADR 0359). If it can't say, the run is not carried on: it waits to be handed out again.
+      if (deps.runs.runHeld && !live.controller.signal.aborted) {
+        const held = await deps.runs.runHeld(runId);
+        if (!held.ok) throw new Error("Whether AI work is paused couldn't be read.");
+        if (held.value) stopFromOutside(live, held.value);
+      }
+      if (live.stop === "pause" || live.stop === "suspended") {
+        // Nothing is copied, nothing is run and nothing is kept, as for a live run that is paused.
+        queue({ status: "cancelled", outcome: STOPPED_OUTCOME[live.stop] });
+        return;
+      }
+    }
     const files = await deps.checks.projectFiles(person.orgId, r.task.projectId);
     const contents = await deps.checks.fileContents(person.orgId, r.task.projectId, files);
     await fs.mkdir(dir, { recursive: true });
@@ -384,19 +512,46 @@ async function execute(
       r.mode === "sandboxed" ? "disk" : "patch",
       files.map((f) => ({ path: f.path, revision: f.revision, sha256: f.sha256 })),
     );
-    event({ kind: "note", text: `Copied ${files.length - skipped.length} files into the run's working folder.` });
+    // Taken up again (stage 357, ADR 0359): the run's earlier changes go back into the working copy, where they still fit
+    // the project as it is now. A file somebody changed in the meantime keeps their version.
+    let carriedOver: string | undefined;
+    if (r.resume) {
+      const fit = fitCarried(r.resume.changes, new Map(files.map((f) => [f.path, f.revision])));
+      const kept: CarriedChange[] = [];
+      const unwritten: string[] = [];
+      for (const c of fit.keep) {
+        try {
+          await workspace.write(c.path, c.content, c.reason);
+          kept.push(c);
+        } catch (e) {
+          // The file already reads this way: nothing to put back, and nothing lost.
+          if (!(e instanceof WorkspaceError && e.code === "NO_CHANGE")) unwritten.push(c.path);
+        }
+      }
+      // A run that is only being kept (cut off too often) is not carrying on, so it doesn't say that it is. It does say
+      // which of its changes could not be kept: they are not in the change it ends with.
+      const notKept = notKeptNote(fit.dropped, unwritten);
+      if (!r.resume.keepOnly) event({ kind: "note", text: resumedNote(kept.map((c) => c.path), fit.dropped, unwritten) });
+      else if (notKept) event({ kind: "note", text: notKept });
+      carriedOver = carriedBrief(kept, fit.dropped, r.resume.earlier);
+    } else {
+      event({ kind: "note", text: `Copied ${files.length - skipped.length} files into the run's working folder.` });
+    }
     // The skills chosen for this build, then the project's own (.farbaek/skills or .claude/skills), said out loud.
     // A project skill applies only in the version a person approved; new or changed ones wait (ADR 0043).
     const { use: pinned, held } = splitByPins(files, await deps.skillPins(person.orgId, r.task.projectId));
     const skills = [...r.skills, ...projectSkills(pinned.flatMap((f) => (contents.has(f.path) ? [{ path: f.path, content: contents.get(f.path)! }] : [])))];
     const heldNote = heldSkillsNote(held);
-    if (heldNote) event({ kind: "note", text: heldNote });
-    if (skills.length) event({ kind: "note", text: `Building to the Farbaek Studio standard on the Studio kit${r.kitTier === "pro" ? " with Studio kit Pro" : ""}, with these skills: ${skills.map((s) => (s.source === "project" ? `${s.name} (this project's)` : "label" in s ? String(s.label) : s.name)).join(", ")}.` });
+    // Said once, when the run began: a run taken up again doesn't say it twice.
+    if (heldNote && !r.resume) event({ kind: "note", text: heldNote });
+    if (skills.length && !r.resume) event({ kind: "note", text: `Building to the Farbaek Studio standard on the Studio kit${r.kitTier === "pro" ? " with Studio kit Pro" : ""}, with these skills: ${skills.map((s) => (s.source === "project" ? `${s.name} (this project's)` : "label" in s ? String(s.label) : s.name)).join(", ")}.` });
 
     let commands: CommandRunner | null = null;
-    if (r.mode === "sandboxed") {
+    // A run that is only being kept runs nothing, so it needs no test space.
+    if (r.mode === "sandboxed" && !r.resume?.keepOnly) {
       const box = await deps.sandbox({
         runId,
+        ...(r.resume ? { attempt: r.resume.attempt } : {}),
         taskTitle: r.task.title,
         projectId: r.task.projectId,
         taskId: r.task.id,
@@ -417,8 +572,53 @@ async function execute(
     }
 
     // What the run's settled steps have cost so far; refused steps were refunded and cost nothing.
-    let spentUnits = 0;
+    let spentUnits = r.resume?.spentUnits ?? 0;
     const startedAt = Date.now();
+    /** What the run has used in all, before the restart and since, for the change it ends with. */
+    const usedInAll = (report: RunReport) => ({ inputTokens: (r.resume?.inputTokens ?? 0) + report.usage.inputTokens, outputTokens: (r.resume?.outputTokens ?? 0) + report.usage.outputTokens });
+    /**
+     * Writes down where the run stands, for the server that starts next (stage 357, ADR 0359), and leaves it live. False
+     * when it can't be: a store without checkpoints, a database before migration v111, work too large for one, or the
+     * database refusing (a pause, a suspension). The caller then keeps the work the older way, as a partial change.
+     */
+    const handOn = async (changes: readonly { path: string; kind: "create" | "edit"; baseRevision: number; content: string; reason: string }[]): Promise<boolean> => {
+      if (!deps.runs.saveCheckpoint) return false;
+      const built = buildCheckpoint({
+        changes: changes.map((c) => ({ path: c.path, kind: c.kind, baseRevision: c.baseRevision, content: c.content, reason: c.reason.slice(0, 2_000) })),
+        // Not read yet: what went with the step that was cut off, then what was still waiting. No more can arrive: a
+        // run that is being put down takes no message.
+        messages: [...taken, ...live.messages],
+        earlier: read,
+        spentUnits,
+        workedMs: (r.resume?.workedMs ?? 0) + (Date.now() - startedAt),
+        skills: r.skills.map((s) => s.id),
+        kitTier: r.kitTier,
+        designPass: r.designPass,
+        theme: r.theme,
+      });
+      if (!built.ok) {
+        log("warn", "cloud_run.checkpoint_not_built", { run: runId, why: built.why });
+        return false;
+      }
+      // No removal of an older checkpoint may land after this save.
+      clearInterval(heartbeat);
+      await settling;
+      const wasSettled = checkpointSettled;
+      checkpointSettled = true;
+      // What the run has said so far goes first, so the status the save sets is the last word.
+      await flush();
+      const saved = await deps.runs.saveCheckpoint(runId, built.checkpoint).catch(() => null);
+      if (!saved?.ok) {
+        checkpointSettled = wasSettled;
+        log("warn", "cloud_run.checkpoint_not_saved", { run: runId, error: saved ? saved.error.slice(0, 200) : "threw" });
+        return false;
+      }
+      // The messages it had not read went with the checkpoint: they are not lost, and are not said to be.
+      taken = [];
+      live.messages.splice(0);
+      leftLive = true;
+      return true;
+    };
     const step = async (request: ModelStepRequest, signal?: AbortSignal): Promise<ModelStepReply> => {
       const budget = r.capUnits === null ? {} : { remainingUnits: Math.max(0, r.capUnits - spentUnits) };
       // The run's own lease (ADR 0117): this task's project and Farbaek's AI, for as long as a run can last.
@@ -446,6 +646,11 @@ async function execute(
 
     const onEvent = (e: RunEvent) => {
       if (e.type === "model") {
+        // The step came back: what the person said went with it and has been read.
+        if (taken.length > 0) {
+          read.push(...taken);
+          taken = [];
+        }
         queue({ model: e.model, addSteps: 1, addInputTokens: e.usage.inputTokens, addOutputTokens: e.usage.outputTokens });
         if (e.text.trim()) event({ kind: "model", text: e.text, model: e.model, tokens: e.usage.inputTokens + e.usage.outputTokens });
       } else if (e.type === "tool") {
@@ -455,46 +660,71 @@ async function execute(
 
     // What Farbaek knows about the task, with each fact's status, so the agent doesn't take a stale or missing one as given.
     const passport = deps.context ? await deps.context(person.orgId, r.task.id).catch(() => null) : null;
-    const report = await runAgent({
-      runId,
-      task: { id: r.task.id, title: r.task.title, contractVersion: r.contract.version, contract: r.contract.body, ...(passport ? { context: passportBrief(passport, 30) } : {}) },
-      mode: commands ? "sandboxed_autopilot" : "review_only",
-      sandboxVerified: commands !== null,
-      model,
-      workspace,
-      commands,
-      signal: live.controller.signal,
-      limits: { maxWallMs: CLOUD_RUN_MAX_MINUTES * 60_000 },
-      onEvent,
-      takeMessages: () => live.messages.splice(0),
-      skills,
-      kitTier: r.kitTier,
-      theme: r.theme,
-      approve: (request, signal) =>
-        new Promise<ApprovalAnswer>((resolve) => {
-          live.approvals.set(request.id, { resolve, bindingHash: request.bindingHash });
-          event({ kind: "approval", requestId: request.id, display: request.display, risk: request.risk, reason: request.reason, why: request.why, bindingHash: request.bindingHash });
-          queue({ status: "waiting" });
-          void flush();
-          signal?.addEventListener(
-            "abort",
-            () => {
+    let report: RunReport;
+    if (r.resume?.keepOnly) {
+      // Cut off too often to ask for more (ADR 0359): no model step. What was carried is kept below as a partial change,
+      // unless the person stopped the run, or a pause or a suspension landed, while it was being put together: those
+      // keep nothing, here as anywhere.
+      const keepsNothing = live.cancelled === true || live.stop === "pause" || live.stop === "suspended";
+      report = { outcome: keepsNothing ? { kind: "cancelled" } : { kind: "limit", detail: r.resume.keepOnly }, steps: 0, usage: { inputTokens: 0, outputTokens: 0 }, model: "auto" };
+    } else {
+      if (r.resume) {
+        // This server was told to stop while the run was being set up: put it down again for the next one.
+        if (lifecycle.stopping && !live.controller.signal.aborted) stopFromOutside(live, "restart");
+        if (!live.controller.signal.aborted) {
+          // Going again. From here it is an ordinary live run, and its old checkpoint must not start it a second time.
+          await flush();
+          goingAgain = true;
+          live.going = true;
+          await settleCheckpoint();
+        }
+      }
+      report = await runAgent({
+        runId,
+        task: { id: r.task.id, title: r.task.title, contractVersion: r.contract.version, contract: r.contract.body, ...(passport ? { context: passportBrief(passport, 30) } : {}) },
+        mode: commands ? "sandboxed_autopilot" : "review_only",
+        sandboxVerified: commands !== null,
+        model,
+        workspace,
+        commands,
+        signal: live.controller.signal,
+        // A run taken up again has the room that was left, with a floor so it can still finish properly.
+        limits: r.resume
+          ? remainingLimits({ steps: r.resume.steps, tokens: r.resume.inputTokens + r.resume.outputTokens, workedMs: r.resume.workedMs }, { ...DEFAULT_RUN_LIMITS, maxWallMs: CLOUD_RUN_MAX_MINUTES * 60_000 })
+          : { maxWallMs: CLOUD_RUN_MAX_MINUTES * 60_000 },
+        ...(carriedOver ? { carriedOver } : {}),
+        onEvent,
+        takeMessages: () => (taken = live.messages.splice(0)),
+        skills,
+        kitTier: r.kitTier,
+        theme: r.theme,
+        approve: (request, signal) =>
+          new Promise<ApprovalAnswer>((resolve) => {
+            live.approvals.set(request.id, { resolve, bindingHash: request.bindingHash });
+            event({ kind: "approval", requestId: request.id, display: request.display, risk: request.risk, reason: request.reason, why: request.why, bindingHash: request.bindingHash });
+            queue({ status: "waiting" });
+            void flush();
+            signal?.addEventListener(
+              "abort",
+              () => {
+                live.approvals.delete(request.id);
+                resolve({ approved: false });
+              },
+              { once: true },
+            );
+            // The stop landed while the request was being put together: the listener above will never hear it.
+            if (signal?.aborted) {
               live.approvals.delete(request.id);
               resolve({ approved: false });
-            },
-            { once: true },
-          );
-          // The stop landed while the request was being put together: the listener above will never hear it.
-          if (signal?.aborted) {
-            live.approvals.delete(request.id);
-            resolve({ approved: false });
-          }
-        }).then((answer) => {
-          event({ kind: "note", text: answer.approved ? "Approved: the command ran." : "Declined: the command didn't run." });
-          queue({ status: "working" });
-          return answer;
-        }),
-    });
+            }
+          }).then((answer) => {
+            // A run stopped while it waited was not declined by anybody, and doesn't say it was.
+            event({ kind: "note", text: answer.approved ? "Approved: the command ran." : live.controller.signal.aborted ? "The command didn't run: the run stopped before anyone answered." : "Declined: the command didn't run." });
+            queue({ status: "working" });
+            return answer;
+          }),
+      });
+    }
 
     const o = report.outcome;
     if (o.kind === "finished") {
@@ -511,7 +741,7 @@ async function execute(
           plan: { summary: o.finish.summary, steps: o.finish.steps, risks: o.finish.risks, checks: o.finish.checks },
           changes: changes.slice(0, 30).map((c) => ({ path: c.path, kind: c.kind, baseRevision: c.baseRevision, content: c.content, reason: c.reason })),
           notProposed: [...skipped.map((s) => ({ path: s.path, reason: `Not copied into the run: ${s.reason}` })), ...notProposed].slice(0, 100),
-          usage: { model: report.model === "auto" ? "farbaek-gateway" : report.model, inputTokens: report.usage.inputTokens, outputTokens: report.usage.outputTokens },
+          usage: { model: report.model === "auto" ? "farbaek-gateway" : report.model, ...usedInAll(report) },
           mode: commands ? "sandboxed_autopilot" : "review_only",
         }, policyContext);
         if (!prepared.ok) {
@@ -558,15 +788,36 @@ async function execute(
           }
         }
       }
-    } else if (o.kind === "limit" || (o.kind === "cancelled" && live.stop === "restart")) {
-      // Stopped by the run's cap or a fixed limit, or by the server stopping under it (stage 291, ADR 0299): keep the work
-      // so far as a partial proposal, the checkpoint to carry on from. It is not applied: a person reviews it.
+    } else if (o.kind === "limit" || (o.kind === "cancelled" && live.stop === "restart" && !live.cancelled)) {
+      // Stopped by the run's cap or a fixed limit, or by the server stopping under it. A server stopping under it writes
+      // down where it stood, and the next server carries the same run on (stage 357, ADR 0359). Otherwise, and whenever
+      // that can't be written down, the work so far is kept as a partial proposal (stage 291, ADR 0299). It is not
+      // applied: a person reviews it.
       const restarted = o.kind !== "limit";
+      // Cut off by restarts, whether this one or too many before it: an interruption, not the run's own failure.
+      const cutOff = restarted || Boolean(r.resume?.keepOnly);
       const { changes, notProposed } = await workspace.changes();
       const why = o.kind === "limit" ? o.detail.replace(/\s+$/, "") : RESTART_WHY;
-      if (changes.length === 0) {
-        // Nothing to keep. A limit is the run's own end. A restart is an interruption, and says what to do next.
-        queue(restarted ? { status: "interrupted", outcome: `${why} The agent hadn't changed any files yet, so there was no work to keep. Start the run again.` } : { status: "failed", outcome: `${why} The agent hadn't changed any files yet.` });
+      if (restarted && (await handOn(changes))) {
+        // Left live, with nothing suggested, settled or emailed: the run has not ended. Unless the person stopped it
+        // while it was being written down, or a pause or a suspension landed then: either ends it here, and what was
+        // just written goes, so the next server has nothing of it to carry on.
+        if (live.cancelled || live.stop === "pause" || live.stop === "suspended") {
+          leftLive = false;
+          checkpointSettled = false;
+          queue({ status: "cancelled", outcome: live.cancelled ? "Cancelled. Nothing was suggested." : STOPPED_OUTCOME[live.stop === "suspended" ? "suspended" : "pause"] });
+        } else {
+          event({ kind: "note", text: CARRY_ON_NOTE });
+        }
+      } else if (changes.length === 0) {
+        // Nothing to keep. A limit is the run's own end. A restart is an interruption, and says what to do next. A run
+        // that had changed files before it was last cut off, none of which could be put back, doesn't say it had not.
+        const hadWork = (r.resume?.changes.length ?? 0) > 0;
+        queue(
+          cutOff
+            ? { status: "interrupted", outcome: hadWork ? `${why} Nothing it had changed was left to keep. Start the run again.` : `${why} The agent hadn't changed any files yet, so there was no work to keep. Start the run again.` }
+            : { status: "failed", outcome: `${why} The agent hadn't changed any files yet.` },
+        );
       } else {
         const prepared = await prepareAgentProposal(deps.checks, person, { kind: "run", runId }, r.task.id, {
           contractVersion: r.contract.version,
@@ -579,7 +830,7 @@ async function execute(
           },
           changes: changes.slice(0, 30).map((c) => ({ path: c.path, kind: c.kind, baseRevision: c.baseRevision, content: c.content, reason: c.reason })),
           notProposed: [...skipped.map((s) => ({ path: s.path, reason: `Not copied into the run: ${s.reason}` })), ...notProposed].slice(0, 100),
-          usage: { model: report.model === "auto" ? "farbaek-gateway" : report.model, inputTokens: report.usage.inputTokens, outputTokens: report.usage.outputTokens },
+          usage: { model: report.model === "auto" ? "farbaek-gateway" : report.model, ...usedInAll(report) },
           mode: commands ? "sandboxed_autopilot" : "review_only",
         });
         const created = prepared.ok ? (await flush(), await deps.runs.createRunProposal(runId, prepared.value.input)) : null;
@@ -592,7 +843,7 @@ async function execute(
               : `${why} The work so far is waiting for your review as a partial change: apply it and choose Keep going to carry on.`,
           });
         } else {
-          queue({ status: restarted ? "interrupted" : "failed", outcome: `${why} The work so far couldn't be kept as a change.` });
+          queue({ status: cutOff ? "interrupted" : "failed", outcome: `${why} The work so far couldn't be kept as a change.` });
         }
       }
     } else if (o.kind === "cancelled") {
@@ -603,18 +854,39 @@ async function execute(
     }
   } catch (e) {
     log("error", "cloud_run.failed", { run: runId, error: e instanceof Error ? e.message : String(e) });
-    queue({ status: "failed", outcome: "The run stopped because of an error on Farbaek's side. Nothing was suggested." });
+    if (r.resume && !goingAgain && !over) {
+      // Taken up, and it never got going (a read failed, say). Its checkpoint is untouched, so the run is not ended for
+      // that: it is handed out again when its lease is over, and the database ends one that keeps failing.
+      leftLive = true;
+      // What the person sent while it was being put together is not in its checkpoint: said, so they can send it again.
+      const fresh = Math.max(0, live.messages.length - r.resume.unread);
+      event({
+        kind: "note",
+        text: `Farbaek couldn't carry this run on just now. It will try again within a quarter of an hour.${fresh > 0 ? ` It didn't keep your last ${fresh === 1 ? "message" : `${fresh} messages`}: send ${fresh === 1 ? "it" : "them"} again once the run is going.` : ""}`,
+      });
+    } else {
+      queue({ status: "failed", outcome: "The run stopped because of an error on Farbaek's side. Nothing was suggested." });
+    }
   } finally {
     clearInterval(timer);
     clearInterval(heartbeat);
     for (const p of live.approvals.values()) p.resolve({ approved: false });
     registry.delete(runId);
-    // Messages that came after the agent's last step were shown as sent; say plainly that it didn't read them.
-    if (live.messages.length > 0) {
-      const n = live.messages.splice(0).length;
+    // Left for a server to take up: its unread messages are in its checkpoint, not lost.
+    if (leftLive) {
+      taken = [];
+      live.messages.splice(0);
+    }
+    // Messages that came after the agent's last step, or went with a step that never came back, were shown as sent;
+    // say plainly that it didn't read them.
+    if (taken.length + live.messages.length > 0) {
+      const n = taken.length + live.messages.splice(0).length;
       event({ kind: "note", text: `The run ended before the agent read your last ${n === 1 ? "message" : `${n} messages`}, so ${n === 1 ? "it wasn't" : "they weren't"} used. Send it again under Keep going.` });
     }
     await flush().catch(() => undefined);
+    // A run taken up again that ended before it got going (a pause landed, or it was kept as a partial change): its
+    // checkpoint has nothing left to carry on.
+    if (over && !leftLive) await settleCheckpoint();
     if (stopSandbox) await stopSandbox().catch(() => undefined);
     if (ended && deps.notify) {
       const end: { status: "finished" | "failed" | "cancelled"; outcome: string } = ended;
@@ -623,4 +895,118 @@ async function execute(
     if (over && deps.afterRun) await deps.afterRun(r.task.id).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => undefined);
   }
+}
+
+export type ResumeResult = "resumed" | "kept" | "ended" | "skipped";
+
+/**
+ * Takes up a run a stopped server left for the next one (stage 357, ADR 0359). Everything is checked again, from the
+ * database as it is now, before a single step: the person may still run builds here, the task still waits on this run,
+ * its plan is the one the run was started on, and its project is not archived. `person` is the one who started the
+ * run, read fresh by the caller: their role today, and what an owner has turned off for them since.
+ *
+ * "resumed": going again here, as the same run. "kept": cut off too often to go again, so what it had is being kept
+ * as a partial change. "ended": it may not carry on, and has been ended with nothing suggested. "skipped": not for
+ * this server now.
+ */
+export async function resumeCloudRun(deps: ExecutorDeps, input: { claimed: ClaimedCheckpoint; person: RunPerson }): Promise<ResumeResult> {
+  const { claimed: c, person } = input;
+  /** Hands the checkpoint back at once, without waiting for its lease, for the server that can take it. */
+  const release = async () => {
+    if (c.checkpoint && deps.runs.saveCheckpoint) await deps.runs.saveCheckpoint(c.runId, c.checkpoint).catch(() => undefined);
+  };
+  if (person.orgId !== c.orgId || person.userId !== c.startedBy) return "skipped";
+  if (lifecycle.stopping) {
+    await release();
+    return "skipped";
+  }
+  const already = registry.get(c.runId);
+  if (already) {
+    // Already here. If it is working again, this checkpoint is a leftover and must not start the run a second time. If
+    // it is still being put together, the checkpoint is all there is of it until it gets going: it is left alone.
+    if (already.going) await deps.runs.settleCheckpoint?.(c.runId).catch(() => undefined);
+    return "skipped";
+  }
+  const task = await deps.checks.loadTask(c.orgId, c.taskId);
+  const contract = task ? await deps.checks.approvedContract(c.orgId, task.id) : null;
+  const project = task ? await deps.checks.project(c.orgId, task.projectId) : null;
+  const decision = decideResume({
+    held: c.held,
+    personMayRun: CONTRIBUTOR_ROLES.includes(person.role) && requirePermission(person.role, person.permissions, "run_agents").ok,
+    taskReady: task !== null && task.state === "CONTRACT_APPROVED" && project !== null,
+    samePlan: contract !== null && contract.version === c.contractVersion && contract.sha256 === c.contractSha256,
+    projectArchived: project?.archived === true,
+    attempt: c.attempt,
+    readable: c.checkpoint !== null,
+  });
+  if (decision.kind === "end") {
+    await endCheckpointedRun(deps, c, task?.title ?? null, decision);
+    return "ended";
+  }
+  // The rules only say "resume" or "keep" once all of these are there; this is for the type checker.
+  if (!task || !contract || !c.checkpoint) return "skipped";
+  // Without a model there is nothing to carry on with: only keeping is possible.
+  if (decision.kind === "resume" && deps.noModel) return "skipped";
+  // The reads above took a moment: the server may have been told to stop, or the run taken up, in that time.
+  if (lifecycle.stopping) {
+    await release();
+    return "skipped";
+  }
+  if (registry.has(c.runId)) return "skipped";
+
+  const checkpoint = c.checkpoint;
+  const live: LiveRun = { orgId: c.orgId, startedBy: c.startedBy, controller: new AbortController(), approvals: new Map(), messages: [...checkpoint.messages] };
+  registry.set(c.runId, live);
+  const done = execute(deps, {
+    runId: c.runId,
+    person,
+    task: { id: task.id, title: task.title, projectId: task.projectId },
+    contract,
+    effort: c.effort,
+    mode: c.mode,
+    live,
+    skills: [...new Set(checkpoint.skills)].flatMap((id) => getBuiltInSkill(id) ?? []),
+    capUnits: c.capUnits,
+    kitTier: checkpoint.kitTier,
+    designPass: checkpoint.designPass,
+    theme: checkpoint.theme,
+    resume: {
+      changes: checkpoint.changes,
+      spentUnits: checkpoint.spentUnits,
+      workedMs: checkpoint.workedMs,
+      steps: c.steps,
+      inputTokens: c.inputTokens,
+      outputTokens: c.outputTokens,
+      attempt: c.attempt,
+      earlier: checkpoint.earlier,
+      unread: checkpoint.messages.length,
+      ...(decision.kind === "keep" ? { keepOnly: decision.why } : {}),
+    },
+  }).catch((e) => {
+    log("error", "cloud_run.crashed", { run: c.runId, error: e instanceof Error ? e.message : String(e) });
+  });
+  endings.add(done);
+  void done.finally(() => endings.delete(done));
+  return decision.kind === "keep" ? "kept" : "resumed";
+}
+
+/**
+ * Ends a run that was waiting to be taken up and may not carry on (stage 357, ADR 0359): nothing is suggested, and its
+ * checkpoint goes. Needs no model and no sandbox, so a pause or a suspension can be honoured with nothing else working.
+ * `member`: the person who started the run still belongs to its workspace. Someone who has left is never written to.
+ */
+export async function endCheckpointedRun(deps: Pick<ExecutorDeps, "runs" | "notify" | "afterRun">, c: ClaimedCheckpoint, taskTitle: string | null, decision: Extract<ResumeDecision, { kind: "end" }>, member = true): Promise<void> {
+  const written = await deps.runs.update(c.runId, { status: decision.status, outcome: decision.outcome, events: [boundEvent({ kind: "note", text: decision.outcome })] });
+  if (!written.ok) {
+    // Left as it is: its lease runs out and it is handed out again. A checkpoint whose run has ended is removed then.
+    log("warn", "cloud_run.resume_end_failed", { run: c.runId, error: written.error.slice(0, 200) });
+    return;
+  }
+  await deps.runs.settleCheckpoint?.(c.runId).catch(() => undefined);
+  // A pause or a suspension is told to the person, as it is for a run that was live. Someone who is no longer a member
+  // is not written to, whatever else is true of the workspace: the email names the task.
+  if (member && c.held && decision.status === "cancelled" && deps.notify) {
+    await deps.notify.buildFinished({ userId: c.startedBy, taskId: c.taskId, taskTitle: taskTitle ?? "Task", status: "cancelled", outcome: decision.outcome }).catch(() => undefined);
+  }
+  if (deps.afterRun) await deps.afterRun(c.taskId).catch(() => undefined);
 }

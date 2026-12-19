@@ -50,16 +50,19 @@ async function freshAccessToken(): Promise<string | null> {
  * `system`: a run started by the server rather than a page (a governed workflow's step, ADR 0092). It has no
  * session, so the sandbox acts for the person through the server's client, scoped to their workspace by the
  * sandbox service as other background work is.
+ *
+ * `withoutModel`: for a run that is only having its work kept after a restart (ADR 0359). Nothing is asked of a
+ * model, so Farbaek's AI being unreachable can't stand in the way of keeping the work.
  */
-export async function cloudRunDeps(person: { orgId: string; userId: string; role: OrgRole }, options: { system?: boolean; accessToken?: string } = {}): Promise<CloudRunWiring> {
+export async function cloudRunDeps(person: { orgId: string; userId: string; role: OrgRole }, options: { system?: boolean; accessToken?: string; withoutModel?: boolean } = {}): Promise<CloudRunWiring> {
   const admin = createSupabaseAdminClient();
   const config = readSupabaseConfig();
   if (!admin || !config) return { ok: false, reason: "Accounts aren't configured on this server." };
 
   const agentStore = createSupabaseAgentStore(admin);
   // The workspace's own AI key when it has one (ADR 0125); otherwise Farbaek's, which must be Claude.
-  const ai = await aiForWorkspace(person.orgId, { ...agentStore, ...createServerUsageDeps(admin) }, { timeout: 600_000, claudeOnly: "Cloud runs" });
-  if ("error" in ai) return { ok: false, reason: ai.error };
+  const ai = options.withoutModel ? null : await aiForWorkspace(person.orgId, { ...agentStore, ...createServerUsageDeps(admin) }, { timeout: 600_000, claudeOnly: "Cloud runs" });
+  if (ai && "error" in ai) return { ok: false, reason: ai.error };
   const sandboxed = sandboxExecutionMode().mode === "sandboxed";
   // A phone passes its own token (ADR 0110), checked to outlast the run; a page's session is refreshed for it.
   const token = sandboxed && !options.system ? (options.accessToken ?? (await freshAccessToken())) : null;
@@ -68,7 +71,22 @@ export async function cloudRunDeps(person: { orgId: string; userId: string; role
   const deps: ExecutorDeps = {
     runs: createSupabaseRunStore(admin),
     checks: agentStore,
-    gateway: { deps: ai.deps, model: createAnthropicGatewayModel(ai.client) },
+    ...(ai
+      ? { gateway: { deps: ai.deps, model: createAnthropicGatewayModel(ai.client) } }
+      : {
+          noModel: true,
+          // Never reached: the executor asks no step of a run put together without a model. If one were ever asked, it
+          // is refused twice over: nothing is let through the rate limit, and the model itself only throws.
+          gateway: {
+            deps: { ...agentStore, ...createServerUsageDeps(admin), rateLimit: async () => false },
+            model: {
+              family: "anthropic" as const,
+              call: async () => {
+                throw new Error("This run was put together without a model.");
+              },
+            },
+          },
+        }),
     sandboxAvailable: () => canSandbox,
     // Tells the person who started the run when it ends (ADR 0060); null while email is off.
     notify: serverNotifier(),
@@ -110,7 +128,9 @@ export async function cloudRunDeps(person: { orgId: string; userId: string; role
           taskId: input.taskId,
           include: [],
         },
-        `run:${input.runId}`,
+        // A run taken up after a restart gets a test space of its own (ADR 0359): the same key would hand back the one
+        // its first server stopped.
+        input.attempt ? `run:${input.runId}:r${input.attempt}` : `run:${input.runId}`,
       );
       if (!created.ok) return { error: created.message };
       const sessionId = created.value.sessionId;

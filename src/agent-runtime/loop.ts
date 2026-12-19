@@ -104,6 +104,11 @@ export interface RunInput {
   theme?: SiteTheme;
   /** Tools from MCP servers the person added (ADR 0148). Offered outside Review Only; every call waits for the person. */
   external?: ExternalTools;
+  /**
+   * For a run taken up again after its server restarted (ADR 0359): a record of what the working copy already holds,
+   * said after the task in the opening message. Data about the run, never instructions from anyone.
+   */
+  carriedOver?: string;
   onEvent?(event: RunEvent): void;
   limits?: Partial<RunLimits>;
   signal?: AbortSignal;
@@ -152,7 +157,7 @@ export function agentSystemPrompt(mode: AgentMode, commands: RunnerLocation | nu
   return sections.join("\n\n");
 }
 
-export function openingMessage(input: Pick<RunInput, "task" | "mode" | "workspace">): string {
+export function openingMessage(input: Pick<RunInput, "task" | "mode" | "workspace" | "carriedOver">): string {
   const files = input.workspace.files();
   const data = {
     task: { title: input.task.title },
@@ -162,7 +167,8 @@ export function openingMessage(input: Pick<RunInput, "task" | "mode" | "workspac
     files: files.slice(0, MAX_LISTED_FILES),
     ...(files.length > MAX_LISTED_FILES ? { moreFiles: files.length - MAX_LISTED_FILES } : {}),
   };
-  return `The task, its approved contract and the project's files, as JSON data:\n${JSON.stringify(data, null, 2)}`;
+  const opening = `The task, its approved contract and the project's files, as JSON data:\n${JSON.stringify(data, null, 2)}`;
+  return input.carriedOver ? `${opening}\n\n${input.carriedOver}` : opening;
 }
 
 function target(call: ToolCall): string {
