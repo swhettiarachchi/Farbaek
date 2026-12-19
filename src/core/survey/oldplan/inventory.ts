@@ -5,6 +5,7 @@
  */
 import { fold, getPath, isoDateOf, lotWordOff, placeSources, type AcceptedItem } from "../ai-draft";
 import { emptySheetFields, READ_SOURCES_MAX, type ReadSource, type SurveyDocument } from "../document";
+import { numberSaid } from "./figures";
 import { LINES_MAX, LINE_KEYS_MAX, LINE_WORDS_MAX, OWN_FACTS, TIMES_MAX, type InventoryOutput, type LineKind, type OwnFacts, type PlanAs, type ReadLine } from "./lines";
 
 /**
@@ -144,9 +145,9 @@ export function withInventory(result: { document: SurveyDocument; accepted: read
         over += 1;
         continue;
       }
-      const file = Number.parseInt(raw.file, 10);
+      const file = numberSaid(raw.file);
       const placed = Number.isInteger(file) && file >= 1 && file <= sent.length ? (listed.place[file - 1] ?? -1) : -1;
-      const page = Number.parseInt(raw.page, 10);
+      const page = numberSaid(raw.page);
       const pages = placed >= 0 ? sent[file - 1]!.pages : 1;
       const line: ReadLine = {
         id: `t${next++}`,

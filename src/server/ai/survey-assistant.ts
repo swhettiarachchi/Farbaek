@@ -4,7 +4,8 @@
  * and name is a quote of the surveyor's own words, which code reads and checks (check.ts) before anything is shown. It never sees a
  * coordinate, a distance or an area. Its answer is untrusted, like every model answer in Farbaek.
  *
- * Fast on purpose: the fast tier at low effort, one request per instruction, no tool loop, and the long prompt cached.
+ * Quick on purpose: low effort, one request per instruction, no tool loop, and the long prompt cached. The model is Survey Studio's one
+ * model (ADR 0376), which thinks before it answers, so the answer's limit has room for that.
  */
 import Anthropic from "@anthropic-ai/sdk";
 import type { AssistOutput } from "@/core/survey/assistant/ops";
@@ -84,7 +85,8 @@ export interface SurveyAssistant {
   turn(request: AssistRequest, signal?: AbortSignal): Promise<SurveyAssistOutcome>;
 }
 
-export const SURVEY_ASSIST_MAX_OUTPUT_TOKENS = 2_000;
+/** The answer's limit with the model's thinking counted in it: an instruction takes 100 to 300 tokens, and a long one with several changes must not be cut off. */
+export const SURVEY_ASSIST_MAX_OUTPUT_TOKENS = 4_000;
 
 export const surveyAssistMessage = (request: AssistRequest): string => JSON.stringify(request);
 
@@ -99,6 +101,7 @@ export function createAnthropicSurveyAssistant(options: { model: string; client?
           {
             model: options.model,
             max_tokens: SURVEY_ASSIST_MAX_OUTPUT_TOKENS,
+            thinking: { type: "adaptive" },
             output_config: { effort: "low", format: answerFormat(AssistWireSchema) },
             // The prompt is the same for every turn: cached, so a turn pays for its own words and plan only.
             system: [{ type: "text", text: SURVEY_ASSIST_PROMPT, cache_control: { type: "ephemeral" } }],

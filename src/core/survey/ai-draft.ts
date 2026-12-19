@@ -24,7 +24,7 @@ import { z } from "zod";
 import { DEFAULT_STATEMENT, READ_SOURCES_MAX, READ_TRACE_MAX, type ReadSource, DETAIL_SIDES, emptySheetFields, legIndex, pruneProvenance, type Adjoining, type Lot, type ProvenanceSource, type Road, type SurveyDocument } from "./document";
 import { computeParcel, type SurveyPoint } from "./parcel";
 import { PLACED_KINDS, placeDetails, type PlacedDetail } from "./autosurvey/details-placement";
-import { CLARITY, PAGE_PARTS, type Clarity, type PagePart } from "./oldplan/figures";
+import { CLARITY, numberSaid, PAGE_PARTS, type Clarity, type PagePart } from "./oldplan/figures";
 
 /**
  * Where on the scans the reader saw an item (stage 360, ADR 0367): asked of a photo read only, and optional, so an answer without
@@ -705,9 +705,9 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
   const seenAt = new Map<string, ItemSource>();
   const sent = input.sources?.length ?? 0;
   const seen = (key: string, at: { file?: string | undefined; page?: string | undefined; part?: PagePart | undefined; clear?: Clarity | undefined }) => {
-    const file = Number.parseInt(at.file ?? "", 10);
+    const file = numberSaid(at.file);
     if (fromBrief || !Number.isInteger(file) || file < 1 || file > sent) return;
-    const page = Number.parseInt(at.page ?? "", 10);
+    const page = numberSaid(at.page);
     const pages = input.sources![file - 1]!.pages;
     seenAt.set(key, { file, page: Number.isInteger(page) && page >= 1 && page <= pages ? page : 1, part: at.part ?? "whole", clear: at.clear ?? "partly" });
   };

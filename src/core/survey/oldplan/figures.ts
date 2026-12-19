@@ -29,6 +29,15 @@ import { FIELDBOOK_HEADER } from "../import/fieldbook";
 export const PAGE_PARTS = ["top_left", "top", "top_right", "left", "middle", "right", "bottom_left", "bottom", "bottom_right", "whole"] as const;
 export type PagePart = (typeof PAGE_PARTS)[number];
 
+/**
+ * Which file or page the reader says it read from: "1", or with its word as some models write it ("File 1", "page 2"). NaN when it names
+ * none, or when the number is part of a longer one, such as a file's own name. Only a pointer to look at, never a figure of the plan.
+ */
+export function numberSaid(said: string | undefined): number {
+  const m = /^\s*(?:(?:file|scan|photo|image|page)\b[\s#:.]*)?(\d{1,3})(?!\d)/i.exec(said ?? "");
+  return m ? Number(m[1]) : Number.NaN;
+}
+
 /** How well the reader could see what it copied, in its own judgement. It can only lower trust, never raise it. */
 export const CLARITY = ["clear", "partly", "unclear"] as const;
 export type Clarity = (typeof CLARITY)[number];
@@ -288,8 +297,8 @@ function sameDistance(a: string, b: string): boolean {
 
 const worse = (a: Clarity, b: Clarity): Clarity => (CLARITY.indexOf(a) >= CLARITY.indexOf(b) ? a : b);
 const positive = (s: string, max: number): number => {
-  const n = Number.parseInt(s, 10);
-  return Number.isInteger(n) && n >= 1 ? Math.min(n, max) : 1;
+  const n = numberSaid(s);
+  return n >= 1 ? Math.min(n, max) : 1;
 };
 
 export interface MergedFigures {

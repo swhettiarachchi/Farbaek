@@ -1,5 +1,5 @@
 import { isFreeWhileTesting, type ButtonOperation } from "@/config/usage";
-import { routeModel } from "@/server/ai/routing";
+import { routeModel, surveyModel } from "@/server/ai/routing";
 import { usagePeriod, type BillingPeriod } from "@/core/billing/usage";
 import { meterState, percentUsed, type UsageMeter } from "@/core/billing/usage-view";
 import { walletView, type WalletView } from "@/core/billing/wallet";
@@ -97,11 +97,9 @@ export async function loadAiAvailability(ctx: AppContext, ws: WorkspaceSummary, 
       const choice = routeModel({ plan: ws.plan, family: "anthropic", step: "write", effort: "balanced" });
       needs = typicalUnits(operation, choice.model, FAILURE_TEST_MAX_OUTPUT_TOKENS);
     } else if (operation === "survey_assist") {
-      const choice = routeModel({ plan: ws.plan, family: "anthropic", step: "plan", effort: "fast" });
-      needs = typicalUnits(operation, choice.model, SURVEY_ASSIST_MAX_OUTPUT_TOKENS);
+      needs = typicalUnits(operation, surveyModel("anthropic").model, SURVEY_ASSIST_MAX_OUTPUT_TOKENS);
     } else if (operation === "survey_draft" || operation === "survey_read") {
-      const choice = routeModel({ plan: ws.plan, family: "anthropic", step: "review", effort: "balanced" });
-      needs = typicalUnits(operation, choice.model, SURVEY_DRAFT_MAX_OUTPUT_TOKENS);
+      needs = typicalUnits(operation, surveyModel("anthropic").model, SURVEY_DRAFT_MAX_OUTPUT_TOKENS);
     } else if (operation === "policy_draft") {
       const choice = routeModel({ plan: ws.plan, family: "anthropic", step: "review", effort: "balanced" });
       needs = typicalUnits(operation, choice.model, POLICY_DRAFT_MAX_OUTPUT_TOKENS);
