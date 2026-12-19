@@ -154,7 +154,8 @@ export interface SurveyDrafter {
   inventory(request: ReadRequest, signal?: AbortSignal): Promise<SurveyInventoryOutcome>;
 }
 
-export const SURVEY_DRAFT_MAX_OUTPUT_TOKENS = 12_000;
+/** One answer's limit, the model's thinking counted in it: a full sheet's writing or figures can run long (ADR 0376). */
+export const SURVEY_DRAFT_MAX_OUTPUT_TOKENS = 24_000;
 /** Roughly what one shrunk photo costs as input (about 1,600 tokens for a 1,568 px long side), for reserving room. */
 export const SURVEY_READ_TOKENS_PER_IMAGE = 1_700;
 
@@ -187,7 +188,8 @@ export function createAnthropicSurveyDrafter(options: { model: string; client?: 
           model: options.model,
           max_tokens: SURVEY_DRAFT_MAX_OUTPUT_TOKENS,
           thinking: { type: "adaptive" },
-          output_config: { effort: "medium", format: answerFormat(schema) },
+          // High: what Anthropic advises for Sonnet 5.5, which at lower effort with a form to fill can think until the limit ends it (ADR 0376).
+          output_config: { effort: "high", format: answerFormat(schema) },
           system,
           messages: [{ role: "user", content }],
         },

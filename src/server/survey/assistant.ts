@@ -16,7 +16,7 @@ import type { SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { SURVEY_FREE_BOOST, surveyFreeBoosted } from "@/server/ai/config";
 import { failureCode, type ClaudeFailure } from "@/server/ai/claude-status";
-import { routeModel } from "@/server/ai/routing";
+import { surveyModel } from "@/server/ai/routing";
 import { SURVEY_ASSIST_PROMPT, surveyAssistMessage, type SurveyAssistOutcome, type SurveyAssistant } from "@/server/ai/survey-assistant";
 import { refundUsage, reserveMetered, resolveMetering, settleUsage, type AiUsageDeps, type FreeUsageDeps, type ModelSource } from "@/server/workspace/ai-usage";
 import { fail, requireContributor, type RpcResult, type WriteDeps, type WriteResult } from "@/server/workspace/use-cases";
@@ -110,7 +110,7 @@ export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssista
   // Free while Survey Studio is tested (ADR 0212): no plan is read, and nothing is drawn from the workspace.
   const metering = await resolveMetering(deps, input.orgId, "survey_assist");
   if (!metering.ok) return metering;
-  const assistant = source.create(routeModel({ plan: metering.value.plan, family: source.family, step: "plan", effort: "fast" }));
+  const assistant = source.create(surveyModel(source.family));
   const units = reserveUnits(assistant.model, approxTokens(SURVEY_ASSIST_PROMPT) + approxTokens(surveyAssistMessage(request)) + 200, assistant.maxOutputTokens);
   const reserved = await reserveMetered(deps, metering.value, { orgId: input.orgId, userId: input.userId, taskId: null, operation: "survey_assist", units, manual: MANUAL_SURVEY_ASSIST });
   if (!reserved.ok) return reserved;

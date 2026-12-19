@@ -22,7 +22,7 @@ import { readStatedExtent } from "../extent";
 import type { SurveyPoint } from "../parcel";
 import { fmt } from "../units";
 import { againstPlan, shiftSentence, sideSentence, turnSentence, type AgainstPlan } from "./against-plan";
-import type { FiguresRecord, PagePart } from "./figures";
+import { numberSaid, type FiguresRecord, type PagePart } from "./figures";
 import { anotherPlan, canChooseAs, hasRun, lineName, planAs, planIsAs, tokensOf } from "./inventory";
 import { LINE_KEYS_MAX, type OwnFacts, type PlanAs, type ReadLine } from "./lines";
 import { joinRead, type RawRead } from "./read";
@@ -607,10 +607,10 @@ function ownDates(raw: RawRead, old: SurveyDocument): { field: DraftField; value
     else if (!has) {
       setPath(old, key, value);
       old.provenance[key] = { source: "ai_photo", reviewed: false };
-      const file = Number.parseInt(f.file ?? "", 10);
+      const file = numberSaid(f.file);
       const at = Number.isInteger(file) ? (place[file - 1] ?? -1) : -1;
       if (at < 0) continue;
-      const page = Number.parseInt(f.page ?? "", 10);
+      const page = numberSaid(f.page);
       const trace = { file: at + 1, page: page >= 1 && page <= (raw.sources[file - 1]?.pages ?? 1) ? page : 1, part: f.part ?? ("whole" as const), clear: f.clear ?? ("partly" as const), words: (f.evidence || said).slice(0, 300) };
       old.detailsRead = { ...(old.detailsRead ?? { at: raw.at, toPlace: [], legend: [] }), trace: { ...(old.detailsRead?.trace ?? {}), [key]: trace } };
     }

@@ -25,6 +25,15 @@ describe("an old plan set beside the open one", () => {
     expect(p.lines).toBe(15);
   });
 
+  it("points at the same place on the paper when the reader writes the file and page with their words", () => {
+    const worded = (v: unknown): unknown =>
+      Array.isArray(v) ? v.map(worded) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "file" && typeof x === "string" ? `File ${x}` : k === "page" && typeof x === "string" ? `page ${x}` : worded(x)])) : v;
+    const plain = input(landPlan());
+    const said = { ...plain, raw: { ...plain.raw, details: worded(plain.raw.details), copies: worded(plain.raw.copies), list: worded(plain.raw.list) } as typeof plain.raw };
+    expect(JSON.stringify(said.raw.details)).toContain('"file":"File 1"');
+    expect(mergePlan(said)).toEqual(mergePlan(plain));
+  });
+
   it("says what the plan has already, however it is written", () => {
     const doc = landPlan();
     doc.sheet.landName = "KOSGAHAWATTA";

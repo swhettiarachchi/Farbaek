@@ -19,9 +19,7 @@ import { imageSize } from "@/core/chat/files";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { failureCode, type ClaudeFailure } from "@/server/ai/claude-status";
 import type { ProviderUsage } from "@/server/ai/contract-drafter";
-import { TIERS, tierModels } from "@/core/agent/routing";
-import { routeModel } from "@/server/ai/routing";
-import { platformModels } from "@/server/platform/state";
+import { surveyModel } from "@/server/ai/routing";
 import { SKETCH_READ_PROMPT, SKETCH_TOKENS_PER_IMAGE, sketchReadMessage, type SketchImage, type SketchReadOutcome, type SketchReader } from "@/server/ai/sketch-reader";
 import { refundUsage, reserveMetered, resolveMetering, settleUsage, type AiUsageDeps, type FreeUsageDeps, type ModelSource } from "@/server/workspace/ai-usage";
 import { fail, requireContributor, type WriteDeps, type WriteResult } from "@/server/workspace/use-cases";
@@ -71,10 +69,7 @@ export async function readFieldSketches(
 
   const metering = await resolveMetering(deps, input.orgId, "survey_read");
   if (!metering.ok) return metering;
-  // Tracing a surveyor's linework decides the whole plan (ADR 0249): the strongest model the plan allows, and never below the standard
-  // tier, since a fast model can't follow a sketch's lines reliably. Reads are rare and capped per person per day.
-  const choice = routeModel({ plan: metering.value.plan, family: source.family, step: "review", effort: "deep" });
-  const reader = source.create(TIERS.indexOf(choice.tier) < TIERS.indexOf("standard") ? { ...choice, model: tierModels(source.family, platformModels())["standard"] } : choice);
+  const reader = source.create(surveyModel(source.family));
   const promptTokens = approxTokens(SKETCH_READ_PROMPT) + approxTokens(sketchReadMessage(images)) + SKETCH_TOKENS_PER_IMAGE * images.length;
   // Read three times, side by side (stages 252 and 257, ADRs 0260 and 0265): a model misses a different line each time, and adds a
   // different stray one. What any read saw is kept, merged, and each line says how many reads drew it, so the lot comes from what they
@@ -169,9 +164,7 @@ export async function checkPlanAgainstSketch(
   if (items.length === 0) return fail("INVALID_REQUEST", "The plan draws nothing to check against the sketch yet.");
   const metering = await resolveMetering(deps, input.orgId, "survey_read");
   if (!metering.ok) return metering;
-  // The same model a read takes (never below the standard tier): judging a hand-drawn line needs it as much as reading one does.
-  const choice = routeModel({ plan: metering.value.plan, family: source.family, step: "review", effort: "deep" });
-  const checker = opts.checker ?? source.create(TIERS.indexOf(choice.tier) < TIERS.indexOf("standard") ? { ...choice, model: tierModels(source.family, platformModels())["standard"] } : choice);
+  const checker = opts.checker ?? source.create(surveyModel(source.family));
   const places = input.places ?? [];
   const closeUps = input.closeUps ?? [];
   // A close-up is up to 900 pixels square, about two thirds of a photo as input (stage 340).

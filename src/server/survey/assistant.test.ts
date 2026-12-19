@@ -11,7 +11,7 @@ import type { OrgRole } from "@/server/workspace/types";
 import type { WriteDeps } from "@/server/workspace/use-cases";
 import { recordedDropped, recordedOps, runAssistant, todayFrom, type SurveyAssistDeps } from "./assistant";
 
-const usage = { model: "claude-haiku-5-5", inputTokens: 3_100, outputTokens: 180, cacheWriteTokens: 0, cacheReadTokens: 2_800 };
+const usage = { model: "claude-sonnet-5-5", inputTokens: 3_100, outputTokens: 180, cacheWriteTokens: 0, cacheReadTokens: 2_800 };
 const WORDS = "add lot B4 from points 1 to 3 and 8, and the land name Ambagahawatta";
 const OUTPUT: AssistOutput = {
   say: "I'll add the lot and fill in the land's name.",
@@ -25,8 +25,8 @@ const OUTPUT: AssistOutput = {
 /** A labelled fake assistant: it never calls a model. */
 function fakeAssistant(result: SurveyAssistOutcome) {
   const a = {
-    model: "claude-haiku-5-5",
-    maxOutputTokens: 2_000,
+    model: "claude-sonnet-5-5",
+    maxOutputTokens: 4_000,
     requests: [] as AssistRequest[],
     async turn(r: AssistRequest) {
       a.requests.push(r);
@@ -64,13 +64,13 @@ function fakeDeps(role: OrgRole = "member", freeError: string | null = null) {
 const input = { orgId: "o1", userId: "u1", projectId: "p1", document: sampleDocument(), points: SAMPLE_POINTS, selection: [], words: WORDS, lang: "en" as const, inputMethod: "voice" as const, recent: [] };
 
 describe("the drafting assistant's turn", () => {
-  it("sends refs and point numbers but no coordinates, meters it as survey_assist on the fast model, and records what survived the checks", async () => {
+  it("sends refs and point numbers but no coordinates, meters it as survey_assist on Survey Studio's one model, and records what survived the checks", async () => {
     const f = fakeDeps();
     const assistant = fakeAssistant({ ok: true, output: OUTPUT, usage });
     let chosen = "";
     const r = await runAssistant(f.deps, { family: "anthropic", create: (s) => ((chosen = s.model), assistant) }, input);
-    expect(r).toMatchObject({ ok: true, value: { turnId: "turn-1", model: "claude-haiku-5-5" } });
-    expect(chosen).toBe("claude-haiku-5-5");
+    expect(r).toMatchObject({ ok: true, value: { turnId: "turn-1", model: "claude-sonnet-5-5" } });
+    expect(chosen).toBe("claude-sonnet-5-5");
     const sent = JSON.stringify(assistant.requests[0]);
     expect(sent).toContain(WORDS);
     expect(sent).not.toMatch(/500\d{3}\.|600\d{3}\.|21\.43/);
@@ -78,7 +78,7 @@ describe("the drafting assistant's turn", () => {
     expect(f.calls[0]!.input).toEqual({ orgId: "o1", actor: "u1", key: "key-1", operation: "survey_assist", units: expect.any(Number) });
     expect(f.calls[1]!.input).toMatchObject({ entryId: "entry-1", status: "settled" });
     const rec = f.calls[2]!.input;
-    expect(rec).toMatchObject({ orgId: "o1", actor: "u1", projectId: "p1", lang: "en", inputMethod: "voice", words: WORDS, outcome: "suggested", model: "claude-haiku-5-5" });
+    expect(rec).toMatchObject({ orgId: "o1", actor: "u1", projectId: "p1", lang: "en", inputMethod: "voice", words: WORDS, outcome: "suggested", model: "claude-sonnet-5-5" });
     // "district Gampaha" isn't in the words, so it was left out, not recorded as an operation.
     expect(rec.operations).toHaveLength(2);
     expect(rec.dropped).toHaveLength(1);

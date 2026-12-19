@@ -22,6 +22,7 @@ import {
   figuresRecordSchema,
   lotName,
   mergeFigures,
+  numberSaid,
   readBearing,
   readDistance,
   unitFromPrinted,
@@ -95,6 +96,15 @@ describe("reading a printed figure", () => {
     expect(UNIT_METRES.foot).toBe(0.3048);
     expect(UNIT_METRES.chain).toBeCloseTo(66 * 0.3048, 12);
     expect(UNIT_METRES.link).toBeCloseTo((66 * 0.3048) / 100, 12);
+  });
+});
+
+describe("which file and page a reader says it read from", () => {
+  it("reads the number alone, or with its word as some models write it", () => {
+    for (const [said, n] of [["1", 1], [" 2 ", 2], ["File 1", 1], ["file 3", 3], ["File #2", 2], ["page 12", 12], ["Photo: 4", 4], ["1 of 2", 1]] as const) expect(numberSaid(said), said).toBe(n);
+  });
+  it("takes no number from a name, a longer number or nothing at all", () => {
+    for (const said of [undefined, "", "first", "1863.jpg", "Plan No. 4", "old plan 2", "file"]) expect(numberSaid(said), String(said)).toBeNaN();
   });
 });
 
