@@ -32,7 +32,7 @@ A plan without `lettering` is composed exactly as before, which is checked on 12
 
 ### A face is data, drawn by one function
 
-A face (`face.ts`) is a set of letters as strokes or outlines. `drawn.ts` turns a text into lines once, and the screen, the PDF and the SVG all draw those lines. The checks measure the same ones. So what's printed is what was seen, at every paper size, and nothing has to load or be trusted to a viewer. The words are still in the PDF as text nobody sees, so a plan can be searched and copied from.
+A face (`face.ts`) is a set of letters as strokes or outlines. `drawn.ts` turns a text into lines once, and the screen, the PDF and the SVG all draw those lines. The checks measure the same ones. So what's printed is what was seen, at every paper size, and nothing has to load or be trusted to a viewer. Each draws them a word at a time (`shapePieces`): Chrome draws one long thin filled shape of many letters so faintly at some sizes that a line can't be read. The words are still in the PDF as text nobody sees, so a plan can be searched and copied from.
 
 Eight CAD faces are built in: the **Hershey fonts**, the public stroke letters AutoCAD's own romans, romand, romanc, romant, italic and script fonts were drawn from. A DXF names the AutoCAD font of each, so the plan opens in CAD in the same lettering. Their terms ask that the acknowledgement travels with the data, so it stands at the top of `faces-data.ts` and in the script that makes it.
 

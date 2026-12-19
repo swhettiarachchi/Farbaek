@@ -23,7 +23,19 @@ No migration and no new dependency. The stroke letters are the public Hershey fo
 
 ## Verified
 
-VERIFIED_HERE
+- **Tests:** the whole suite, 731 files and 7,435 tests, passed on the finished source. Types and lint are clean. After the last two fixes below, every survey and design test (2,976) passed again, with types and lint.
+- **Nothing changed for a plan nobody has lettered:** 128 plans drawn by the old code and the new, none different.
+- **A production build,** and all 18 journeys (62 steps) in a real browser against it. The new one letters a plan, resizes, turns and shrinks a piece by its handles, types in a piece where it stands, asks the assistant, and takes an old plan's lettering, with undo each time.
+- **By hand in the browser:** words copied, deleted, left off the print and put back, each with undo; Dark; a phone's width at twice the text size, with no sideways scroll.
+- **A font brought from the computer,** on the screen and in the PDF: the two pictures laid over each other, about one dot of ink in 650 was out of place.
+- **The heaviest plan the limits allow** (930,705 letter parts) becomes a PDF in half a second.
+- **The AI's answer forms** were accepted by Claude Sonnet 5.5 in the Claude Console, from a description in words. No picture was sent.
+- **A fresh review** found 13 faults. All were real, and each was fixed with a test.
+
+Looking at the pictures found two more faults, both fixed:
+
+- **A long line in a brought font nearly vanished on the screen** at ordinary sizes. Chrome draws one long thin filled shape of many letters that way, so letters are now drawn a word at a time on the screen, in the SVG and in the PDF.
+- **Print on the Sample gave the plan without the changes just made there, and said nothing.** It now says so.
 
 ## Not verified
 
