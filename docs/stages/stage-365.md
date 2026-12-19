@@ -20,7 +20,11 @@ The decision is [ADR 0373](../adr/0373-a-plan-edited-by-hand.md), and how the ed
 
 ## Verified
 
-TO FILL
+- **The whole test suite:** 6,988 tests passed and 20 were skipped, none failed (707 files, 2026-12-19). Type check and lint are clean on the changed files.
+- **Random editing:** 14 tests move, add and remove corners at random and check that no other line or lot changed, that no surveyed point moved, and that undo gives back exactly what was there. They also ran once at 900 random plans of 12 edits each.
+- **In a browser, on the Sample (1440 by 900, dark, and 375 by 812):** drawing a point and a line, adding a corner, dragging, undo and delete, with the words the editor shows after each.
+- **The Survey journey** on the local demo: 9 steps, all passed.
+- **A second reader went through the editor's code** and found 11 faults, all fixed: among them a right press that drew a point, a delete that could remove something else after the plan had changed under it, and worked-out corners that moved when the line beside them changed. Each has a test or was tried again in the browser. Saving in the middle of an edit has a fix and no browser check: the Sample doesn't save.
 
 ## Not verified
 
