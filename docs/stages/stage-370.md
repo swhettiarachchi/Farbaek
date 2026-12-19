@@ -20,7 +20,11 @@ A laptop's browser window is often only 600 to 750 pixels high. There, on Chat:
 
 ## Verified
 
-VERIFIED_PLACEHOLDER
+- The whole test suite: 7,149 passed, 20 skipped, none failed. Types and lint are clean. A production build passes.
+- All 17 browser journeys pass against that build (56 steps).
+- Measured on that build at ten window sizes from 1366 by 600 to 1920 by 1080 and on phones 375 wide, with and without the demo's own notices: the message box is on the screen, and the first and last rows of the list can be reached, at each. Dark was measured and looked at too.
+- The chat rows' and the account's menus were opened at each size, in the sidebar and in a phone's drawer, upright and sideways.
+- The layout check (`pnpm qa:responsive --strict`) passes at 15 of 16 sizes. At 320 wide it remarks on the demo's own notice, which this stage didn't change. Double text size and the accessibility check pass.
 
 ## Not verified
 
