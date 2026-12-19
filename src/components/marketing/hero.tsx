@@ -180,10 +180,10 @@ export function IntelligenceSection() {
         <div className="mx-auto grid max-w-[72rem] items-center gap-6 rounded-[1.5rem] bg-canvas-2 px-5 py-7 sm:gap-10 sm:rounded-lg sm:px-10 sm:py-14 lg:grid-cols-2 lg:gap-16 lg:px-14">
           <div>
             <h2 id="intelligence-title" className={SECTION_TITLE}>
-              The right model behind every answer.
+              The right model for each kind of work.
             </h2>
             <p className={`mt-4 text-ink-2 ${LEAD}`}>
-              You talk to Farbaek AI. Behind it, each request goes to the model that does that job best within your plan, from the leading AI labs, and another steps in if one is busy.
+              You talk to Farbaek AI. Behind it, Claude Sonnet writes, plans and codes, and models from OpenAI and Google make the pictures and video. If Claude is busy in a chat, another model steps in.
             </p>
             <p className="mt-4 text-sm leading-relaxed text-ink-3">Ask Farbaek AI which model answered and it will tell you. It can make mistakes, so check what matters.</p>
           </div>

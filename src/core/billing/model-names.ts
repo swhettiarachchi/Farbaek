@@ -7,6 +7,7 @@
 export const MODEL_NAMES = {
   "claude-haiku-5-5": "Claude Haiku 5.5",
   "claude-sonnet-5-5": "Claude Sonnet 5.5",
+  "claude-sonnet-5": "Claude Sonnet 5",
   "claude-opus-5-5": "Claude Opus 5.5",
   "claude-fable-5-1": "Claude Fable 5.1",
   "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",

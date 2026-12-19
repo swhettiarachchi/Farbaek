@@ -16,6 +16,9 @@ const SYSTEM = {
     "You turn a person's idea for a short video into a brief for a video model, the way a cinematographer would: the subject and action from start to end, the setting, the camera's framing and movement, lens feel, light and colour grade, pacing, and the sound (ambience, music or dialogue). Keep the person's intent and every detail they gave. No real people's names or brands they didn't give. Write one paragraph of 50 to 120 words of plain prose: no lists, quotes, headings or preamble.",
 } as const;
 
+/** The brief itself is at most about 200 tokens. The rest is for a short think first, which counts here (ADR 0377). */
+const REFINE_OUTPUT_TOKENS = 2_000;
+
 export interface RefineDeps {
   usage: UsageContext & AiUsageDeps;
   /** Metering for Claude: the workspace's own key's log when it has one. */
@@ -36,12 +39,12 @@ export async function refinePrompt(deps: RefineDeps, input: { orgId: string; use
   if (!model || !chat) return { ok: false, message: "Farbaek AI isn't connected on this server yet." };
   const meter = claude ? deps.claudeUsage : deps.usage;
   const system = SYSTEM[input.kind];
-  const reserved = await reserveUsage(meter, { orgId: input.orgId, userId: input.userId, taskId: null, operation: "chat", units: reserveUnits(model, approxTokens(system + input.prompt) + 50, 400), manual: "Your words are unchanged.", billing: plan.value });
+  const reserved = await reserveUsage(meter, { orgId: input.orgId, userId: input.userId, taskId: null, operation: "chat", units: reserveUnits(model, approxTokens(system + input.prompt) + 50, REFINE_OUTPUT_TOKENS), manual: "Your words are unchanged.", billing: plan.value });
   if (!reserved.ok) return { ok: false, message: reserved.message };
   let text = "";
   const outcome = await chat
     .stream(
-      { model, thinking: "low", system, messages: [{ role: "user", parts: [{ type: "text", text: input.prompt }] }], maxOutputTokens: 400 },
+      { model, thinking: "low", system, messages: [{ role: "user", parts: [{ type: "text", text: input.prompt }] }], maxOutputTokens: REFINE_OUTPUT_TOKENS },
       { onThinking() {}, onText: (d) => void (text += d) },
       AbortSignal.timeout(45_000),
     )

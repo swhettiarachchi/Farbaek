@@ -3,7 +3,7 @@
  *
  * A turn reads the last 80 messages of its branch, and fewer when they are long. Before this, anything older was simply gone:
  * forty questions in, the model no longer knew how the conversation began. Now, once enough has been said since the last
- * summary, the server asks a small fast model to fold the older messages into a short summary, saved against the last message
+ * summary, the server asks a model, thinking little, to fold the older messages into a short summary, saved against the last message
  * it covers.
  *
  * A summary never replaces a message that still fits: it is read only when messages have dropped out of what the model can

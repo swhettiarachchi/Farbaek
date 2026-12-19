@@ -147,7 +147,55 @@ describe("a chat turn (stage 199)", () => {
     const { deps, calls } = fakeDeps({ reserveError: "QUOTA_EXCEEDED" });
     const { prepared } = await run(deps, send());
     expect(prepared).toMatchObject({ ok: false, status: 402 });
-    expect(calls.map((c) => c.name)).toEqual(["reserve"]);
+    // The full answer, then two shorter ones: none fits, so nothing is written.
+    expect(calls.map((c) => c.name)).toEqual(["reserve", "reserve", "reserve"]);
+  });
+
+  it("writes a shorter answer when a full one doesn't fit in what's left, instead of refusing (stage 368)", async () => {
+    const model = fakeModel(["Rise and Crumb."], () => ({ ok: true, stop: "end", usage: { model: "claude-sonnet-5-5", inputTokens: 100, outputTokens: 20 } }));
+    const { deps } = fakeDeps({ model, plan: "pro" });
+    const tried: number[] = [];
+    deps.claudeUsage = { ...deps.claudeUsage, reserveUsage: async (input) => (tried.push(input.units), input.units <= 1_300 ? { ok: true, value: "entry-1" } : { ok: false, error: "QUOTA_EXCEEDED" }) };
+    deps.usage = deps.claudeUsage;
+    const { events } = await run(deps, send({ effort: "thorough" }));
+    expect(events.find((e) => e.type === "done")).toMatchObject({ status: "complete" });
+    expect(tried).toHaveLength(2);
+    // Thorough would think its hardest. With a quarter of the room it thinks little, so the answer still fits.
+    expect(model.requests[0]).toMatchObject({ maxOutputTokens: 8_000, thinking: "low" });
+  });
+
+  it("doesn't charge for an answer whose thinking used all its room, and says so (stage 368)", async () => {
+    const model = fakeModel([], () => ({ ok: true, stop: "length", usage: { model: "claude-sonnet-5-5", inputTokens: 100, outputTokens: 4_096 } }));
+    const { deps, calls } = fakeDeps({ model });
+    const { events } = await run(deps, send());
+    expect(events.find((e) => e.type === "done")).toMatchObject({ status: "failed", error: expect.stringContaining("wasn't counted"), stop: null });
+    expect(calls.find((c) => c.name === "settle")!.input).toMatchObject({ status: "refunded", refundReason: "failed" });
+    // The same for one being carried on: what was there stays, and the try that added nothing isn't charged.
+    const half = msg(A1, "assistant", { content: "Half", status: "stopped", parentId: Q1 });
+    const on = fakeDeps({ model: fakeModel([], () => ({ ok: true, stop: "length", usage: { model: "claude-sonnet-5-5", inputTokens: 100, outputTokens: 4_096 } })), path: [msg(Q1, "user"), half] });
+    expect((await run(on.deps, { action: "continue", conversationId: CONV, messageId: A1, model: "auto", effort: "balanced" })).events.find((e) => e.type === "done")).toMatchObject({ status: "failed" });
+    expect(on.calls.filter((c) => c.name === "writeReply").at(-1)!.input).toMatchObject({ content: "Half" });
+    expect(on.calls.find((c) => c.name === "settle")!.input).toMatchObject({ status: "refunded" });
+    // One that wrote something and then reached its limit is an answer, and can be continued.
+    const some = fakeDeps({ model: fakeModel(["Half an answer"], () => ({ ok: true, stop: "length", usage: { model: "claude-sonnet-5-5", inputTokens: 100, outputTokens: 4_096 } })) });
+    expect((await run(some.deps, send())).events.find((e) => e.type === "done")).toMatchObject({ status: "complete", stop: "length" });
+  });
+
+  it("lets someone go on with a cheaper model they picked when only that fits, without the costlier one standing by (stage 368)", async () => {
+    const gpt = { ...fakeModel([], () => ({ ok: false, failure: "PROVIDER_BUSY", usage: null, aborted: false })), provider: "openai" as const };
+    const claude = fakeModel(["From Sonnet."], () => ({ ok: true, stop: "end", usage: { model: "claude-sonnet-5-5", inputTokens: 100, outputTokens: 5 } }));
+    const { deps } = fakeDeps({ model: claude });
+    const reserveUsage: AiUsageDeps["reserveUsage"] = async (input) => (input.units <= 150 ? { ok: true, value: "entry-1" } : { ok: false, error: "QUOTA_EXCEEDED" });
+    const low = { ...deps, usage: { ...deps.usage, reserveUsage }, claudeUsage: { ...deps.claudeUsage, reserveUsage }, openai: gpt, openaiConnected: true };
+    const luna = await run(low, send({ model: "gpt-6-luna" }));
+    expect(gpt.requests).toHaveLength(1);
+    // Sonnet's price wasn't reserved, so it isn't asked when Luna doesn't answer.
+    expect(claude.requests).toHaveLength(0);
+    expect(luna.events.find((e) => e.type === "done")).toMatchObject({ status: "failed" });
+    // Its answer keeps its full length: Sonnet is dropped before anything is shortened.
+    expect((gpt.requests[0] as { maxOutputTokens: number }).maxOutputTokens).toBe(16_000);
+    // Auto is Sonnet, which doesn't fit: refused plainly, never answered by another model without saying so.
+    expect((await run(low, send())).prepared).toMatchObject({ ok: false, status: 402 });
   });
 
   it("keeps what was written when the answer is stopped, and pays only for that", async () => {
@@ -178,84 +226,75 @@ describe("a chat turn (stage 199)", () => {
   });
 
   it("says when a chosen model isn't in the plan, and answers with one that is", async () => {
-    const model = fakeModel(["Hi"], () => ({ ok: true, stop: "end", usage: { model: "claude-haiku-5-5", inputTokens: 10, outputTokens: 2 } }));
+    const model = fakeModel(["Hi"], () => ({ ok: true, stop: "end", usage: { model: "claude-sonnet-5-5", inputTokens: 10, outputTokens: 2 } }));
     const { deps, calls } = fakeDeps({ model });
     const { events } = await run(deps, send({ model: "claude-opus-5-5" }));
     expect(events[0]).toMatchObject({ type: "start", note: expect.stringContaining("chose for you") });
-    expect(calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-haiku-5-5");
+    expect(calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-sonnet-5-5");
   });
 
   it("hands a question to the other provider when the first fails before writing, and says so (stage 201)", async () => {
-    // GPT-6 Luna answers first by default (stage 203); here it's busy, and Claude Haiku takes the question.
-    const gpt = { ...fakeModel([], () => ({ ok: false, failure: "PROVIDER_BUSY", usage: null, aborted: false })), provider: "openai" as const };
-    const haiku = fakeModel(["From the other model."], () => ({ ok: true, stop: "end", usage: { model: "claude-haiku-5-5", inputTokens: 100, outputTokens: 5 } }));
-    const { deps, calls } = fakeDeps({ model: haiku, plan: "pro" });
+    // Claude Sonnet answers first (stage 368); here it's busy, and OpenAI's standing-by model takes the question.
+    const sonnet = fakeModel([], () => ({ ok: false, failure: "PROVIDER_BUSY", usage: null, aborted: false }));
+    const gpt = { ...fakeModel(["From the other model."], () => ({ ok: true, stop: "end", usage: { model: "gpt-6-luna", inputTokens: 100, outputTokens: 5 } })), provider: "openai" as const };
+    const { deps, calls } = fakeDeps({ model: sonnet, plan: "pro" });
     const health: [string, boolean][] = [];
     const routed = { ...deps, openai: gpt, openaiConnected: true, recordHealth: (p: string, ok: boolean) => void health.push([p, ok]) };
     const { events } = await run(routed, send());
-    expect(calls.find((c) => c.name === "beginTurn")!.input.model).toBe("gpt-6-luna");
-    expect(events.find((e) => e.type === "route")).toMatchObject({ type: "route", modelName: "Claude Haiku 5.5" });
-    expect(events.find((e) => e.type === "done")).toMatchObject({ status: "complete", modelName: "Claude Haiku 5.5" });
-    expect(health).toEqual([["openai", false], ["anthropic", true]]);
+    expect(calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-sonnet-5-5");
+    expect(events.find((e) => e.type === "route")).toMatchObject({ type: "route", modelName: "GPT-6 Luna", note: "That model didn't answer, so Farbaek AI asked another." });
+    expect(events.find((e) => e.type === "done")).toMatchObject({ status: "complete", modelName: "GPT-6 Luna" });
+    expect(health).toEqual([["anthropic", false], ["openai", true]]);
     const last = calls.filter((c) => c.name === "writeReply").at(-1)!.input;
-    expect(last).toMatchObject({ content: "From the other model.", model: "claude-haiku-5-5", meta: { route: { fallback: true, tier: "fast", provider: "anthropic" } } });
+    expect(last).toMatchObject({ content: "From the other model.", model: "gpt-6-luna", meta: { route: { fallback: true, tier: "fast", provider: "openai" } } });
     expect(calls.find((c) => c.name === "settle")).toBeTruthy();
   });
 
-  it("tries a hard question's three candidates in turn, ending on a faster model, and says so (stage 203)", async () => {
-    let claudeCalls = 0;
-    const claude = fakeModel(["The faster answer."], () => (++claudeCalls === 1 ? { ok: false, failure: "PROVIDER_BUSY", usage: null, aborted: false } : { ok: true, stop: "end", usage: { model: "claude-haiku-5-5", inputTokens: 100, outputTokens: 5 } }));
-    // The first call writes nothing: the busy reply comes before the text.
-    const quietFirst = { ...claude, async stream(r: Parameters<typeof claude.stream>[0], h: Parameters<typeof claude.stream>[1], sig: AbortSignal) { return claudeCalls === 0 ? (claudeCalls++, { ok: false as const, failure: "PROVIDER_BUSY" as const, usage: null, aborted: false }) : claude.stream(r, h, sig); } };
-    const gpt = { ...fakeModel([], () => ({ ok: false, failure: "PROVIDER_ERROR", usage: null, aborted: false })), provider: "openai" as const };
-    const { deps, calls } = fakeDeps({ model: quietFirst, plan: "pro" });
-    const { events } = await run({ ...deps, openai: gpt, openaiConnected: true }, send({ text: "Fix the bug in this function:\n```ts\nconst f = () => { throw new Error('x') }\n```" }));
-    expect(calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-sonnet-5-5");
-    const routes = events.filter((e) => e.type === "route");
-    expect(routes.map((e) => (e.type === "route" ? e.modelName : ""))).toEqual(["GPT-6.1 Sol", "Claude Haiku 5.5"]);
-    expect(routes.at(-1)).toMatchObject({ note: expect.stringContaining("a faster one did") });
-    expect(events.find((e) => e.type === "done")).toMatchObject({ status: "complete", modelName: "Claude Haiku 5.5" });
+  it("tries a picked model, then Sonnet, then OpenAI, and says when another answered (stage 368)", async () => {
+    const asked: string[] = [];
+    const claude = { ...fakeModel([], () => ({ ok: false, failure: "PROVIDER_BUSY", usage: null, aborted: false })) };
+    const busy = { ...claude, async stream(r: Parameters<typeof claude.stream>[0], h: Parameters<typeof claude.stream>[1], sig: AbortSignal) { asked.push((r as { model: string }).model); return claude.stream(r, h, sig); } };
+    const gpt = { ...fakeModel(["The answer."], () => ({ ok: true, stop: "end", usage: { model: "gpt-6.1-sol", inputTokens: 100, outputTokens: 5 } })), provider: "openai" as const };
+    const { deps, calls } = fakeDeps({ model: busy, plan: "pro" });
+    const { events } = await run({ ...deps, openai: gpt, openaiConnected: true }, send({ model: "claude-opus-5-5", text: "Fix the bug in this function:\n```ts\nconst f = () => { throw new Error('x') }\n```" }));
+    expect(calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-opus-5-5");
+    expect(asked).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+    expect(events.filter((e) => e.type === "route").map((e) => (e.type === "route" ? e.modelName : ""))).toEqual(["Claude Sonnet 5.5", "GPT-6.1 Sol"]);
+    expect(events.find((e) => e.type === "done")).toMatchObject({ status: "complete", modelName: "GPT-6.1 Sol" });
     // Enough was reserved for the costliest of the three.
     expect(calls.find((c) => c.name === "reserve")!.input.units).toBeGreaterThan(0);
   });
 
-  it("asks the other provider for a second opinion when a question is asked again (stage 203)", async () => {
+  it("asks Sonnet again, thinking harder, when a question is asked again, and never another provider (stage 368)", async () => {
     const gpt = { ...fakeModel(["Luna's."], () => ({ ok: true, stop: "end", usage: { model: "gpt-6-luna", inputTokens: 1, outputTokens: 1 } })), provider: "openai" as const };
-    const { deps, calls } = fakeDeps({ plan: "pro", path: [msg(Q1, "user", { content: "What is a good name for a bakery?" })] });
-    await run({ ...deps, openai: gpt, openaiConnected: true }, { action: "regenerate", conversationId: CONV, messageId: Q1, model: "auto", effort: "balanced", mode: "text", aspect: "1:1" } as TurnRequest);
-    const begun = calls.find((c) => c.name === "beginReply")!.input;
-    expect(begun.model).toBe("claude-sonnet-5-5");
+    const sonnet = fakeModel(["Try this."], () => ({ ok: true, stop: "end", usage: { model: "claude-sonnet-5-5", inputTokens: 100, outputTokens: 5 } }));
+    const { deps, calls } = fakeDeps({ model: sonnet, plan: "pro", path: [msg(Q1, "user", { content: "What is a good name for a bakery?" })] });
+    await run({ ...deps, openai: gpt, openaiConnected: true }, send());
+    await run({ ...deps, openai: gpt, openaiConnected: true }, { action: "regenerate", conversationId: CONV, messageId: Q1, replacing: A1, model: "auto", effort: "balanced", mode: "text", aspect: "1:1" } as TurnRequest);
+    expect(calls.find((c) => c.name === "beginReply")!.input.model).toBe("claude-sonnet-5-5");
     expect(gpt.requests).toHaveLength(0);
+    const thinking = sonnet.requests.map((r) => (r as { thinking: string }).thinking);
+    expect(thinking).toEqual(["low", "medium"]);
   });
 
-  it("keeps a conversation on the provider that answered last above the fast tier, from what that answer recorded (stage 203)", async () => {
+  it("answers the next question with Sonnet too, whichever model answered last (stage 368)", async () => {
     const gpt = { ...fakeModel(["Sol's."], () => ({ ok: true, stop: "end", usage: { model: "gpt-6.1-sol", inputTokens: 1, outputTokens: 1 } })), provider: "openai" as const };
-    const earlier = [msg(Q1, "user"), msg(A1, "assistant", { parentId: Q1, modelName: "Claude Sonnet 5.5", meta: { tier: "standard", provider: "anthropic" } })];
+    const earlier = [msg(Q1, "user"), msg(A1, "assistant", { parentId: Q1, modelName: "GPT-6.1 Sol", meta: { tier: "standard" } })];
     const { deps, calls } = fakeDeps({ plan: "pro", path: earlier });
-    // Maths would lead with OpenAI, but the conversation stays with the provider that answered at this tier.
     await run({ ...deps, openai: gpt, openaiConnected: true }, send({ conversationId: CONV, parentId: A1, text: "Prove that the square root of 2 is irrational." }));
     expect(calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-sonnet-5-5");
     expect(gpt.requests).toHaveLength(0);
   });
 
-  it("gives the second opinion from the other provider than the answer it replaces (stage 203)", async () => {
-    const gpt = { ...fakeModel(["Sol's."], () => ({ ok: true, stop: "end", usage: { model: "gpt-6.1-sol", inputTokens: 1, outputTokens: 1 } })), provider: "openai" as const };
-    const replaced = msg(A1, "assistant", { parentId: Q1, modelName: "Claude Sonnet 5.5", meta: { tier: "standard", provider: "anthropic" } });
-    const { deps, calls } = fakeDeps({ plan: "pro", path: [msg(Q1, "user", { content: "Why does my sourdough not rise?" })] });
-    const reads = { ...deps.reads, path: async (c: string, leaf: string | null, n: number) => (leaf === A1 && n === 1 ? [replaced] : deps.reads.path(c, leaf, n)) };
-    await run({ ...deps, reads, openai: gpt, openaiConnected: true }, { action: "regenerate", conversationId: CONV, messageId: Q1, replacing: A1, model: "auto", effort: "balanced", mode: "text", aspect: "1:1" } as TurnRequest);
-    expect(calls.find((c) => c.name === "beginReply")!.input.model).toMatch(/^gpt-6/);
-  });
-
   it("never hands over an answer that has started, or a workspace's own Claude key (stage 201)", async () => {
-    // GPT-6 Luna starts the answer and then fails: what was written stays, and nothing else is asked.
-    const half = { ...fakeModel(["Half an"], () => ({ ok: false, failure: "PROVIDER_ERROR", usage: null, aborted: false })), provider: "openai" as const };
-    const claude = fakeModel(["Other."], () => ({ ok: true, stop: "end", usage: { model: "claude-haiku-5-5", inputTokens: 1, outputTokens: 1 } }));
-    const started = fakeDeps({ model: claude, plan: "pro" });
-    const a = await run({ ...started.deps, openai: half, openaiConnected: true }, send());
+    // Sonnet starts the answer and then fails: what was written stays, and nothing else is asked.
+    const half = fakeModel(["Half an"], () => ({ ok: false, failure: "PROVIDER_ERROR", usage: null, aborted: false }));
+    const other = { ...fakeModel(["Other."], () => ({ ok: true, stop: "end", usage: { model: "gpt-6-luna", inputTokens: 1, outputTokens: 1 } })), provider: "openai" as const };
+    const started = fakeDeps({ model: half, plan: "pro" });
+    const a = await run({ ...started.deps, openai: other, openaiConnected: true }, send());
     expect(a.events.some((e) => e.type === "route")).toBe(false);
     expect(a.events.find((e) => e.type === "done")).toMatchObject({ status: "failed" });
-    expect(claude.requests).toHaveLength(0);
+    expect(other.requests).toHaveLength(0);
 
     const gpt = { ...fakeModel(["Other."], () => ({ ok: true, stop: "end", usage: { model: "gpt-6-luna", inputTokens: 1, outputTokens: 1 } })), provider: "openai" as const };
     const busy = fakeModel([], () => ({ ok: false, failure: "PROVIDER_BUSY", usage: null, aborted: false }));
@@ -547,10 +586,10 @@ describe("live web search before the answer (stage 205)", () => {
 
     const follow = fakeDeps({ path: [msg(Q1, "user", { content: "Name ideas for my bakery?" }), msg(A1, "assistant", { parentId: Q1, content: "Rise and Crumb." })] });
     (follow.deps.claude as unknown as { complete: unknown }).complete = async () => ({ text: '{"queries":["bakery"],"freshness":"any"}', usage: null });
-    withResearch(follow.deps, { context: "x", status: "done", usage: { model: "claude-haiku-5-5", inputTokens: 300, outputTokens: 40 } });
+    withResearch(follow.deps, { context: "x", status: "done", usage: { model: "claude-sonnet-5-5", inputTokens: 300, outputTokens: 40 } });
     await run(follow.deps, send({ conversationId: CONV, parentId: A1, text: "Which of them is taken already?" }));
     expect(follow.calls.filter((c) => c.name === "reserve")).toHaveLength(2);
-    expect(follow.calls.filter((c) => c.name === "settle").some((c) => c.input.usage?.model === "claude-haiku-5-5")).toBe(true);
+    expect(follow.calls.filter((c) => c.name === "settle").some((c) => c.input.usage?.inputTokens === 300)).toBe(true);
   });
 
   it("stopping during the search ends the answer as stopped, with nothing charged", async () => {
@@ -639,40 +678,40 @@ describe("whether the web is checked at all (stage 206)", () => {
     expect(unsure.calls.filter((c) => c.name === "reserve")).toHaveLength(2);
   });
 
-  it("a request for news in general is answered by a stronger model with room for eight stories, however few its words", async () => {
+  it("a request for news in general has room for eight stories and thinks a little more on a paid plan, however few its words", async () => {
     const news = fakeModel(["# Tech news"], () => ({ ok: true, stop: "end", usage: { model: "claude-sonnet-5-5", inputTokens: 10, outputTokens: 5 } }));
     const { deps, calls } = fakeDeps({ model: news, plan: "pro" });
     withResearch(deps);
     await run(deps, send({ text: "Tech news today", effort: "quick" }));
-    // By its words alone it is a simple everyday question for the fastest model. As a roundup it is read as analysis that is hard.
-    expect(calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-sonnet-5-5");
+    // By its words alone it is a simple everyday question. As a roundup it is read as analysis that is hard.
+    expect(calls.find((c) => c.name === "writeReply" && c.input.meta?.route)?.input.meta.route ?? {}).toMatchObject({ tier: "standard" });
     expect((news.requests[0] as { maxOutputTokens: number }).maxOutputTokens).toBe(9_000);
-    // On Free it keeps the plan's own model, so a roundup can be asked for every day inside the allowance, and has the same room.
-    const freeNews = fakeModel(["# Tech news"], () => ({ ok: true, stop: "end", usage: { model: "claude-haiku-5-5", inputTokens: 10, outputTokens: 5 } }));
+    // On Free it is read as the plain question it looks like, so it costs less, and has the same room.
+    const freeNews = fakeModel(["# Tech news"], () => ({ ok: true, stop: "end", usage: { model: "claude-sonnet-5-5", inputTokens: 10, outputTokens: 5 } }));
     const free = fakeDeps({ model: freeNews });
     withResearch(free.deps);
     await run(free.deps, send({ text: "Tech news today", effort: "quick" }));
-    expect(free.calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-haiku-5-5");
+    expect(free.calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-sonnet-5-5");
     expect((freeNews.requests[0] as { maxOutputTokens: number }).maxOutputTokens).toBe(9_000);
     // The words alone don't make one: the person's own text to work on isn't going to the web, so it is an ordinary request.
-    const own = fakeModel(["Good news: the updates are ready."], () => ({ ok: true, stop: "end", usage: { model: "claude-haiku-5-5", inputTokens: 10, outputTokens: 5 } }));
+    const own = fakeModel(["Good news: the updates are ready."], () => ({ ok: true, stop: "end", usage: { model: "claude-sonnet-5-5", inputTokens: 10, outputTokens: 5 } }));
     const text = fakeDeps({ model: own, plan: "pro" });
     const looked = withResearch(text.deps);
     await run(text.deps, send({ text: "Proofread this: Good news, the latest updates are ready.", effort: "quick" }));
     expect(looked).toHaveLength(0);
-    expect(text.calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-haiku-5-5");
-    expect((own.requests[0] as { maxOutputTokens: number }).maxOutputTokens).toBe(4_096);
+    expect(text.calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-sonnet-5-5");
+    expect((own.requests[0] as { maxOutputTokens: number }).maxOutputTokens).toBe(6_000);
     // A question with one answer is routed as it always was.
-    const plain = fakeModel(["Sunny."], () => ({ ok: true, stop: "end", usage: { model: "claude-haiku-5-5", inputTokens: 10, outputTokens: 5 } }));
+    const plain = fakeModel(["Sunny."], () => ({ ok: true, stop: "end", usage: { model: "claude-sonnet-5-5", inputTokens: 10, outputTokens: 5 } }));
     const one = fakeDeps({ model: plain });
     withResearch(one.deps);
     await run(one.deps, send({ text: "What is the weather in Colombo today?", effort: "quick" }));
-    expect(one.calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-haiku-5-5");
-    expect((plain.requests[0] as { maxOutputTokens: number }).maxOutputTokens).toBe(4_096);
+    expect(one.calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-sonnet-5-5");
+    expect((plain.requests[0] as { maxOutputTokens: number }).maxOutputTokens).toBe(6_000);
     // With the web switched off there is nothing to round up: it is a plain question again.
-    const off = fakeDeps({ model: fakeModel(["I can't check."], () => ({ ok: true, stop: "end", usage: { model: "claude-haiku-5-5", inputTokens: 10, outputTokens: 5 } })) });
+    const off = fakeDeps({ model: fakeModel(["I can't check."], () => ({ ok: true, stop: "end", usage: { model: "claude-sonnet-5-5", inputTokens: 10, outputTokens: 5 } })) });
     await run(off.deps, send({ text: "Tech news today", effort: "quick", web: false }));
-    expect(off.calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-haiku-5-5");
+    expect(off.calls.find((c) => c.name === "beginTurn")!.input.model).toBe("claude-sonnet-5-5");
   });
 
   it("a request for news in general goes to the planner however short and plain it is, so it is searched in parts", async () => {
@@ -981,7 +1020,7 @@ describe("memory and long conversations (stage 207)", () => {
     let asked = "";
     (model as unknown as { complete: unknown }).complete = async (request: { system: string; input: string }) => {
       asked = request.input;
-      return { text: "The person is planning a bakery launch. They asked about names, prices and a budget, and settled on Saturday.", usage: { model: "claude-haiku-5-5", inputTokens: 900, outputTokens: 60 } };
+      return { text: "The person is planning a bakery launch. They asked about names, prices and a budget, and settled on Saturday.", usage: { model: "claude-sonnet-5-5", inputTokens: 900, outputTokens: 60 } };
     };
     const { deps, calls } = fakeDeps({ model, path });
     const later: (() => Promise<void>)[] = [];
@@ -996,11 +1035,11 @@ describe("memory and long conversations (stage 207)", () => {
     await later[0]!();
     const save = calls.find((c) => c.name === "saveSummary")!.input;
     // 72 messages with the new question and answer; the newest 24 are left alone, and the last one covered is an answer.
-    expect(save).toMatchObject({ messageId: path[47]!.id, covers: 48, model: "claude-haiku-5-5" });
+    expect(save).toMatchObject({ messageId: path[47]!.id, covers: 48, model: "claude-sonnet-5-5" });
     expect(save.summary).toMatch(/bakery launch/);
     expect(asked).toContain("Person: Message 0");
     expect(asked).not.toContain("Message 48");
-    expect(calls.filter((c) => c.name === "settle").some((c) => c.input.usage?.model === "claude-haiku-5-5")).toBe(true);
+    expect(calls.filter((c) => c.name === "settle").some((c) => c.input.usage?.inputTokens === 900)).toBe(true);
   });
 
   it("a summary that fails costs nothing and breaks nothing", async () => {

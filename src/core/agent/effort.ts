@@ -6,7 +6,7 @@ export const EFFORTS = ["fast", "balanced", "deep"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
 export const EFFORT_LABELS: Record<Effort, { title: string; detail: string }> = {
-  fast: { title: "Fast", detail: "The quickest models. Stretches your usage furthest." },
-  balanced: { title: "Balanced", detail: "Farbaek picks the model for each step. Recommended." },
-  deep: { title: "Deep", detail: "The strongest model your plan includes, for hard problems. Uses your usage faster." },
+  fast: { title: "Fast", detail: "The least thinking, for small changes. Stretches your usage furthest." },
+  balanced: { title: "Balanced", detail: "Thinks as much as most work needs. Recommended." },
+  deep: { title: "Deep", detail: "Thinks hardest, for hard problems. Uses your usage faster." },
 };

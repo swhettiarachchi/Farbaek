@@ -114,7 +114,7 @@ export function SecondCheckCard({
           ) : null}
           <p className="text-xs leading-relaxed text-ink-3">
             Checked by {modelName(check.model)} on <LocalTime iso={check.createdAt} />.{" "}
-            {check.independent ? "A different model from the one that wrote the change." : "The same model that wrote the change, because the plan has no other: a second read, not an independent one."}
+            {check.independent ? "A different model from the one that wrote the change." : "The same model that wrote the change: a second read, not an independent one."}
           </p>
         </div>
       ) : null}

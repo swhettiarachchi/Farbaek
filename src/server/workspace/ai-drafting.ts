@@ -12,7 +12,7 @@ import { routeModel } from "@/server/ai/routing";
 import type { ContractDrafter, DraftBrief } from "@/server/ai/contract-drafter";
 import { contractPromptTokens } from "@/server/ai/prompts";
 import { reserveUnits } from "@/core/billing/rate-card";
-import { percentAfter, refundAndFail, reserveUsage, resolvePlan, settleUsage, type AiUsageDeps, type ModelSource } from "./ai-usage";
+import { draftRooms, percentAfter, refundAndFail, reserveRoom, resolvePlan, settleUsage, type AiUsageDeps, type ModelSource } from "./ai-usage";
 import { draftingEvents, fail, requireContributor, type WriteDeps, type WriteResult } from "./use-cases";
 
 export type { AiAvailability, AiUsageDeps, ModelSource } from "./ai-usage";
@@ -45,18 +45,19 @@ export async function draftContractWithAi(
 
   const billing = await resolvePlan(deps, input.orgId);
   if (!billing.ok) return billing;
-  // Drafting a contract is planning: Auto routing keeps it on a fast model unless Deep is asked for.
+  // Drafting a contract is planning. Auto's one Claude model writes it, thinking as hard as the effort asks (ADR 0377).
   const choice = routeModel({ plan: billing.value.plan, family: models.family, step: "plan", effort: input.effort ?? "balanced" });
   const drafter = models.create(choice);
 
-  const units = reserveUnits(drafter.model, contractPromptTokens(input.brief), drafter.maxOutputTokens);
-  const reserved = await reserveUsage(deps, { orgId: input.orgId, userId: input.userId, taskId: task.id, operation: "contract_draft", units, manual: MANUAL_CONTRACT, billing: billing.value });
+  const promptTokens = contractPromptTokens(input.brief);
+  const units = (outputTokens: number) => reserveUnits(drafter.model, promptTokens, outputTokens);
+  const reserved = await reserveRoom(deps, { orgId: input.orgId, userId: input.userId, taskId: task.id, operation: "contract_draft", units, manual: MANUAL_CONTRACT, billing: billing.value }, draftRooms(drafter.maxOutputTokens));
   if (!reserved.ok) return reserved;
-  const { entryId } = reserved.value;
+  const { entryId, outputTokens } = reserved.value;
 
   let outcome;
   try {
-    outcome = await drafter.draft(input.brief);
+    outcome = await drafter.draft(input.brief, undefined, outputTokens);
   } catch {
     outcome = { ok: false as const, failure: "PROVIDER_ERROR" as const, usage: null };
   }

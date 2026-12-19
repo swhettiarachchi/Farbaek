@@ -8,7 +8,7 @@
  * second round for what the first one missed).
  *
  * A short, self-contained English question that plainly needs the web is planned here, with no model call. Anything else is
- * planned by a small fast model (server/web/planner.ts), with the plan made here as its fallback. That fallback never sends a
+ * planned by a small model call (server/web/planner.ts), with the plan made here as its fallback. That fallback never sends a
  * Sinhala question to the search engines as it was typed: it is read into search words first (gloss.ts). Queries never carry
  * email addresses, phone numbers, long numbers, links or anything that looks like a secret.
  */

@@ -3,9 +3,9 @@
  * the searches, search, rank what came back, read the best pages, and hand the model numbered, dated sources.
  *
  * Three depths, chosen from the question, never by the person:
- * - quick: one search, four pages read, 9 seconds at most;
- * - standard: two or three searches side by side, six pages, 12 seconds;
- * - deep: a task in up to five parts, then a second round for what those pages didn't cover, up to twelve sources, 36 seconds.
+ * - quick: one search, four pages read, 11 seconds at most;
+ * - standard: two or three searches side by side, six pages, 14 seconds;
+ * - deep: a task in up to five parts, then a second round for what those pages didn't cover, up to twelve sources, 38 seconds.
  *
  * A search for something recent that comes back nearly empty is run once more without its date limit (engines that can't filter
  * by date are left out of a dated search without saying so). Results that carry none of the plan's words are left out; when
@@ -31,7 +31,7 @@ import type { ReaderClient } from "./reader-client";
 import type { Breaker } from "./search/health";
 import { SearchError, type SearchProvider } from "./search/provider";
 
-export const RESEARCH_DEADLINE_MS: Record<Depth, number> = { quick: 9_000, standard: 12_000, deep: 36_000 };
+export const RESEARCH_DEADLINE_MS: Record<Depth, number> = { quick: 11_000, standard: 14_000, deep: 38_000 };
 /** Pages opened in the first round; the rest of the results are given as snippets. */
 const PAGES_TO_READ: Record<Depth, number> = { quick: 4, standard: 6, deep: 6 };
 /** Sources an answer is given, read or not. */
@@ -161,7 +161,7 @@ export async function research(deps: ResearchDeps, input: ResearchInput): Promis
   const reader = deps.reader;
 
   input.onStage?.({ stage: "planning" });
-  const planned = await planSearch({ question: input.question, earlier: input.earlier, need: input.need, local: input.local, model: input.plannerModel, modelId: input.plannerModelId, signal: input.signal, now: started, timeoutMs: 4_000, known: input.known });
+  const planned = await planSearch({ question: input.question, earlier: input.earlier, need: input.need, local: input.local, model: input.plannerModel, modelId: input.plannerModelId, signal: input.signal, now: started, known: input.known });
   let plannerUsage = planned.usage;
   if (planned.miss) log("warn", "web.planner_missed", { why: planned.miss, ms: deps.now() - started });
   if (input.signal.aborted) return failed("stopped", at, planned.plan?.queries ?? [], plannerUsage);
@@ -278,7 +278,7 @@ export async function research(deps: ResearchDeps, input: ResearchInput): Promis
   // Round two, for a deep task: what the pages found don't cover yet.
   if (depth === "deep" && left() > SECOND_ROUND.leastMs && input.plannerModel?.complete && input.plannerModelId) {
     input.onStage?.({ stage: "checking" });
-    const gap = await planGap({ task: input.question, queries, titles: docs.map((d) => `${d.title} (${d.site})`), model: input.plannerModel, modelId: input.plannerModelId, signal: input.signal, timeoutMs: 4_000 });
+    const gap = await planGap({ task: input.question, queries, titles: docs.map((d) => `${d.title} (${d.site})`), model: input.plannerModel, modelId: input.plannerModelId, signal: input.signal });
     plannerUsage = addUsage(plannerUsage, gap.usage);
     if (input.signal.aborted) return stopped();
     if (gap.queries.length > 0 && left() > 7_000) {

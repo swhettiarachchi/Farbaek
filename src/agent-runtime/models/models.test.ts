@@ -46,7 +46,7 @@ describe("Claude adapter", () => {
     await conversation.send({});
     await conversation.send({ toolResults: [{ id: "toolu_1", content: "file text", isError: false }], text: "note" });
 
-    expect(requests[0]).toMatchObject({ model: "claude-opus-5-5", thinking: { type: "adaptive" }, cache_control: { type: "ephemeral" }, tools: [{ name: "read_file", eager_input_streaming: true }] });
+    expect(requests[0]).toMatchObject({ model: "claude-sonnet-5-5", thinking: { type: "adaptive" }, cache_control: { type: "ephemeral" }, tools: [{ name: "read_file", eager_input_streaming: true }] });
     const second = requests[1]!.messages;
     expect(second).toHaveLength(3);
     expect(second[1]).toEqual({ role: "assistant", content: replies[0]!.content });

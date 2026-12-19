@@ -10,7 +10,7 @@
  *   FARBAEK_AGENT_KEEP=1         optional: keep the agent paired afterwards
  *
  * One tiny real model step goes through the model gateway on Fast effort
- * (Claude Haiku, metered from the workspace's usage). The run itself uses a
+ * (Claude Sonnet, metered from the workspace's usage). The run itself uses a
  * scripted stand-in, labelled "farbaek-smoke-script", that makes one small
  * edit inside the contract's scope. The proposal it submits
  * is an ordinary pending proposal; discard it in the web app afterwards.
@@ -103,7 +103,7 @@ describe.skipIf(!enabled)("Farbaek Agent smoke test", () => {
       tools: [],
       messages: [{ role: "user", content: "Reply with the word ready." }],
     });
-    expect(step.routedModel).toBe("claude-haiku-5-5");
+    expect(step.routedModel).toBe("claude-sonnet-5-5");
     expect(step.message.content.some((b) => b.type === "text")).toBe(true);
     expect(step.message.usage.output_tokens).toBeGreaterThan(0);
     expect(step.usage.percent).not.toBeNull();

@@ -3,7 +3,7 @@ import { getPlan } from "@/core/billing/catalog";
 import { resolveEffectivePlan, trialWindow } from "@/core/billing/trial";
 import type { WalletView } from "@/core/billing/wallet";
 import { FREE_WHILE_TESTING, USAGE_OPERATIONS, isFreeWhileTesting } from "@/config/usage";
-import { aiAvailability, refundUsage, reserveMetered, resolveMetering, settleAsFreeRetry, settleUsage, typicalUnits, unitsFor, type AiUsageDeps, type FreeUsageDeps, type UsageContext } from "./ai-usage";
+import { aiAvailability, refundUsage, reserveMetered, reserveRoom, resolveMetering, settleAsFreeRetry, settleUsage, typicalUnits, unitsFor, type AiUsageDeps, type FreeUsageDeps, type UsageContext } from "./ai-usage";
 
 const NOW = new Date("2026-10-14T10:00:00.000Z");
 const free = resolveEffectivePlan({ state: "free" }, NOW);
@@ -41,6 +41,44 @@ describe("aiAvailability", () => {
     expect(aiAvailability({ ...base, wallet: wallet(0, 100), free: true }).disabledReason).toBeNull();
     expect(aiAvailability({ ...empty, writeReason: "Read-only demo." }).disabledReason).toBe("Read-only demo.");
     expect(aiAvailability({ ...empty, keyPresent: false, notConnectedReason: "Farbaek's AI is paused." }).disabledReason).toMatch(/^Farbaek's AI is paused\./);
+  });
+});
+
+describe("reserving for the longest reply there is room for (ADR 0377)", () => {
+  const input = { orgId: "o1", userId: "u1", taskId: null, operation: "chat" as const, manual: "By hand." };
+  function deps(left: number, error = "QUOTA_EXCEEDED") {
+    const tried: number[] = [];
+    const d: UsageContext & AiUsageDeps = {
+      billing: async () => ({ state: "free" }),
+      now: () => NOW,
+      newEventId: () => "key-1",
+      listUsageGrants: async () => [],
+      reserveUsage: async (i) => (tried.push(i.units), i.units <= left ? { ok: true, value: "entry-1" } : { ok: false, error }),
+      settleUsage: async () => ({ ok: true, value: null }),
+    };
+    return { d, tried };
+  }
+  const units = (outputTokens: number) => outputTokens / 10;
+
+  it("takes the full reply when it fits, and says which reply was reserved", async () => {
+    const { d, tried } = deps(5_000);
+    expect(await reserveRoom(d, { ...input, units }, [16_000, 8_000, 4_000])).toMatchObject({ ok: true, value: { entryId: "entry-1", units: 1_600, outputTokens: 16_000 } });
+    expect(tried).toEqual([1_600]);
+  });
+
+  it("tries a shorter reply when usage is low, instead of refusing", async () => {
+    const { d, tried } = deps(900);
+    expect(await reserveRoom(d, { ...input, units }, [16_000, 8_000, 4_000])).toMatchObject({ ok: true, value: { units: 800, outputTokens: 8_000 } });
+    expect(tried).toEqual([1_600, 800]);
+  });
+
+  it("refuses when not even the shortest fits, and never tries again for another reason", async () => {
+    const none = deps(10);
+    expect(await reserveRoom(none.d, { ...input, units }, [16_000, 8_000, 4_000])).toMatchObject({ ok: false, code: "QUOTA_EXCEEDED" });
+    expect(none.tried).toEqual([1_600, 800, 400]);
+    const limited = deps(10, "RATE_LIMITED");
+    expect((await reserveRoom(limited.d, { ...input, units }, [16_000, 8_000, 4_000])).ok).toBe(false);
+    expect(limited.tried).toEqual([1_600]);
   });
 });
 

@@ -163,10 +163,10 @@ export function createGeminiContractDrafter(options: GeminiOptions): ContractDra
   return {
     model: options.model,
     maxOutputTokens: DRAFT_MAX_OUTPUT_TOKENS,
-    async draft(brief, signal): Promise<DraftOutcome> {
+    async draft(brief, signal, room = DRAFT_MAX_OUTPUT_TOKENS): Promise<DraftOutcome> {
       const r = await generate(
         options,
-        { system: CONTRACT_SYSTEM_PROMPT, user: contractBriefMessage(brief), schema: ContractDraftSchema, maxOutputTokens: DRAFT_MAX_OUTPUT_TOKENS, timeoutMs: 90_000 },
+        { system: CONTRACT_SYSTEM_PROMPT, user: contractBriefMessage(brief), schema: ContractDraftSchema, maxOutputTokens: Math.min(room, DRAFT_MAX_OUTPUT_TOKENS), timeoutMs: 90_000 },
         signal,
       );
       return r.ok ? { ok: true, draft: r.value, usage: r.usage } : { ok: false, failure: r.failure, usage: r.usage };
@@ -178,10 +178,10 @@ export function createGeminiChangeProposer(options: GeminiOptions): ChangePropos
   return {
     model: options.model,
     maxOutputTokens: PROPOSAL_MAX_OUTPUT_TOKENS,
-    async propose(brief, signal): Promise<ProposalOutcome> {
+    async propose(brief, signal, room = PROPOSAL_MAX_OUTPUT_TOKENS): Promise<ProposalOutcome> {
       const r = await generate(
         options,
-        { system: PROPOSAL_SYSTEM_PROMPT, user: proposalBriefMessage(brief), schema: ProposalOutputSchema, maxOutputTokens: PROPOSAL_MAX_OUTPUT_TOKENS, timeoutMs: 300_000 },
+        { system: PROPOSAL_SYSTEM_PROMPT, user: proposalBriefMessage(brief), schema: ProposalOutputSchema, maxOutputTokens: Math.min(room, PROPOSAL_MAX_OUTPUT_TOKENS), timeoutMs: 300_000 },
         signal,
       );
       return r.ok ? { ok: true, output: r.value, usage: r.usage } : { ok: false, failure: r.failure, usage: r.usage };

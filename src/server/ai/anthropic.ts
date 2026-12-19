@@ -81,12 +81,12 @@ export function createAnthropicContractDrafter(options: AnthropicCallOptions = {
   return {
     model,
     maxOutputTokens: MAX_OUTPUT_TOKENS,
-    async draft(brief, signal): Promise<DraftOutcome> {
+    async draft(brief, signal, room = MAX_OUTPUT_TOKENS): Promise<DraftOutcome> {
       try {
         const message = await client.beta.messages.parse(
           {
             model,
-            max_tokens: MAX_OUTPUT_TOKENS,
+            max_tokens: Math.min(room, MAX_OUTPUT_TOKENS),
             ...fallbackParams(model),
             thinking: { type: "adaptive" },
             output_config: { effort: options.effort ?? "medium", format: betaZodOutputFormat(ContractDraftSchema) },
@@ -126,13 +126,13 @@ export function createAnthropicChangeProposer(options: AnthropicCallOptions = {}
   return {
     model,
     maxOutputTokens: PROPOSAL_MAX_OUTPUT_TOKENS,
-    async propose(brief, signal): Promise<ProposalOutcome> {
+    async propose(brief, signal, room = PROPOSAL_MAX_OUTPUT_TOKENS): Promise<ProposalOutcome> {
       try {
         // Streamed: proposals can be long, and streaming avoids request timeouts.
         const stream = client.beta.messages.stream(
           {
             model,
-            max_tokens: PROPOSAL_MAX_OUTPUT_TOKENS,
+            max_tokens: Math.min(room, PROPOSAL_MAX_OUTPUT_TOKENS),
             ...fallbackParams(model),
             thinking: { type: "adaptive" },
             output_config: { effort: options.effort ?? "medium", format: betaZodOutputFormat(ProposalOutputSchema) },

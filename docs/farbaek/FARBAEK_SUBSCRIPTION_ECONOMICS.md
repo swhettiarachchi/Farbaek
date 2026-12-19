@@ -40,9 +40,9 @@ Guidance only. One "turn" here is a question with some conversation before it an
 ## What this says about $3.99
 
 - The payment fee on a $3.99 charge is $0.76, about a fifth of the price, because 40 cents of it is fixed.
-- Billed monthly, $0.40 a month is left for AI. That is enough for everyday chat on a fast model, and not for the stronger models or the build agent.
+- Billed monthly, $0.40 a month is left for AI. That is enough for everyday chat on GPT-6 Luna, which a person can pick. Auto answers with Claude Sonnet 5.5 (ADR 0377), and the same money covers far fewer of its turns. It isn't enough for the build agent.
 - Billed once a year, the fixed fee is paid once, and $0.76 a month is left for AI: 1.9 times as much. A yearly Starter is the stronger offer.
-- Starter should say plainly what it is: everyday questions and writing on the fast model, with a clear monthly allowance. Images, video and the build agent belong to Plus and up, or to top-ups.
+- Starter should say plainly what it is: everyday questions and writing, with a clear monthly allowance. Images, video and the build agent belong to Plus and up, or to top-ups.
 
 ## Scenarios
 

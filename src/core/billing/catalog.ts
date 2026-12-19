@@ -61,14 +61,14 @@ export const FEATURE_LABELS: Record<FeatureKey, string> = {
   studio_kit_pro: "Studio kit Pro: more looks, story chapters and carousels for your sites",
   security_checks: "Full security checks: package audits, code scanning and an AI review",
   replay_and_recovery: "Replay and undo of applied changes",
-  opus_models: "Claude Opus for the hardest tasks",
+  opus_models: "Claude Opus to pick in Chat for a hard question",
   advanced_approvals: "Advanced approval workflows",
   policy_builder: "Write your own rules",
   shadow_mode: "Practice mode",
   team_collaboration: "Team collaboration",
   advanced_rbac: "Advanced roles and permissions",
   priority_support: "Priority support",
-  fable_models: "Claude Fable, the most capable model, for the hardest tasks",
+  fable_models: "Claude Fable, the most capable model, to pick in Chat",
   incident_response: "Tools for working through problems",
   impact_analysis: "See what a change could affect",
   advanced_autonomy: "More changes that can apply on their own",
@@ -155,7 +155,7 @@ const MAX_FEATURES = [...STUDIO_FEATURES, "advanced_rbac", "priority_support"] a
 const MAX_2X_FEATURES = [...MAX_FEATURES, "fable_models", "incident_response", "impact_analysis"] as const satisfies readonly FeatureKey[];
 const MAX_3X_FEATURES = [...MAX_2X_FEATURES, "advanced_autonomy"] as const satisfies readonly FeatureKey[];
 
-/** Free: about $0.50 of AI cost a month on fast models, and one sandbox hour, paid from the paid plans' margin. */
+/** Free: about $0.50 of AI cost a month, on the same model as every plan (ADR 0377), and one sandbox hour, paid from the paid plans' margin. */
 export const FREE_AI_USD = 0.5;
 
 type FixedLimits = Omit<PlanLimits, "aiUnitsPerMonth" | "retryUnitsPerMonth" | "sandboxHours">;
@@ -210,7 +210,7 @@ export const PLANS: readonly Plan[] = [
   {
     id: "free",
     name: "Free",
-    summary: "Try Farbaek on one project with fast models.",
+    summary: "Try Farbaek on one project.",
     pricing: { kind: "free" },
     limits: {
       workspaces: 1,
@@ -232,7 +232,7 @@ export const PLANS: readonly Plan[] = [
   paid(
     "pro",
     "Pro",
-    "For regular builders who want stronger models.",
+    "For people who build regularly.",
     5_000,
     25,
     { workspaces: 25, seats: 2, agents: 3, evaluationsPerMonth: 25_000, historyDays: 90, integrations: 3 },
@@ -241,7 +241,7 @@ export const PLANS: readonly Plan[] = [
   ),
   paid("studio", "Studio", "For small studios building for clients.", 7_999, 40, { workspaces: 50, seats: 3, agents: 5, evaluationsPerMonth: 50_000, historyDays: 90, integrations: 5 }, STUDIO_FEATURES),
   paid("max", "Max", "For people who build with Farbaek every day.", 10_000, 50, { workspaces: 100, seats: 5, agents: 10, evaluationsPerMonth: 100_000, historyDays: 180, integrations: 10 }, MAX_FEATURES),
-  paid("max_2x", "Max 2x", "Twice Max, with the most capable model.", 20_000, 100, { workspaces: 250, seats: 10, agents: 20, evaluationsPerMonth: 250_000, historyDays: 365, integrations: 20 }, MAX_2X_FEATURES),
+  paid("max_2x", "Max 2x", "Twice Max, with Claude Fable to pick in Chat.", 20_000, 100, { workspaces: 250, seats: 10, agents: 20, evaluationsPerMonth: 250_000, historyDays: 365, integrations: 20 }, MAX_2X_FEATURES),
   paid("max_3x", "Max 3x", "Three times Max, for teams shipping all day.", 30_000, 150, { workspaces: 500, seats: 20, agents: 50, evaluationsPerMonth: 500_000, historyDays: 365, integrations: 50 }, MAX_3X_FEATURES),
   {
     id: "enterprise",

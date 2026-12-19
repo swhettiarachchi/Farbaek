@@ -62,7 +62,7 @@ export async function runSecondCheck(deps: Deps, checkers: SecondCheckers, input
 
   const billing = await resolvePlan(deps, input.orgId);
   if (!billing.ok) return billing;
-  // Another company's model when there's one; otherwise a different Claude model, when the plan includes another.
+  // Another company's model when there's one. Otherwise Claude's own, which is said to be the same model when it is (ADR 0377).
   const choice =
     checkers.openai && checkers.openai.model !== proposal.model
       ? { checker: checkers.openai, independent: true }

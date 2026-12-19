@@ -96,7 +96,7 @@ export const turnRequestSchema = z.discriminatedUnion("action", [
     conversationId: id,
     /** The question to answer again. */
     messageId: id,
-    /** The answer being replaced, when there is one: the second opinion comes from another provider than it (stage 203). */
+    /** The answer being replaced, when there is one. Sent since stage 203; not read since asking again goes to the same model (stage 368). */
     replacing: id.optional(),
     model: modelChoice,
     effort: z.enum(EFFORTS),
@@ -149,7 +149,7 @@ export interface ChatMessage {
   rating: -1 | 1 | null;
   thinkingMs: number | null;
   /** why: what Farbaek AI chose the model for ("a question about code"), shown in the answer's details (ADR 0215). */
-  meta: { aspect?: string; prompt?: string; stop?: "length" | "refusal"; why?: string; tier?: "fast" | "standard" | "strong" | "frontier"; provider?: "anthropic" | "openai"; search?: SearchMeta; memory?: "saved" | "full" | "failed"; /** The project whose brief this answer was given (stage 282): its name. */ project?: string };
+  meta: { aspect?: string; prompt?: string; stop?: "length" | "refusal"; why?: string; tier?: "fast" | "standard" | "strong" | "frontier"; search?: SearchMeta; memory?: "saved" | "full" | "failed"; /** The project whose brief this answer was given (stage 282): its name. */ project?: string };
   createdAt: string;
   /** This message and its siblings, oldest first: an edited question or a new answer is a sibling. */
   siblings: string[];

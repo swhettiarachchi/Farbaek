@@ -34,7 +34,7 @@ const FEATURES: { icon: Icon; title: string; body: string }[] = [
   { icon: PenNibIcon, title: "Answers as they're written", body: "Read along as the answer arrives, and stop it whenever you like. What was written so far is kept." },
   { icon: PaperclipIcon, title: "Your files in the question", body: "Pictures, PDFs and text files, up to six at a time. Each is checked by what's inside it, not by its name." },
   { icon: GitBranchIcon, title: "Every version kept", body: "Edit a question or ask for another answer. The earlier versions stay, one tap away." },
-  { icon: SlidersHorizontalIcon, title: "The right model for each question", body: "Farbaek AI picks the model best placed to answer, and another steps in if one is busy. You can choose one yourself too." },
+  { icon: SlidersHorizontalIcon, title: "A strong model by default", body: "Claude Sonnet answers, and thinks harder when a question needs it. Another steps in if it's busy, and you can choose one yourself." },
   { icon: ImageIcon, title: "Pictures, made or changed", body: "Ask for a picture right in the chat, or open the image studio for styles, shapes and edits." },
   { icon: MicrophoneIcon, title: "Talk instead of typing", body: "Speak your question where your browser can hear it, and have any answer read aloud." },
   { icon: LinkSimpleIcon, title: "Read-only links", body: "Share a conversation with your workspace or with anyone, for 7 or 30 days, and turn the link off any time." },

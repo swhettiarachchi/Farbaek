@@ -8,7 +8,7 @@ import { resolveAiProvider } from "@/server/ai/config";
 import { LENS_MAX_OUTPUT_TOKENS } from "@/server/ai/lens-mapper";
 import { POLICY_DRAFT_MAX_OUTPUT_TOKENS } from "@/server/ai/policy-drafter";
 import { createChangeProposer, createContractDrafter } from "@/server/ai/providers";
-import { aiAvailability, typicalUnits, type AiAvailability } from "./ai-usage";
+import { aiAvailability, draftRooms, typicalUnits, type AiAvailability } from "./ai-usage";
 import { MANUAL_CONTRACT } from "./ai-drafting";
 import { MANUAL_LENS } from "./lens-suggestions";
 import { MANUAL_SECOND_CHECK } from "./second-check";
@@ -107,7 +107,7 @@ export async function loadAiAvailability(ctx: AppContext, ws: WorkspaceSummary, 
       // The model a Balanced run would use on this plan.
       const choice = routeModel({ plan: ws.plan, family: usable, step: operation === "contract_draft" ? "plan" : "write", effort: "balanced" });
       const model = operation === "contract_draft" ? createContractDrafter(usable, choice) : createChangeProposer(usable, choice);
-      needs = typicalUnits(operation, model.model, model.maxOutputTokens);
+      needs = typicalUnits(operation, model.model, draftRooms(model.maxOutputTokens)[1]);
     }
   }
   return aiAvailability({

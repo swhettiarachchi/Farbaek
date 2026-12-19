@@ -7,7 +7,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { log } from "@/server/observability/log";
 import type { ProviderUsage } from "./contract-drafter";
-import { TITLE_PROMPT, type ChatInputMessage, type ChatModel, type ChatOutcome } from "./chat-model";
+import { TITLE_OUTPUT_TOKENS, TITLE_PROMPT, type ChatInputMessage, type ChatModel, type ChatOutcome } from "./chat-model";
 
 function fallbackParams(model: string): { betas: ["server-side-fallback-2026-07-01"]; fallbacks: "default" } | Record<string, never> {
   return model.startsWith("claude-haiku") ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" };
@@ -139,7 +139,7 @@ export function createAnthropicChat(client: Anthropic = new Anthropic({ maxRetri
           {
             model: request.model,
             // Room for a short think first: thinking is on by default on current models, and counts toward this.
-            max_tokens: 2_000,
+            max_tokens: TITLE_OUTPUT_TOKENS,
             output_config: { effort: "low" },
             system: TITLE_PROMPT,
             messages: [{ role: "user", content: `Question:\n${request.question.slice(0, 2000)}\n\nAnswer:\n${request.answer.slice(0, 1500)}` }],

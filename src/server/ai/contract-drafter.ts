@@ -48,5 +48,6 @@ export interface ContractDrafter {
   readonly model: string;
   /** The most a draft can write, thinking included: usage is reserved for it before the call. */
   readonly maxOutputTokens: number;
-  draft(brief: DraftBrief, signal?: AbortSignal): Promise<DraftOutcome>;
+  /** `room` is the limit that was reserved, when less than the most fitted (ADR 0377). */
+  draft(brief: DraftBrief, signal?: AbortSignal, room?: number): Promise<DraftOutcome>;
 }
