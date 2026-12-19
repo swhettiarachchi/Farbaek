@@ -226,6 +226,7 @@ export function useOldPlanReads(setup: OldPlanSetup | null, on: ReadsAre): OldPl
     if (pictures) setUrls((now) => new Map([...now, ...pictures]));
     setInHand({ raw, words: r.words, open: true, groups: r.ask.groups, choice: firstChoice(r.ask) });
     setScans([]);
+    setProblem(null);
     tell.current.onRead({ id: newId(), at: Date.now(), words: r.words, method: r.method, ask: r.ask, scans: raw.sources.map((s) => ({ id: s.sha256, name: s.name, blob: new Blob([]), pdf: s.kind === "application/pdf", url: pictures?.get(s.sha256) ?? "", sha256: s.sha256 })), parts: [] });
   }, []);
   const clear = useCallback(() => {

@@ -533,6 +533,32 @@ const JOURNEYS = [
         await eventually(async () => /What you changed/.test(await area.innerText()) && /since the plan was last saved/.test(await area.innerText()), "the assistant goes through the changes");
         must(/drawn by hand/i.test(await area.innerText()), "the new line's points aren't said to be drawn by hand");
       });
+      await step("an old plan added in the chat is set beside the open plan, chosen from, put on, and taken back (stage 366)", async () => {
+        await open(page, "/app/survey/sample?step=plan");
+        await page.getByRole("radiogroup", { name: "Assistant or plan tools" }).getByRole("radio", { name: /^Assistant/ }).click();
+        const area = page.locator('section[aria-label="Assistant"]');
+        const sheet = () => page.locator("[data-plan-canvas]").evaluate((c) => c.textContent);
+        await eventually(() => area.isVisible(), "the assistant's area is shown", OPENS);
+        must(!/SAMPLEDUWA/.test(await sheet()), "the sample already has the old plan's other name");
+        // The words of the owner's brief, with nothing added yet: it asks for the plan instead of making one up.
+        await area.locator("[data-assist-input]").fill("Scan and read this uploaded old survey plan. Extract all the relevant information and incorporate it accurately into the survey plan I have already generated using FARBAEK.");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(() => area.getByRole("button", { name: "Use a sample old plan" }).first().isVisible(), "it asks for the old plan");
+        await area.getByRole("button", { name: "Use a sample old plan" }).first().click();
+        await eventually(async () => /Different on the two plans \(\d+\)/.test(await area.innerText()), "the two plans are set beside each other", OPENS);
+        await eventually(async () => /SAMPLEDUWA/.test(await sheet()), "the sheet shows the plan with the new words on it before they are put on");
+        const choice = area.getByRole("radio", { name: /Land claimed by B\. Sample/ }).first();
+        await choice.scrollIntoViewIfNeeded();
+        await choice.click();
+        await area.getByRole("button", { name: /^Put \d+ on my plan$/ }).click();
+        await eventually(async () => /still open, so the plan isn't settled against the old plan yet/.test(await area.innerText()), "the report says what is still open");
+        must(/SAMPLEDUWA/.test(await sheet()) && /B\. Sample/.test(await sheet()), "what was chosen isn't on the sheet");
+        await area.locator("[data-assist-input]").fill("Compare the dates in both plans.");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(async () => /Dates: the one on the old plan is on yours too\./.test(await area.innerText()), "a part is compared when it is asked for");
+        await area.getByRole("button", { name: "Take back" }).first().click();
+        await eventually(async () => !/SAMPLEDUWA/.test(await sheet()) && !/B\. Sample/.test(await sheet()), "Take back takes it all off again");
+      });
       await step("the Export step opens", async () => {
         await page.locator('a[href*="step=export"]').first().click();
         await eventually(async () => new URL(page.url()).searchParams.get("step") === "export", "Export opens", OPENS);

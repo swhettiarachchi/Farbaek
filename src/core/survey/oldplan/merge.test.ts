@@ -103,8 +103,9 @@ describe("an old plan set beside the open one", () => {
   it("doesn't tick what was hard to read", () => {
     const raw = rawRead({ details: details({ fields: [field("village", "Samp?town", "Samp?town", "unclear"), field("district", "Gampaha", "Gampaha", "partly")] }) });
     const p = mergePlan(input(landPlan(), raw));
-    expect(row(p, "sheet.village")).toMatchObject({ category: "new", ticked: false });
     expect(row(p, "sheet.village").trust!.level).toBe("unclear");
+    // Kept out of the new things, which can be ticked together, and still there to put on once it is made out.
+    expect(row(p, "sheet.village")).toMatchObject({ category: "unclear", take: "add", ticked: false });
     expect(row(p, "sheet.district").ticked).toBe(false);
   });
 

@@ -215,7 +215,9 @@ function build(input: MergeInput): Built {
   const add = (item: Omit<MergeItem, "ticked" | "planKey"> & { planKey?: string | null; ticked?: boolean }, put?: Put, oldKey?: string) => {
     let key = item.key;
     for (let k = 2; items.some((x) => x.key === key); k++) key = `${item.key}#${k}`;
-    items.push({ ...item, key, planKey: item.planKey ?? null, ticked: item.take !== null && (item.ticked ?? (item.category === "new" && item.trust?.level === "sure")) });
+    // What the reader couldn't make out is never among the new things, which can be ticked together: it is one to look at by itself.
+    const category: MergeCategory = item.category === "new" && item.trust?.level === "unclear" ? "unclear" : item.category;
+    items.push({ ...item, key, category, planKey: item.planKey ?? null, ticked: item.take !== null && (item.ticked ?? (item.category === "new" && item.trust?.level === "sure")) });
     if (put && item.take) puts.set(key, put);
     if (oldKey) links.set(oldKey, [...(links.get(oldKey) ?? []), key]);
   };

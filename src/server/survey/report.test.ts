@@ -7,6 +7,8 @@ vi.mock("server-only", () => ({}));
 import { filledCounts, reportPages, sourceNotes, type ReportInput } from "@/core/survey/export/report";
 import type { Finding } from "@/core/survey/qc";
 import { textWidth, type SceneText } from "@/core/survey/sheet/scene";
+import { mergeInto, mergePlan, startChoice } from "@/core/survey/oldplan/merge";
+import { sampleRawRead } from "@/core/survey/oldplan/sample";
 import { buildPlan } from "@/core/survey/view";
 import { renderPdf } from "./pdf";
 import { planInputFor } from "./present";
@@ -65,6 +67,29 @@ describe("what each import's record says was worked out", () => {
     expect(sourceNotes({})).toEqual([]);
     expect(sourceNotes({ reduction: { points: "many" } })).toEqual([]);
     expect(sourceNotes({ reduction: { ...traverse, traverse: { ...traverse.traverse, adjusted: { method: "least squares", engine: "x", largest: 0 } } } })).toEqual([]);
+  });
+});
+
+describe("the old plan in the checks and sources report (stage 366)", () => {
+  it("lists what came over, what is missing and what differs, with the scan it was read from, and never says it is verified", async () => {
+    const now = new Date("2026-12-19T08:00:00Z");
+    const data = sampleProject();
+    const merge = { document: data.drawing.document, points: data.points, raw: sampleRawRead(now), now };
+    const { document } = mergeInto(merge, startChoice(mergePlan(merge)));
+    const after = { ...data, drawing: { ...data.drawing, document } };
+    const input = await planInputFor(after);
+    const r = reportInputFor(after, input, buildPlan(input), now);
+    const text = all(r);
+    expect(text).toContain("The old plan beside this one");
+    expect(text).toContain(`Sample old plan.jpg, SHA-256 ${merge.raw.sources[0]!.sha256}`);
+    expect(text).toContain("Said differently on the two plans (");
+    expect(text).toContain("Waiting for you to confirm (");
+    expect(text).toContain("so the plan isn't settled against the old plan yet.");
+    expect(text).toContain("none of them replaces the survey's");
+    const pages = reportPages(r);
+    for (const p of pages) for (const t of p.items) if (t.kind === "text") expect(t.x + textWidth(t.text, t.size, t.font)).toBeLessThanOrEqual(192.01);
+    // A plan no old plan was read into says nothing of one.
+    expect(all(await sampleInput())).not.toContain("The old plan beside this one");
   });
 });
 

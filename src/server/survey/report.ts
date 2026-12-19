@@ -5,6 +5,7 @@ import { liveInk } from "@/core/survey/sketchintel/verify";
 import { correctionReportLines } from "@/core/survey/corrections";
 import { provenanceLive } from "@/core/survey/document";
 import { filledCounts, sourceNotes, type ReportInput } from "@/core/survey/export/report";
+import { oldPlanReport } from "@/core/survey/oldplan/import-report";
 import { SURVEY_ENGINE_VERSION } from "@/core/survey/version";
 import type { PlanView } from "@/core/survey/view";
 import { personName, type ApprovalStatus } from "./present";
@@ -45,6 +46,7 @@ export function reportInputFor(data: SurveyProjectData, input: { crsConfirmation
     sketch = { reader: readerName(doc.sketch.model), at: doc.sketch.readAt, photos: doc.sketch.files.length, readings: doc.sketch.readings.length, agree, close, differ, unmatched, unchecked: doc.sketch.readings.length - agree - close - differ - unmatched, unreadable: doc.sketch.unreadable.length, ...inkSaid(liveInk(doc, data.points)) };
   }
   const current = input.approvalStatus.current;
+  const old = oldPlanReport({ doc, transfer: view.transfer, against: view.against, findings: view.findings });
   return {
     projectName: data.project.name,
     version: data.drawing.version,
@@ -59,6 +61,7 @@ export function reportInputFor(data: SurveyProjectData, input: { crsConfirmation
     sources: data.sources.map((s) => ({ name: s.file_name, format: s.format, sha256: s.sha256, sizeBytes: s.size_bytes, points: s.point_count, at: s.created_at, notes: sourceNotes(s.settings) })),
     filled,
     sketch,
+    oldPlan: old ? { report: old, scans: (doc.detailsRead?.sources ?? []).map((s) => ({ name: s.name, sha256: s.sha256 })) } : null,
     findings: view.findings,
     versions: [...data.versions].sort((a, b) => b.version - a.version).map((v) => ({ version: v.version, note: v.note, at: v.createdAt })),
     versionsCut: data.versions.length >= VERSIONS_READ,
