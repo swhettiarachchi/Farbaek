@@ -25,8 +25,10 @@ import { tierOf, type AssistOutput, type CheckedTurn, type EarlierTurn, type Pla
 import { checksSince, type Before } from "@/core/survey/assistant/look";
 import { KEPT_MOST, keepMessage, readyMessages } from "@/core/survey/assistant/messages";
 import { NEXT_WORDS, aftermath, dayIsNear, waitsForYou, whatNext, type NextChoice, type NextPrompt } from "@/core/survey/assistant/proactive";
+import { saysLettering } from "@/core/survey/assistant/letter-reader";
 import { readCommand, type StepId } from "@/core/survey/assistant/reader";
 import { ambiguousNumbers } from "@/core/survey/assistant/session";
+import type { StyleName } from "@/core/survey/lettering/words";
 import { kindOfUpload } from "@/core/survey/autosurvey/start";
 import type { SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
@@ -57,6 +59,7 @@ import { VoiceCore, type VoiceCoreState } from "./voice-core";
 type ViewOp = Extract<PlanOp, { kind: "view" }>;
 type DivideOp = Extract<PlanOp, { kind: "divide" }>;
 type MeasureOp = Extract<PlanOp, { kind: "measure" }>;
+type LetteringOp = Extract<PlanOp, { kind: "letter_open" }>;
 
 /** What the plan editor lends the assistant: the plan as it stands, and the editor's own ways to change and show it. */
 export interface EditorBridge {
@@ -97,6 +100,10 @@ export interface EditorBridge {
   save(): void;
   openDivide(op: DivideOp): void;
   openEntry(op: MeasureOp): void;
+  /** The lettering styles that can be used by name: the workspace's saved ones, then the ready-made ones (stage 371). */
+  styles: readonly StyleName[];
+  /** Opens the Text tab's styles: to take the lettering from a scan (the ones given here, or one chosen there), or to save the plan's. */
+  openLettering(what: "learn" | "save", name: string, scans?: readonly File[]): void;
   /** Saves, then goes to a step, and to a part of its page when one is named. */
   goto(step: StepId, hash?: string): void;
   /** The checks as they stand for a plan document, with nothing previewed: the plan as it is, or as a change leaves it. */
@@ -382,17 +389,29 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
           return;
         }
         bridge.setMarks(r.touched);
-        const did = changes.map((o) => describeOp(o, ctx).text).join(". ");
+        // What couldn't be done is said as it is, and never counted as done (stage 371): a piece with no line to turn along, a part left as it was.
+        const notDone = new Set(r.skipped.flatMap((s) => (s.op === undefined ? [] : [s.op])));
+        const made = changes.filter((_, i) => !notDone.has(i));
+        const left = r.skipped.map((s) => `${s.what}: ${s.why}`);
+        if (made.length === 0) {
+          const why = left.join(" ");
+          addTurn({ ...base, outcome: "failed", message: why });
+          dispatch({ type: "failed", message: why });
+          say([why], lang, spoken, resumeLive);
+          return;
+        }
+        const done = made.map((o) => describeOp(o, ctx).text);
+        const did = [done.join(". "), ...left].join(left.length ? ". " : "");
         // What came with the change is said too: a refusal ("approve it and hide the walls") or the engine's answer in its card.
         const refused = checked.cannot ? CANNOT[checked.cannot] : "";
         // What it did to the checks, said by code from the plan as the change leaves it.
         const after = aftermath(before, bridge.checksOf(r.doc));
-        addTurn({ ...base, outcome: "done", patch: r.patch, message: did, changed: changes.map((o) => describeOp(o, ctx).text), ...(after ? { after } : {}) });
-        if (engine === "reader") recordLocal(bridge.projectId, base, changes, updateTurn);
-        else decide(base, "applied", changes);
+        addTurn({ ...base, outcome: "done", patch: r.patch, message: did, changed: done, ...(after ? { after } : {}) });
+        if (engine === "reader") recordLocal(bridge.projectId, base, made, updateTurn);
+        else decide(base, "applied", made);
         dispatch({ type: "result", phase: answers.length ? "answered" : "applied" });
         if (refused) setNotice(refused);
-        say(["Done.", refused, checked.explain, ...answers.map((x) => x.speak)].filter(Boolean), lang, spoken, resumeLive);
+        say([left.length ? "Done, but for a part of it." : "Done.", refused, checked.explain, ...answers.map((x) => x.speak)].filter(Boolean), lang, spoken, resumeLive);
         return;
       }
       if (handoffs.length) {
@@ -522,6 +541,20 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         giveScansAs("sketch", said);
         return;
       }
+      // Words about how the scan is lettered: its letters are measured in the lettering styles, and nothing it says is read (stage 371).
+      if (reads && !reads.preparing && reads.scans.length > 0 && saysLettering(said)) {
+        const given = reads.scans.flatMap((s) => (s.file ? [s.file] : []));
+        if (latest.current.listening) speech.abort();
+        voice.cancel();
+        setText("");
+        const reply = "I opened the lettering styles with your scan. Press Measure its lettering there: it's shown on the sheet before anything is used.";
+        addTurn(bareTurn({ id: newId(), at: Date.now(), words: said, inputMethod: method, lang: "en", outcome: "answered", say: reply }));
+        reads.clear();
+        dispatch({ type: "decided" });
+        if (latest.current.session.live) stopLive();
+        latest.current.bridge.openLettering("learn", "", given);
+        return;
+      }
       if (reads && (reads.scans.length > 0 || reads.preparing)) {
         if (latest.current.listening) speech.abort();
         voice.cancel();
@@ -548,7 +581,9 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         return;
       }
       const yesNo = alone?.kind === "control" && (alone.control === "apply" || alone.control === "discard");
-      const combined = asked && (answering || !alone || yesNo) ? `${asked.words.replace(/[.\s]+$/, "")}. ${said}` : said;
+      // A whole instruction about the lettering answers for itself: the choices under its questions are ones.
+      const whole = alone?.kind === "output" && alone.output.ops.length > 0 && alone.output.ops.every((o) => o.op.endsWith("_lettering"));
+      const combined = asked && !whole && (answering || !alone || yesNo) ? `${asked.words.replace(/[.\s]+$/, "")}. ${said}` : said;
       const instruction = combined.length <= 2_000 ? combined : said;
       // A newer instruction replaces one still being worked out: its reply never lands on top of this one. Anything the microphone
       // is hearing meanwhile (a tap on an answer while listening) is dropped too.
@@ -590,7 +625,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
       const told = recent(shownTurns, shownEarlier);
       const context = assistContext({ doc: bridge.doc, points: bridge.points, selection: bridge.selection, recent: told, step: "plan" });
       const today = localToday();
-      const check = (output: AssistOutput) => checkTurn({ instruction, output, doc: bridge.doc, points: bridge.points, selection: bridge.selection, refs: context.refs, inputMethod: method, today });
+      const check = (output: AssistOutput) => checkTurn({ instruction, output, doc: bridge.doc, points: bridge.points, selection: bridge.selection, refs: context.refs, inputMethod: method, today, styles: bridge.styles });
       setText("");
       if (read?.kind === "output") {
         finish(instruction, method, "reader", check(read.output), null);
@@ -603,7 +638,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         say([why], settings.lang, method === "voice" || latest.current.settings.mode === "live", ended ? undefined : resumeLive);
       };
       if (bridge.aiOff) {
-        failed(`${bridge.aiOff} Without AI the assistant still zooms, shows and hides layers, sets the paper and scale, moves labels, makes lots from picked points, and answers the area, the checks and what's missing.`, "reader");
+        failed(`${bridge.aiOff} Without AI the assistant still zooms, shows and hides layers, sets the paper and scale, moves labels, changes the lettering, makes lots from picked points, and answers the area, the checks and what's missing.`, "reader");
         return;
       }
       const ac = new AbortController();
@@ -615,7 +650,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         const res = await fetch(`/app/survey/${bridge.projectId}/assist`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ words: instruction, lang: method === "voice" ? settings.lang : scriptOf(instruction), inputMethod: method, document: bridge.doc, selection: bridge.selection, recent: told, today, facts: factsOf(bridge) }),
+          body: JSON.stringify({ words: instruction, lang: method === "voice" ? settings.lang : scriptOf(instruction), inputMethod: method, document: bridge.doc, selection: bridge.selection, recent: told, today, styles: bridge.styles.slice(0, 40), facts: factsOf(bridge) }),
           signal: ac.signal,
         });
         const body = (await res.json().catch(() => null)) as { ok: true; turnId: string; output: AssistOutput } | { ok: false; message: string } | null;
@@ -632,7 +667,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         // when it was said.
         // The model's refs (L1, P:12) are the ones it was sent; they name items by id, so an item removed meanwhile is left out.
         const now = latest.current.bridge;
-        finish(instruction, method, "model", checkTurn({ instruction, output: body.output, doc: now.doc, points: now.points, selection: bridge.selection, refs: context.refs, inputMethod: method, today }), body.turnId);
+        finish(instruction, method, "model", checkTurn({ instruction, output: body.output, doc: now.doc, points: now.points, selection: bridge.selection, refs: context.refs, inputMethod: method, today, styles: now.styles }), body.turnId);
       } catch {
         if (ac.signal.reason === "timeout") failed("The assistant took too long, so it was stopped and nothing was charged. Try again, or say it more simply.", "model");
         else if (!ac.signal.aborted) failed("The answer didn't arrive: the connection may have dropped. Try again.", "model");
@@ -960,7 +995,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
   // ---- What it shows -------------------------------------------------------------------------------------------------------------
   const phase = session.phase;
   const listening = phase === "listening";
-  const handoff = active && active.outcome === "suggested" && !pending ? (active.ops.find((o) => tierOf(o) === "handoff") as DivideOp | MeasureOp | undefined) : undefined;
+  const handoff = active && active.outcome === "suggested" && !pending ? (active.ops.find((o) => tierOf(o) === "handoff") as DivideOp | MeasureOp | LetteringOp | undefined) : undefined;
   const asking = !pending && !handoff && active?.outcome === "asked" && active.question ? active : null;
   const waitingId = active && (pending || handoff || asking) ? active.id : null;
   const working = phase === "working" || sending !== null;
@@ -1133,14 +1168,15 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
     <HandoffCard
       words={active.words}
       described={describeOp(handoff, ctx)}
-      action={handoff.kind === "divide" ? "Open the divide panel" : bridge.dirty ? "Save, then open the table" : "Open the table"}
-      why={handoff.kind === "divide" ? "The divide panel shows the dividing lines and every share's area before anything is kept. New corners stay on paper until they're pegged." : "Measurements go into the plan only through the Import step's table, where you check every value and confirm the units and grid."}
+      action={handoff.kind === "letter_open" ? (handoff.what === "learn" ? "Choose the old plan" : "Save the style") : handoff.kind === "divide" ? "Open the divide panel" : bridge.dirty ? "Save, then open the table" : "Open the table"}
+      why={handoff.kind === "letter_open" ? (handoff.what === "learn" ? "Only how its words look is taken: no figure, name or date of it goes on this plan." : "It opens on the Text tab, with the name to check.") : handoff.kind === "divide" ? "The divide panel shows the dividing lines and every share's area before anything is kept. New corners stay on paper until they're pegged." : "Measurements go into the plan only through the Import step's table, where you check every value and confirm the units and grid."}
       onOpen={() => {
         updateTurn(active.id, { open: false, outcome: "handed_off" });
         // The tool takes over: the conversation ends here.
         if (session.live) stopLive();
         decided(false);
-        if (handoff.kind === "divide") bridge.openDivide(handoff);
+        if (handoff.kind === "letter_open") bridge.openLettering(handoff.what, handoff.name);
+        else if (handoff.kind === "divide") bridge.openDivide(handoff);
         else bridge.openEntry(handoff);
       }}
       onDismiss={() => {

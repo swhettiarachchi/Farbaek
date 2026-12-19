@@ -23,6 +23,7 @@ import type { NumberSide } from "../sketchintel/number-sides";
 import { Placer, quadsOverlap, type Quad } from "./labels";
 import { keepWithin, landAt, numberPlaces, type NumberPlaces, type OutlinePoint } from "./number-place";
 import { advanceWidth, textWidth, toPage, wrap, type SceneColor, type SceneItem, type SceneLayer, type SceneText, type Viewport } from "./scene";
+import { PLAIN, dress, roleOfEntity, type Dress } from "../lettering/dress";
 
 export { Placer, quadsOverlap };
 
@@ -104,14 +105,22 @@ export function moved(ctx: DrawCtx, entities: readonly string[]): { pinned: bool
   return { pinned: true, slot: offsets.find((o) => o?.slot !== undefined)?.slot ?? null, shift: (q, k) => nudged(ctx, entities[Math.min(k, entities.length - 1)]!, q) };
 }
 
-/** A text item, nudged by the surveyor's saved offset for its entity. */
+/** How an entity's words are dressed (stage 371, ADR 0379): by their kind, and their own over it. The plain dress when nothing is set. */
+export function dressOf(ctx: Pick<DrawCtx, "doc">, entity: string): Dress {
+  const role = ctx.doc.lettering ? roleOfEntity(entity) : null;
+  return role ? dress(ctx.doc.lettering, role, entity) : PLAIN;
+}
+
+/** A text item, nudged by the surveyor's saved offset for its entity. Its size is as given: the caller has sized it for its dress. */
 export function text(ctx: DrawCtx, layer: SceneLayer, entity: string, x: number, y: number, value: string, size: number, opts: Partial<{ rotate: number; weight: "regular" | "bold"; anchor: "start" | "middle" | "end"; color: SceneColor; slant: number; slot: number }> = {}): SceneText {
   const o = ctx.doc.labelOffsets[entity];
+  const d = dressOf(ctx, entity);
+  const role = roleOfEntity(entity);
   const item: SceneText = {
     kind: "text",
     x: x + (o?.dx ?? 0),
     y: y + (o?.dy ?? 0),
-    text: value,
+    text: d.say(value),
     size,
     rotate: opts.rotate ?? 0,
     weight: opts.weight ?? "regular",
@@ -122,16 +131,20 @@ export function text(ctx: DrawCtx, layer: SceneLayer, entity: string, x: number,
     entity,
     ...(opts.slant ?? ctx.slant ? { slant: opts.slant ?? ctx.slant } : {}),
     ...(opts.slot !== undefined ? { slot: opts.slot } : {}),
+    ...(role ? { role } : {}),
+    ...d.put,
   };
-  ctx.out.push(item);
+  // Words the surveyor took off the sheet: worked out still, and listed by the checks, but not drawn.
+  if (!d.hidden) ctx.out.push(item);
   return item;
 }
 
 /** A label raised suffix: "B" then a smaller "1" above the line, centred together on (x, y). */
 export function supLabel(ctx: DrawCtx, layer: SceneLayer, entity: string, x: number, y: number, base: string, sup: string, size: number, weight: "regular" | "bold" = "regular", slot?: number): void {
   const ss = size * 0.62;
-  const w1 = advanceWidth(base, size);
-  const w2 = sup ? advanceWidth(sup, ss) : 0;
+  const { look } = dressOf(ctx, entity);
+  const w1 = advanceWidth(base, size, "sans", look);
+  const w2 = sup ? advanceWidth(sup, ss, "sans", look) : 0;
   const x0 = x - (w1 + w2) / 2;
   const at = slot !== undefined ? { slot } : {};
   text(ctx, layer, entity, x0, y, base, size, { anchor: "start", weight, ...at });
@@ -261,12 +274,14 @@ export function drawFeatures(ctx: DrawCtx, inside: [number, number] | null): voi
     const ticked = doc.settings.wallTicks === true;
     // Measured on a practising surveyor's plan (ADR 0269): wall codes about 0.6 of the small lettering.
     // A building's code (P) stays at the small lettering; only a line's code shrinks.
-    const size = ticked ? (f.closed ? ctx.sizes.small : ctx.sizes.small * 0.6) : ctx.sizes.label;
+    const d = dressOf(ctx, `feature:${f.id}`);
+    if (d.hidden) continue;
+    const size = (ticked ? (f.closed ? ctx.sizes.small : ctx.sizes.small * 0.6) : ctx.sizes.label) * d.k;
     // A line shorter on paper than its word isn't lettered (stage 326, ADR 0329): a post shot twice 12 cm apart, with a stroke and WF
     // drawn between the shots, put the word on the lot's corner at 1:500. The line is still drawn, and its code is still the line's, in
     // the legend and the DXF.
     const paperLength = page.slice(1).reduce((s, q, i) => s + Math.hypot(q[0] - page[i]![0], q[1] - page[i]![1]), 0);
-    if (!f.closed && paperLength < textWidth(f.code, size)) continue;
+    if (!f.closed && paperLength < textWidth(f.code, size, "sans", d.look)) continue;
     if (f.closed && page.length >= 3) {
       const mx = page.reduce((s, p) => s + p[0], 0) / page.length;
       const my = page.reduce((s, p) => s + p[1], 0) / page.length;
@@ -321,13 +336,15 @@ export function placeText(ctx: DrawCtx, layer: SceneLayer, entity: string, value
  * and the first place where every line covers nothing is taken.
  */
 export function placeLines(ctx: DrawCtx, layer: SceneLayer, entity: string, values: readonly string[], size: number, tries: readonly { x: number; y: number; theta: number }[], order?: readonly number[]): SceneText[] {
+  const d = dressOf(ctx, entity);
+  const step = size * 1.25 * d.gap;
   const at = (c: { x: number; y: number; theta: number }) => {
     const rad = (c.theta * Math.PI) / 180;
     const [dx, dy] = [-Math.sin(rad), Math.cos(rad)];
-    return values.map((value, i) => ({ value, x: c.x + dx * i * size * 1.25, y: c.y + dy * i * size * 1.25, theta: c.theta }));
+    return values.map((value, i) => ({ value, x: c.x + dx * i * step, y: c.y + dy * i * step, theta: c.theta }));
   };
   const quads = (c: { x: number; y: number; theta: number }) =>
-    at(c).map((l) => textQuad({ kind: "text", x: l.x, y: l.y, text: l.value, size, rotate: l.theta, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer, entity, ...(ctx.slant ? { slant: ctx.slant } : {}) }));
+    at(c).map((l) => textQuad({ kind: "text", x: l.x, y: l.y, text: d.say(l.value), size, rotate: l.theta, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer, entity, ...(ctx.slant ? { slant: ctx.slant } : {}), ...d.put }));
   const m = moved(ctx, [entity]);
   const k = ctx.placer.choose(entity, tries.map(quads), { fallback: order?.[0] ?? 0, pinned: m.pinned, slot: m.slot ?? (m.pinned ? 0 : null), ...(m.shift ? { shift: m.shift } : {}), ...(order ? { order } : {}) });
   return at(tries[k]!).map((l) => text(ctx, layer, entity, l.x, l.y, l.value, size, { rotate: l.theta, slot: k }));
@@ -335,12 +352,14 @@ export function placeLines(ctx: DrawCtx, layer: SceneLayer, entity: string, valu
 
 /**
  * An adjoining land's words in lines, as plans letter them (stage 261, ADR 0269): "Land claimed by" on one line and whose it is on the
- * next, when the whole is longer than a short label; any other words wrapped to the usual width.
+ * next, when the whole is longer than a short label; any other words wrapped to the usual width. Letters the surveyor makes larger or
+ * smaller (stage 371) keep their lines: the widths go with them, up to about half the sheet.
  */
-export function adjoiningLines(value: string, size: number): string[] {
+export function adjoiningLines(value: string, size: number, look?: Dress["look"], times = 1): string[] {
+  const most = Math.min(46 * times, 90);
   const m = /^((?:lands?|property|premises)\s+(?:claimed\s+by|of|owned\s+by|belonging\s+to)|claimed\s+by)\s+(.+)$/i.exec(value.trim());
-  if (m && textWidth(value.trim(), size) > 16) return [m[1]!, ...wrap(m[2]!, size, 46)];
-  return wrap(value, size, 46);
+  if (m && textWidth(value.trim(), size, "sans", look) > 16 * times) return [m[1]!, ...wrap(m[2]!, size, most, "sans", look)];
+  return wrap(value, size, most, "sans", look);
 }
 
 /** How near a line's points must lie to a lot's side to be drawn as it: a 225 mm wall's thickness, and a little over (stage 261). */
@@ -625,7 +644,10 @@ export function drawLots(ctx: DrawCtx, lots: PlanLots, opts: { legLabels: boolea
         const dd = opts.distanceDecimals;
         const dist = cv ? `${fmt(cv.curve.chordDistance, dd)} (R ${fmt(cv.curve.radius, dd)}, arc ${fmt(cv.curve.arcLength, dd)})` : fmt(leg.distance, dd);
         const value = `${bearing}  ${dist}`;
-        const size = ctx.sizes.label;
+        const entity = `leg:${r.lot.id}:${i}`;
+        const d = dressOf(ctx, entity);
+        if (d.hidden) return;
+        const size = ctx.sizes.label * d.k;
         const sides: [number, number][] = [outside, [-outside[0], -outside[1]]];
         type Line = { x: number; y: number; value: string; theta: number };
         // Each way of writing the leg's bearing and distance, every text beside its own leg, in order of preference:
@@ -633,7 +655,7 @@ export function drawLots(ctx: DrawCtx, lots: PlanLots, opts: { legLabels: boolea
         //   also a third of the way from either end, never past the leg's own ends;
         // - for a leg shorter than its label: the bearing over the distance, outside then inside, or the bearing on one side of the
         //   line and the distance on the other, as plans write a short leg.
-        const along = textWidth(value, size) <= Math.hypot(x2 - x1, y2 - y1) * 0.4 ? [0.5, 0.3, 0.7] : [0.5];
+        const along = textWidth(value, size, "sans", d.look) <= Math.hypot(x2 - x1, y2 - y1) * 0.4 ? [0.5, 0.3, 0.7] : [0.5];
         const ways: Line[][] = along.flatMap((t) => sides.map((side) => [{ ...besideSegment(x1, y1, x2, y2, side, size, t), value }]));
         const stacked = (side: [number, number]): Line[] => {
           const b = besideSegment(x1, y1, x2, y2, side, size);
@@ -643,7 +665,7 @@ export function drawLots(ctx: DrawCtx, lots: PlanLots, opts: { legLabels: boolea
           if (nx * side[0] + ny * side[1] < 0) [nx, ny] = [-nx, -ny];
           const rad = (b.theta * Math.PI) / 180;
           const up = nx * Math.sin(rad) - ny * Math.cos(rad) > 0;
-          const step = size * 1.15;
+          const step = size * 1.15 * d.gap;
           return up ? [{ x: b.x + nx * step, y: b.y + ny * step, value: bearing, theta: b.theta }, { x: b.x, y: b.y, value: dist, theta: b.theta }] : [{ x: b.x, y: b.y, value: bearing, theta: b.theta }, { x: b.x + nx * step, y: b.y + ny * step, value: dist, theta: b.theta }];
         };
         const split = (bearingSide: [number, number], distSide: [number, number]): Line[] => [
@@ -651,13 +673,13 @@ export function drawLots(ctx: DrawCtx, lots: PlanLots, opts: { legLabels: boolea
           { ...besideSegment(x1, y1, x2, y2, distSide, size), value: dist },
         ];
         ways.push(stacked(sides[0]!), split(sides[0]!, sides[1]!), stacked(sides[1]!), split(sides[1]!, sides[0]!));
-        const quadOf = (l: Line) => textQuad({ kind: "text", x: l.x, y: l.y, text: l.value, size, weight: "regular", font: "sans", anchor: "middle", rotate: l.theta, color: "ink", layer: "DIMENSIONS" });
+        const quadOf = (l: Line) => textQuad({ kind: "text", x: l.x, y: l.y, text: l.value, size, weight: "regular", font: "sans", anchor: "middle", rotate: l.theta, color: "ink", layer: "DIMENSIONS", ...d.put });
         // When nothing against the leg is clear (a crowded frontage at the plan's scale), the same words a little way out, joined to the
         // leg's middle by a leader line (stage 251, ADR 0259), on the lot's outside. They always start at place LEADER_FROM, whatever
         // the leg's length, so a label dragged from a leader place keeps it; the places in between are never chosen. They cost more than
         // crossing a line (LEADER_COST), and the first pass never takes one: only the solver does, when it clears another label.
         const ordinary = ways.length;
-        const leaders = leaderWays(x1, y1, x2, y2, [sides[0]!], size, value, quadOf);
+        const leaders = leaderWays(x1, y1, x2, y2, [sides[0]!], size, value, quadOf, d.look);
         while (ways.length < LEADER_FROM) ways.push(ways[0]!);
         ways.push(...leaders.map((l) => [l.line]));
         const leaderOf = (j: number) => (j >= LEADER_FROM ? leaders[j - LEADER_FROM]! : null);
@@ -674,7 +696,6 @@ export function drawLots(ctx: DrawCtx, lots: PlanLots, opts: { legLabels: boolea
         });
         const admissible = shapes.map((s, j) => j < ordinary || (j >= LEADER_FROM && s.every((q) => inBounds(ctx, q))));
         const base = ways.map((_, j) => (j < ordinary ? (ordinary > 1 ? j / (ordinary - 1) : 0) : j < LEADER_FROM ? 0 : LEADER_COST + (j - LEADER_FROM) / Math.max(1, leaders.length - 1)));
-        const entity = `leg:${r.lot.id}:${i}`;
         // A label the surveyor nudged stays at the place the nudge was measured from; an older nudge, without one, on one line outside.
         const m = moved(ctx, [entity]);
         // A dragged leader moves only at the words' end, and its dot not at all: both stay on the leg.
@@ -708,11 +729,17 @@ export function drawLotLabels(ctx: DrawCtx, lots: PlanLots, opts: { extentUnder:
     const ring = p.vertices.map((v) => atPage(ctx, v));
     const minor = Boolean(opts.highlight && opts.highlight !== r.lot.id);
     const base = minor ? `Lot ${r.lot.label}` : r.lot.label;
-    const size = minor ? ctx.sizes.label : ctx.sizes.lotLabel;
-    const extent = !minor && opts.extentUnder ? opts.extentUnder(p.areaM2) : null;
-    const w = Math.max(textWidth(base, size) + (r.lot.sup ? textWidth(r.lot.sup, size * 0.62) : 0), extent ? textWidth(extent, ctx.sizes.body) : 0);
-    const h = size * 1.1 + (extent ? ctx.sizes.body * 1.4 : 0);
-    if (!r.lot.label.trim()) continue;
+    const entity = `lot:${r.lot.id}`;
+    const extentEntity = `lot-extent:${r.lot.id}`;
+    const d = dressOf(ctx, entity);
+    const de = dressOf(ctx, extentEntity);
+    const size = (minor ? ctx.sizes.label : ctx.sizes.lotLabel) * d.k;
+    const extentSize = ctx.sizes.body * de.k;
+    const extent = !minor && opts.extentUnder && !de.hidden ? opts.extentUnder(p.areaM2) : null;
+    const w = Math.max(textWidth(base, size, "sans", d.look) + (r.lot.sup ? textWidth(r.lot.sup, size * 0.62, "sans", d.look) : 0), extent ? textWidth(extent, extentSize, "sans", de.look) : 0);
+    const h = size * 1.1 + (extent ? extentSize * 1.4 : 0);
+    // A number left off (stage 371) leaves the extent under it, which is a piece of its own, where it would stand with the number there.
+    if (!r.lot.label.trim() || (d.hidden && !extent)) continue;
     const [cx0, cy0] = atPage(ctx, p.labelAt);
     // Positions to try: round the centre of gravity, then points across the whole lot, deepest inside first.
     const candidates: [number, number][] = [[cx0, cy0]];
@@ -727,8 +754,6 @@ export function drawLotLabels(ctx: DrawCtx, lots: PlanLots, opts: { extentUnder:
     const admissible = candidates.map(([x, y]) => within(x, y));
     // A label never sits outside its own lot: if it can't fit, it goes at the point deepest inside, and the checks say so.
     const fallback = insidePage(cx0, cy0, ring) ? ([cx0, cy0] as [number, number]) : (deep[0] ?? ([cx0, cy0] as [number, number]));
-    const entity = `lot:${r.lot.id}`;
-    const extentEntity = `lot-extent:${r.lot.id}`;
     // The label and its extent, each its own shape, since each can be moved by hand on its own.
     const split = size * 1.1;
     const shapes = (x: number, y: number): Quad[] => {
@@ -747,8 +772,8 @@ export function drawLotLabels(ctx: DrawCtx, lots: PlanLots, opts: { extentUnder:
     }
     const [cx, cy] = at;
     const top = cy - h / 2;
-    supLabel(ctx, "LOT_TEXT", entity, cx, top + size * 0.95, base, r.lot.sup, size, "regular", slot);
-    if (extent) text(ctx, "LOT_TEXT", extentEntity, cx, top + size * 1.1 + ctx.sizes.body * 1.15, extent, ctx.sizes.body, slot !== undefined ? { slot } : {});
+    if (!d.hidden) supLabel(ctx, "LOT_TEXT", entity, cx, top + size * 0.95, base, r.lot.sup, size, "regular", slot);
+    if (extent) text(ctx, "LOT_TEXT", extentEntity, cx, top + size * 1.1 + extentSize * 1.15, extent, extentSize, slot !== undefined ? { slot } : {});
   }
 }
 
@@ -857,14 +882,15 @@ export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boole
     let dy = centres.reduce((s, c) => s + (y - c[1]), 0);
     const d = Math.hypot(dx, dy);
     [dx, dy] = d > 0 ? [dx / d, dy / d] : [0, -1];
-    const lines: { value: string; size: number; layer: SceneLayer; entity: string; weight: "regular" | "bold"; color: SceneColor }[] = [];
-    if (opts.numbers && visible(doc, "POINT_NUMBERS")) lines.push({ value: p.pointId, size: ctx.sizes.label, layer: "POINT_NUMBERS", entity: `pt:${p.id}`, weight: "bold", color: "ink" });
+    const lines: { value: string; size: number; layer: SceneLayer; entity: string; weight: "regular" | "bold"; color: SceneColor; d: Dress }[] = [];
+    const [dp, dm] = [dressOf(ctx, `pt:${p.id}`), dressOf(ctx, `mark:${p.id}`)];
+    if (opts.numbers && visible(doc, "POINT_NUMBERS") && !dp.hidden) lines.push({ value: p.pointId, size: ctx.sizes.label * dp.k, layer: "POINT_NUMBERS", entity: `pt:${p.id}`, weight: "bold", color: "ink", d: dp });
     // A mark drawn as a dot alone (a boundary stone) has no code written beside it.
     const code = dotAlone(entryFor(doc.codes, cornerCode(doc, p))) ? "" : cornerCode(doc, p);
-    if (code && visible(doc, "BOUNDARY_MARKS")) lines.push({ value: code, size: ctx.sizes.small, layer: "BOUNDARY_MARKS", entity: `mark:${p.id}`, weight: "regular", color: opts.numbers ? "muted" : "ink" });
+    if (code && visible(doc, "BOUNDARY_MARKS") && !dm.hidden) lines.push({ value: code, size: ctx.sizes.small * dm.k, layer: "BOUNDARY_MARKS", entity: `mark:${p.id}`, weight: "regular", color: opts.numbers ? "muted" : "ink", d: dm });
     if (lines.length === 0) continue;
     const blockH = lines.reduce((s, l) => s + l.size * 1.15, 0);
-    const blockW = Math.max(...lines.map((l) => textWidth(l.value, l.size)));
+    const blockW = Math.max(...lines.map((l) => textWidth(l.value, l.size, "sans", l.d.look)));
     const r = 1.6 + Math.max(blockW, blockH) / 2;
     const base = Math.atan2(dy, dx);
     // Eight places round the corner, away from its lots first. They keep their numbers, which a dragged label's saved place counts in.
@@ -882,7 +908,7 @@ export function drawCorners(ctx: DrawCtx, lots: PlanLots, opts: { numbers: boole
         return { l, x: cx, y: ty - l.size * 0.2 };
       });
     };
-    const shapeOf = (t: { l: (typeof lines)[number]; x: number; y: number }) => textQuad({ kind: "text", x: t.x, y: t.y, text: t.l.value, size: t.l.size, rotate: 0, weight: t.l.weight, anchor: "middle", font: "sans", color: t.l.color, layer: t.l.layer });
+    const shapeOf = (t: { l: (typeof lines)[number]; x: number; y: number }) => textQuad({ kind: "text", x: t.x, y: t.y, text: t.l.value, size: t.l.size, rotate: 0, weight: t.l.weight, anchor: "middle", font: "sans", color: t.l.color, layer: t.l.layer, ...t.l.d.put });
     const m = moved(ctx, lines.map((l) => l.entity));
     const k = ctx.placer.choose(`corner:${p.id}`, tries.map((c) => placed(c).map(shapeOf)), { pinned: m.pinned, slot: m.slot, ...(m.shift ? { shift: m.shift } : {}), ...(plan ? sketchChoice(plan, m.slot) : {}) });
     // A number the surveyor dragged is where they put it; one Farbaek couldn't write on the sketch's side is said, where this sheet shows it.
@@ -955,8 +981,11 @@ export function drawSketchNumbers(ctx: DrawCtx, lots: PlanLots, opts: { corners:
     if (!p || (corners.has(id) ? !opts.corners : !(drawn.has(id) || (visible(doc, "BOUNDARY_MARKS") && drawnAsMark(doc, p))))) continue;
     const [x, y] = atPage(ctx, p);
     if (!onSheet(ctx, x, y)) continue;
-    const size = ctx.sizes.label;
-    const w = textWidth(p.pointId, size);
+    const entity = `pt:${id}`;
+    const d = dressOf(ctx, entity);
+    if (d.hidden) continue;
+    const size = ctx.sizes.label * d.k;
+    const w = textWidth(p.pointId, size, "sans", d.look);
     const r = 1.6 + Math.max(w, size * 1.15) / 2;
     const centres = corners.get(id) ?? [];
     const away = Math.atan2(
@@ -968,9 +997,8 @@ export function drawSketchNumbers(ctx: DrawCtx, lots: PlanLots, opts: { corners:
     const want = sketchWay(ctx, lots, id);
     const plan = want !== null ? numberPlaces(want, linesFrom(ctx, lots, id), own) : null;
     const angles = plan ? plan.angles : own;
-    const entity = `pt:${id}`;
     const tries = angles.map((a) => ({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r + size * 0.35 }));
-    const quad = (t: { x: number; y: number }) => textQuad({ kind: "text", x: t.x, y: t.y, text: p.pointId, size, rotate: 0, weight: "bold", anchor: "middle", font: "sans", color: "ink", layer: "POINT_NUMBERS", entity });
+    const quad = (t: { x: number; y: number }) => textQuad({ kind: "text", x: t.x, y: t.y, text: p.pointId, size, rotate: 0, weight: "bold", anchor: "middle", font: "sans", color: "ink", layer: "POINT_NUMBERS", entity, ...d.put });
     const m = moved(ctx, [entity]);
     const k = ctx.placer.choose(`number:${id}`, tries.map((t) => [quad(t)]), { pinned: m.pinned, slot: m.slot, ...(m.shift ? { shift: m.shift } : {}), ...(plan ? sketchChoice(plan, m.slot) : {}) });
     if (plan && !m.pinned) (ctx.sideNotes ??= []).push({ pointId: p.pointId, on: plan.inPart(angles[k]!) });
@@ -1094,10 +1122,12 @@ export function drawLoosePoints(ctx: DrawCtx, points: readonly SurveyPoint[], lo
     // A mark drawn as a dot alone (a boundary stone, stage 329): nothing written beside it.
     if (dotAlone(entry)) continue;
     const value = symbol ? entry.meaning : entry.code;
-    const size = ctx.sizes.small;
-    const w = textWidth(value, size);
-    // Right, left, above, then below, which is taken when nothing is free.
     const entity = `mark:${p.id}`;
+    const d = dressOf(ctx, entity);
+    if (d.hidden) continue;
+    const size = ctx.sizes.small * d.k;
+    const w = textWidth(value, size, "sans", d.look);
+    // Right, left, above, then below, which is taken when nothing is free.
     // Then a ring close round it (stage 261), below first, as a well's name is written just under it: each place's box half a
     // millimetre off the symbol, at 20° steps either way from straight below. The first four keep their numbers, which a dragged
     // label's saved place counts in.
@@ -1106,7 +1136,7 @@ export function drawLoosePoints(ctx: DrawCtx, points: readonly SurveyPoint[], lo
       return [Math.cos(t) * (r + 0.5 + w / 2), Math.sin(t) * (r + 0.5 + size * 0.4) + size * 0.35] as const;
     });
     const tries = ([[r + 1 + w / 2, size * 0.35], [-(r + 1 + w / 2), size * 0.35], [0, -(r + 1)], [0, r + 1 + size], ...ring] as const).map(([dx, dy]) => ({ x: x + dx, y: y + dy }));
-    const quad = (t: { x: number; y: number }) => textQuad({ kind: "text", x: t.x, y: t.y, text: value, size, rotate: 0, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "BOUNDARY_MARKS", entity, ...(ctx.slant ? { slant: ctx.slant } : {}) });
+    const quad = (t: { x: number; y: number }) => textQuad({ kind: "text", x: t.x, y: t.y, text: value, size, rotate: 0, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "BOUNDARY_MARKS", entity, ...(ctx.slant ? { slant: ctx.slant } : {}), ...d.put });
     const m = moved(ctx, [entity]);
     const k = ctx.placer.choose(entity, tries.map((c) => [quad(c)]), { fallback: 3, pinned: m.pinned, slot: m.slot, ...(m.shift ? { shift: m.shift } : {}) });
     text(ctx, "BOUNDARY_MARKS", entity, tries[k]!.x, tries[k]!.y, value, size, { slot: k });
@@ -1119,6 +1149,16 @@ export function drawLoosePoints(ctx: DrawCtx, points: readonly SurveyPoint[], lo
     dots.push({ p, x, y, r: 0.55 });
   }
   for (const d of dots) ctx.out.push({ kind: "circle", cx: d.x, cy: d.y, r: d.r, width: ctx.lines.thin, color: "ink", fill: "ink", layer: "BOUNDARY_MARKS", entity: `${corners.has(d.p.id) ? "mark" : "pt"}:${d.p.id}` });
+}
+
+/** How far words w by h, centred at a spot and written along a direction, have to come back along it to be inside the bounds. */
+function pastBounds([x1, y1, x2, y2]: [number, number, number, number], [x, y]: [number, number], [ux, uy]: [number, number], w: number, h: number): number {
+  const halfX = (Math.abs(ux) * w + Math.abs(uy) * h) / 2;
+  const halfY = (Math.abs(uy) * w + Math.abs(ux) * h) / 2;
+  const overX = ux < 0 ? x1 - (x - halfX) : x + halfX - x2;
+  const overY = uy < 0 ? y1 - (y - halfY) : y + halfY - y2;
+  // A way that barely runs towards an edge can't bring the words back from it.
+  return Math.max(0, Math.abs(ux) > 0.3 ? overX / Math.abs(ux) : 0, Math.abs(uy) > 0.3 ? overY / Math.abs(uy) : 0);
 }
 
 /** Roads: both edges, the name along the middle and the computed width under it, and direction texts at the ends. */
@@ -1156,15 +1196,17 @@ export function drawRoads(ctx: DrawCtx, roads: readonly Road[]): void {
       // Name a little above the centreline, width a little below, both along the road.
       const up: [number, number] = [Math.sin(rad), -Math.cos(rad)];
       return lines.map((value, i) => {
-        const size = i === 0 ? ctx.sizes.label : ctx.sizes.small;
-        const off = lines.length === 2 ? (i === 0 ? 0.3 : -0.3 - size * 0.9) * -1 : -size * 0.35;
         // The name is the road's own words; the width, worked out, is never typed over (stage 351 review: an unnamed road's width was its "name").
-        return { entity: `road${i === 0 && road.name.trim() ? "" : "-width"}:${road.id}`, value, size, x: p.mx - up[0] * off, y: p.my - up[1] * off, theta: p.theta };
+        const entity = `road${i === 0 && road.name.trim() ? "" : "-width"}:${road.id}`;
+        const d = dressOf(ctx, entity);
+        const size = (i === 0 ? ctx.sizes.label : ctx.sizes.small) * d.k;
+        const off = lines.length === 2 ? (i === 0 ? 0.3 : -0.3 - size * 0.9) * -1 : -size * 0.35;
+        return { entity, value: d.say(value), size, x: p.mx - up[0] * off, y: p.my - up[1] * off, theta: p.theta, put: d.put };
       });
     };
     if (lines.length > 0) {
       const quads = (p: (typeof places)[number]) =>
-        texts(p).map((x) => textQuad({ kind: "text", x: x.x, y: x.y, text: x.value, size: x.size, rotate: x.theta, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "ROADS", entity: x.entity, ...(ctx.slant ? { slant: ctx.slant } : {}) }));
+        texts(p).map((x) => textQuad({ kind: "text", x: x.x, y: x.y, text: x.value, size: x.size, rotate: x.theta, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "ROADS", entity: x.entity, ...(ctx.slant ? { slant: ctx.slant } : {}), ...x.put }));
       const entities = texts(places[0]!).map((x) => x.entity);
       const m = moved(ctx, entities);
       const k = ctx.placer.choose(`road:${road.id}`, places.map(quads), { fallback: 0, pinned: m.pinned, slot: m.slot ?? (m.pinned ? 0 : null), ...(m.shift ? { shift: m.shift } : {}) });
@@ -1184,11 +1226,22 @@ export function drawRoads(ctx: DrawCtx, roads: readonly Road[]): void {
       const uy = (ey - ny) / len;
       const th = readable((Math.atan2(uy, ux) * 180) / Math.PI);
       // A long direction ("From the 5th Lane of the main road") in two lines, as plans letter it, rather than one running off the page.
-      const lines = textWidth(value.trim(), ctx.sizes.small) > 30 ? wrap(value.trim(), ctx.sizes.small, 30) : [value.trim()];
-      const w = Math.max(...lines.map((l) => textWidth(l, ctx.sizes.small)));
+      const entity = `road-dir-${i}:${road.id}`;
+      const d = dressOf(ctx, entity);
+      if (d.hidden) return;
+      const size = ctx.sizes.small * d.k;
+      const words = d.say(value.trim());
+      const most = Math.min(30 * d.k, 60);
+      const lines = textWidth(words, size, "sans", d.look) > most ? wrap(words, size, most, "sans", d.look) : [words];
+      const w = Math.max(...lines.map((l) => textWidth(l, size, "sans", d.look)));
       // Beyond the end, along the road (stage 258): 6 mm out as before, then further, then to either side of the road's line.
-      const tries = ([[6, 0], [6 + w / 2, 0], [6, 1.4], [6, -1.4], [6 + w / 2, 1.4], [6 + w / 2, -1.4]] as const).map(([out, side]) => ({ x: ex + ux * out - uy * side * ctx.sizes.small, y: ey + uy * out + ux * side * ctx.sizes.small, theta: th }));
-      placeLines(ctx, "ROADS", `road-dir-${i}:${road.id}`, lines, ctx.sizes.small, tries);
+      const tries = ([[6, 0], [6 + w / 2, 0], [6, 1.4], [6, -1.4], [6 + w / 2, 1.4], [6 + w / 2, -1.4]] as const).map(([out, side]) => {
+        const [x, y] = [ex + ux * out - uy * side * size, ey + uy * out + ux * side * size];
+        // Letters made larger (stage 371) can reach past the frame: the words are then drawn back along the road until they're inside it.
+        const back = ctx.doc.lettering && ctx.bounds ? pastBounds(ctx.bounds, [x, y], [ux, uy], w, lines.length * size * 1.25) : 0;
+        return { x: x - ux * back, y: y - uy * back, theta: th };
+      });
+      placeLines(ctx, "ROADS", entity, lines, size, tries);
     });
   }
 }
@@ -1217,10 +1270,15 @@ export function drawAdjoining(ctx: DrawCtx, adjoining: readonly Adjoining[], lot
     const len = Math.hypot(x2 - x1, y2 - y1) || 1;
     let [nx, ny] = area > 0 ? [(y2 - y1) / len, -(x2 - x1) / len] : [-(y2 - y1) / len, (x2 - x1) / len];
     if (area === 0) [nx, ny] = [0, -1];
-    const size = ctx.sizes.small;
-    const lines = adjoiningLines(adj.text, size);
-    const w = Math.max(...lines.map((l) => textWidth(l, size)));
-    const h = lines.length * size * 1.25;
+    const entity = `adjoining:${adj.id}`;
+    const d = dressOf(ctx, entity);
+    if (d.hidden) continue;
+    const size = ctx.sizes.small * d.k;
+    const words = d.say(adj.text);
+    const lines = adjoiningLines(words, size, d.look, d.k);
+    const w = Math.max(...lines.map((l) => textWidth(l, size, "sans", d.look)));
+    const step = size * 1.25 * d.gap;
+    const h = lines.length * step;
     const mx = (x1 + x2) / 2;
     const my = (y1 + y2) / 2;
     const ux = (x2 - x1) / len;
@@ -1236,8 +1294,7 @@ export function drawAdjoining(ctx: DrawCtx, adjoining: readonly Adjoining[], lot
         blocks.push({ c: [cx, cy], q: [[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2]] });
       }
     }
-    const alongs = alongLeg(adj.text, size, [x1, y1], [x2, y2], [nx, ny]);
-    const entity = `adjoining:${adj.id}`;
+    const alongs = alongLeg(words, size, [x1, y1], [x2, y2], [nx, ny], d);
     const candidates: Quad[][] = [...blocks.map((b) => [b.q]), ...alongs.map((v) => v.map((t) => textQuad(t)))];
     // Only places inside the drawing's bounds can be chosen: text past the frame would be cut off.
     const admissible = [...blocks.map((b) => inBounds(ctx, b.q)), ...alongs.map((v) => v.every((t) => inBounds(ctx, textQuad(t))))];
@@ -1261,7 +1318,7 @@ export function drawAdjoining(ctx: DrawCtx, adjoining: readonly Adjoining[], lot
     }
     let ty = cy - h / 2;
     for (const line of lines) {
-      ty += size * 1.25;
+      ty += step;
       text(ctx, "ADJOINING", entity, cx, ty - size * 0.25, line, size, slot !== undefined ? { slot } : {});
     }
     // Leader from the block's nearest edge to the leg's middle, with an arrowhead at the leg.
@@ -1286,23 +1343,23 @@ export function drawAdjoining(ctx: DrawCtx, adjoining: readonly Adjoining[], lot
  * left to right (or bottom to top), wrapped to the leg's length: one wording
  * at each distance out, nearest first. None on a leg too short to write along.
  */
-function alongLeg(value: string, size: number, [x1, y1]: [number, number], [x2, y2]: [number, number], [nx, ny]: [number, number]): SceneText[][] {
+function alongLeg(value: string, size: number, [x1, y1]: [number, number], [x2, y2]: [number, number], [nx, ny]: [number, number], d: Dress = PLAIN): SceneText[][] {
   const len = Math.hypot(x2 - x1, y2 - y1);
   if (len < size * 4) return [];
   const angle = readable((Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI);
   const rad = (angle * Math.PI) / 180;
   const [c, s] = [Math.cos(rad), Math.sin(rad)];
-  const lines = wrap(value, size, len * 0.95);
+  const lines = wrap(value, size, len * 0.95, "sans", d.look);
   // The text's "up" is (s, -c) on the page; when the outside of the lot is up, the first line goes farthest out.
   const outIsUp = nx * s - ny * c > 0;
   const [mx, my] = [(x1 + x2) / 2, (y1 + y2) / 2];
   return [1.2, 2.5, 4, 6].map((dist) =>
     lines.map((line, k): SceneText => {
       const row = outIsUp ? lines.length - 1 - k : k;
-      const off = dist + size * 0.46 + row * size * 1.25;
+      const off = dist + size * 0.46 + row * size * 1.25 * d.gap;
       const [cx, cy] = [mx + nx * off, my + ny * off];
       // A line's visual middle sits 0.26 of its size above its baseline.
-      return { kind: "text", x: cx - 0.26 * size * s, y: cy + 0.26 * size * c, text: line, size, rotate: angle, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "ADJOINING" };
+      return { kind: "text", x: cx - 0.26 * size * s, y: cy + 0.26 * size * c, text: line, size, rotate: angle, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "ADJOINING", ...d.put };
     }),
   );
 }
@@ -1413,11 +1470,12 @@ export function leaderWays<L extends { x: number; y: number; value: string; thet
   size: number,
   value: string,
   quadOf: (l: L) => Quad,
+  look?: Dress["look"],
 ): { line: L; from: [number, number]; start: [number, number]; end: [number, number] }[] {
   const len = Math.hypot(x2 - x1, y2 - y1) || 1;
   const [ux, uy] = [(x2 - x1) / len, (y2 - y1) / len];
   const from: [number, number] = [(x1 + x2) / 2, (y1 + y2) / 2];
-  const half = textWidth(value, size) / 2 + 2;
+  const half = textWidth(value, size, "sans", look) / 2 + 2;
   const out: { line: L; from: [number, number]; start: [number, number]; end: [number, number] }[] = [];
   for (const side of sides) {
     let [nx, ny] = [-uy, ux];
@@ -1443,7 +1501,7 @@ export function leaderWays<L extends { x: number; y: number; value: string; thet
 
 /** A text's outline on the page: its estimated width, cap height and descent, turned with it. */
 export function textQuad(t: SceneText): Quad {
-  const w = textWidth(t.text, t.size, t.font);
+  const w = textWidth(t.text, t.size, t.font, t.look);
   const u0 = t.anchor === "middle" ? -w / 2 : t.anchor === "end" ? -w : 0;
   const rad = (t.rotate * Math.PI) / 180;
   const c = Math.cos(rad);

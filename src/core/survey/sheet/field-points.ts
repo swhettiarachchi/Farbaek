@@ -12,6 +12,7 @@ import { codeOf } from "../codes";
 import type { SurveyDocument } from "../document";
 import { FIELD_LABELS_MAX, FIELD_MARKS_MAX, naturalCompare } from "../field-points";
 import type { SurveyPoint } from "../parcel";
+import { dress } from "../lettering/dress";
 import { textQuad } from "./draw";
 import { Placer, type Quad } from "./labels";
 import { toPage, type SceneItem, type ScenePath, type SceneText, type SheetPage } from "./scene";
@@ -126,7 +127,9 @@ export function withFieldPoints(sheet: ComposedSheet, doc: SurveyDocument, point
       const lines = labelLines(p, fp.label, coded.has(p.id));
       if (lines.length === 0) continue;
       const [x, y] = where;
-      const size = d.small;
+      const worn = dress(doc.lettering, "points", `fp:${p.id}`);
+      if (worn.hidden) continue;
+      const size = d.small * worn.k;
       const gap = FIELD_X_MM + 0.25;
       const h = size * 1.15 * lines.length;
       // CAD's places for a point's label: up and right first, then the other corners, then beside, above and below.
@@ -141,7 +144,7 @@ export function withFieldPoints(sheet: ComposedSheet, doc: SurveyDocument, point
         { x, y: y + gap + size, anchor: "middle" },
       ];
       const texts = (t: (typeof tries)[number]): SceneText[] =>
-        lines.map((text, k) => ({ kind: "text", x: t.x, y: t.y + k * size * 1.15, text, size, weight: "regular", anchor: t.anchor, font: "sans", rotate: 0, color: "muted", layer: "FIELD_LABELS", entity: `fp:${p.id}` }));
+        lines.map((text, k) => ({ kind: "text", x: t.x, y: t.y + k * size * 1.15, text, size, weight: "regular", anchor: t.anchor, font: "sans", rotate: 0, color: "muted", layer: "FIELD_LABELS", entity: `fp:${p.id}`, role: "points", ...worn.put }));
       const fits = (ts: SceneText[]) => ts.every((t) => textQuad(t).every(([qx, qy]) => inside(qx, qy, 0)));
       const options = tries.map(texts).filter(fits);
       if (options.length === 0) continue;

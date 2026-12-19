@@ -16,6 +16,8 @@ export interface WordsInPlace {
   date: boolean;
   /** Whether it may be left empty (a title field shows dots to fill) or needs words (a label drawn on the plan). */
   needsWords: boolean;
+  /** Whether it may run over several lines: words put on the paper by hand (stage 371). */
+  lines?: boolean;
 }
 
 type SheetPath = readonly [label: string, max: number, get: (d: SurveyDocument) => string, set: (d: SurveyDocument, v: string) => void, date?: true];
@@ -80,6 +82,10 @@ export function wordsFor(doc: SurveyDocument, source: string): WordsInPlace | nu
     const a = doc.adjoining.find((x) => x.id === id);
     return a ? { source, label: "Land beside", value: a.text, max: 200, date: false, needsWords: true } : null;
   }
+  if (kind === "own") {
+    const w = (doc.lettering?.words ?? []).find((x) => x.id === id);
+    return w ? { source, label: "Words you added", value: w.text, max: 400, date: false, needsWords: true, lines: true } : null;
+  }
   if (kind === "text") {
     const t = (doc.texts ?? []).find((x) => x.id === id);
     return t ? { source, label: "Words on the plan", value: t.text, max: 80, date: false, needsWords: true } : null;
@@ -110,9 +116,12 @@ function provenanceKey(source: string): string | null {
 export function withWords(doc: SurveyDocument, source: string, typed: string): { document: SurveyDocument; changed: boolean } | { problem: string } {
   const now = wordsFor(doc, source);
   if (!now) return { problem: "Those words aren't on the plan any more." };
-  const value = typed.replace(/\s+/g, " ").trim();
+  const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+  // Words of several lines keep their lines, each trimmed, with no empty ones at either end.
+  const tidyWords = now.lines ? (s: string) => s.split(/\r\n?|\n/).map(oneLine).join("\n").trim() : oneLine;
+  const value = tidyWords(typed);
   // The same words again change nothing, even a date kept as an old plan wrote it (stage 351 review).
-  if (value === now.value.replace(/\s+/g, " ").trim()) return { document: doc, changed: false };
+  if (value === tidyWords(now.value)) return { document: doc, changed: false };
   if (value.length > now.max) return { problem: `${now.label} takes ${now.max} letters at most.` };
   if (now.date && value && !DATE.test(value)) return { problem: `${now.label} needs a date.` };
   if (!value && now.needsWords) return { problem: `${now.label} needs words: to take it off the plan, remove it on the Selected tab.` };
@@ -125,7 +134,8 @@ export function withWords(doc: SurveyDocument, source: string, typed: string): {
     else next.notes.splice(i, 1);
   } else {
     const id = source.slice(source.indexOf(":") + 1);
-    if (source.startsWith("adjoining:")) next.adjoining.find((x) => x.id === id)!.text = value;
+    if (source.startsWith("own:")) next.lettering!.words!.find((x) => x.id === id)!.text = value;
+    else if (source.startsWith("adjoining:")) next.adjoining.find((x) => x.id === id)!.text = value;
     else if (source.startsWith("text:")) (next.texts ?? []).find((x) => x.id === id)!.text = value;
     else {
       const road = next.roads.find((r) => r.id === id)!;

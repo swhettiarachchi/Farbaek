@@ -329,7 +329,7 @@ export function useDrawing(o: DrawingInput) {
       setPart(null);
       return o.say("The plan changed under what you had picked, so nothing was deleted. Pick the corner or the side again, or press Delete again for the whole of it.");
     }
-    if (all.some((e) => /^(leg|lot-extent|road-width):/.test(e))) return o.say("That figure is worked out from the plan's points, so it isn't deleted. To delete the lot or the road, tap its line first.");
+    if (all.some((e) => /^(leg|lot-extent|road-width):/.test(e))) return o.say("That figure is worked out from the plan's points, so it isn't deleted. To delete the lot or the road, tap its line first. To leave the figure off the print, use the Text tab.");
     if (o.commit(removeEntities(doc, hand(), all))) o.onRemoved();
   };
 

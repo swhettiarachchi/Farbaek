@@ -25,6 +25,7 @@ import { INVISIBLE } from "@/core/survey/import/delimited";
 import type { FiguresOutput } from "@/core/survey/oldplan/figures";
 import type { InventorySaid } from "@/core/survey/oldplan/inventory";
 import type { InventoryOutput } from "@/core/survey/oldplan/lines";
+import { foundWords, type FoundWords } from "@/core/survey/lettering/learn";
 import { figuresCantBeKept, joinRead, type RawRead } from "@/core/survey/oldplan/read";
 import type { FiguresRead } from "@/core/survey/oldplan/start";
 import { failureCode, type ClaudeFailure } from "@/server/ai/claude-status";
@@ -35,11 +36,13 @@ import {
   SURVEY_DRAFT_PROMPT,
   SURVEY_FIGURES_PROMPT,
   SURVEY_INVENTORY_PROMPT,
+  SURVEY_LETTERING_PROMPT,
   SURVEY_READ_PROMPT,
   SURVEY_READ_TOKENS_PER_IMAGE,
   surveyDraftMessage,
   surveyFiguresMessage,
   surveyInventoryMessage,
+  surveyLetteringMessage,
   surveyReadMessage,
   type DraftRequest,
   type ReadRequest,
@@ -47,11 +50,13 @@ import {
   type SurveyDrafter,
   type SurveyFiguresOutcome,
   type SurveyInventoryOutcome,
+  type SurveyLetteringOutcome,
 } from "@/server/ai/survey-drafter";
 import { refundUsage, reserveMetered, resolveMetering, settleUsage, type AiUsageDeps, type FreeUsageDeps, type ModelSource } from "@/server/workspace/ai-usage";
 import { fail, requireContributor, type RpcResult, type WriteDeps, type WriteResult } from "@/server/workspace/use-cases";
 
 export const MANUAL_SURVEY_DRAFT = "Add the lots on the Lots step and fill in the title on the Plan step yourself: everything works without AI.";
+export const MANUAL_SURVEY_LETTERING = "Set the lettering on the Plan step yourself, or use one of the ready-made styles.";
 export const MANUAL_SURVEY_READ = "Type the earlier plan's details into the title on the Plan step yourself.";
 
 export const BRIEF_LIMITS = { min: 20, max: 4_000 } as const;
@@ -277,3 +282,48 @@ export function imageTypeOf(bytes: Uint8Array): Exclude<ReadRequest["images"][nu
   if (bytes.length >= 12 && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP") return "image/webp";
   return null;
 }
+
+/**
+ * "Take the lettering from an old plan" (stage 371, ADR 0381): where each kind of words stands on one picture of it. One call, metered as a
+ * read. Nothing about the new plan is sent with it, nothing it says goes on a plan, and the picture isn't kept: the surveyor's own device
+ * measures the letters from the places given here.
+ */
+export async function findLettering(deps: Deps, source: ModelSource<SurveyDrafter>, input: { orgId: string; userId: string; projectId: string; image: ReadRequest["images"][number]; signal?: AbortSignal }): Promise<WriteResult<FoundWords>> {
+  const role = await requireContributor(deps, input.orgId);
+  if (!role.ok) return role;
+  if (input.image.mediaType === "application/pdf") return fail("INVALID_REQUEST", "Letters are measured from a picture. Send a photo of the plan, or a scan saved as JPEG or PNG.");
+  if (input.image.data.length > PHOTO_LIMITS.bytes) return fail("INVALID_REQUEST", "The picture is too large. Choose it again so Farbaek can shrink it.");
+  const metering = await resolveMetering(deps, input.orgId, "survey_read");
+  if (!metering.ok) return metering;
+  const drafter = source.create(surveyModel(source.family));
+  const units = reserveUnits(drafter.model, approxTokens(SURVEY_LETTERING_PROMPT) + approxTokens(surveyLetteringMessage()) + SURVEY_READ_TOKENS_PER_IMAGE + 500, drafter.maxOutputTokens);
+  const reserved = await reserveMetered(deps, metering.value, { orgId: input.orgId, userId: input.userId, taskId: null, operation: "survey_read", units, manual: MANUAL_SURVEY_LETTERING });
+  if (!reserved.ok) return reserved;
+  let outcome: SurveyLetteringOutcome;
+  try {
+    outcome = await drafter.lettering({ images: [input.image] }, input.signal);
+  } catch {
+    outcome = { ok: false, failure: "PROVIDER_ERROR", usage: null };
+  }
+  const refund = () => refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
+  if (!outcome.ok) {
+    await refund();
+    return fail(failureCode(outcome.failure), LETTERING_FAILURES[outcome.failure] ?? FAILURES[outcome.failure]);
+  }
+  const found = foundWords(outcome.output);
+  // Words were listed and none of them could be used: Farbaek's miss, refunded. A picture with no plan's words on it was read all the same.
+  if (found.turn === 0 && found.lines.length === 0 && outcome.output.lines.length > 0) {
+    await refund();
+    return fail("AI_INCOMPLETE", LETTERING_FAILURES.INCOMPLETE!);
+  }
+  await settleUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage });
+  await deps
+    .recordAiDraft({ orgId: input.orgId, actor: input.userId, projectId: input.projectId, operation: "survey_read", model: outcome.usage.model, accepted: found.lines.length, dropped: Math.max(0, Math.min(1000, outcome.output.lines.length - found.lines.length)), questions: 0 })
+    .catch(() => null);
+  return { ok: true, value: found };
+}
+/** Said in this read's own words where the general ones speak of a draft. */
+const LETTERING_FAILURES: Partial<Record<ClaudeFailure, string>> = {
+  INCOMPLETE: "The words on the old plan couldn't be found this time, so it wasn't counted. Try again, or use a sharper photo.",
+  PROVIDER_ERROR: "The old plan wasn't read, so it wasn't counted. Try again.",
+};

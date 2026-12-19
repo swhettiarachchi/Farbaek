@@ -75,6 +75,9 @@ export const PART_B: Record<string, Soft> = {
   SelectionPlus: { o: "M4 9V7a3 3 0 0 1 3-3h2M15 4h2a3 3 0 0 1 3 3v2M4 15v2a3 3 0 0 0 3 3h2M17.5 14.5v6M14.5 17.5h6" },
   TextT: { o: "M5.5 7V5.5h13V7M12 5.5v13M9.5 18.5h5" },
   TextAa: { o: `M3 17.5l4.5-11 4.5 11M4.6 13.8h5.8${ring(17.3, 14.5, 3)}M20.3 11.5v6` },
+  TextAlignLeft: { o: "M4 6.5h16M4 12h10M4 17.5h13" },
+  TextAlignCenter: { o: "M4 6.5h16M7 12h10M5.5 17.5h13" },
+  TextAlignRight: { o: "M4 6.5h16M10 12h10M7 17.5h13" },
   Quotes: { o: "M4.5 12.5h4.5v2a3.5 3.5 0 0 1-3.5 3.5M4.5 12.5V9a2.5 2.5 0 0 1 2.5-2.5h2v6M14 12.5h4.5v2a3.5 3.5 0 0 1-3.5 3.5M14 12.5V9a2.5 2.5 0 0 1 2.5-2.5h2v6" },
 
   // Places.

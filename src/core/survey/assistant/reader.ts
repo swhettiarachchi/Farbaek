@@ -12,6 +12,7 @@
 import { COMMON_CODES, lookupCode } from "../codes";
 import type { LayerId } from "../document";
 import type { AssistField, AssistOp, AssistOutput } from "./ops";
+import { readLettering } from "./letter-reader";
 import { looseQuestion } from "./questions";
 
 export type Control = "apply" | "discard" | "stop" | "save" | "readback" | "goto";
@@ -259,12 +260,15 @@ function readOne(original: string): ReadResult {
   if (/^(?:surveyed today|(?:the )?survey date (?:is )?today|(?:it|the land) was surveyed today|i surveyed (?:it |the land )?today)$/.test(t)) return out([{ op: "set_today", field: "surveyDate", quote: original }]);
 
   // History and the view.
-  if (/^(?:undo|undo (?:it|that|the last (?:change|step))|take (?:it|that) back)$/.test(t)) return out([{ op: "history", action: "undo", quote: original }]);
+  if (/^(?:undo|undo (?:it|that|the last (?:change|step))|take back|take (?:it|that|the last (?:change|step)) back|take back the last (?:change|step))$/.test(t)) return out([{ op: "history", action: "undo", quote: original }]);
   if (/^(?:redo|redo (?:it|that))$/.test(t)) return out([{ op: "history", action: "redo", quote: original }]);
   if (/^(?:zoom in|closer|enlarge|bigger|zoom closer)$/.test(t)) return out([{ op: "view", action: "zoom_in", target: "", points: none, quote: original }]);
   if (/^(?:zoom out|further out|smaller|zoom further)$/.test(t)) return out([{ op: "view", action: "zoom_out", target: "", points: none, quote: original }]);
   if (/^(?:(?:show )?(?:the )?whole (?:sheet|plan|page)|fit|zoom to fit|fit (?:the )?(?:sheet|plan)|show everything|zoom all)$/.test(t)) return out([{ op: "view", action: "whole_sheet", target: "", points: none, quote: original }]);
   if (/^(?:clear (?:the )?selection|deselect(?: all)?|select nothing|unselect(?: all)?)$/.test(t)) return out([{ op: "view", action: "clear_selection", target: "", points: none, quote: original }]);
+  // How words look (stage 371), before the layers and the title's fields: "make the village name bigger" is never a village's name.
+  const letters = readLettering(t, original, (piece) => asSaid(original, piece));
+  if (letters) return out(letters);
   const focus = /^(?:zoom to|zoom in on|show me|focus on|go to|find|where is|where are|locate) (lot .+|points? .+)$/.exec(t);
   if (focus) {
     const what = asSaid(original, focus[1]!);
@@ -317,11 +321,12 @@ function readOne(original: string): ReadResult {
   if (template) return out([{ op: "set_sheet", setting: "template", value: template[1]!, quote: original }]);
 
   // Labels: the picked item's.
-  const nudge = /^(?:move|nudge|shift|push) (?:(?:this|the|that) (?:label|text)|it|this|that) (?:(slightly|a little|a bit|a touch|a lot|far|well|more) )?(?:to the |)(left|right|up|down)(?: (slightly|a little|a bit|a touch|a lot|more))?$/.exec(t);
+  const nudge =
+    /^(?:move|nudge|shift|push) (?:(?:this|the|that|these|those|the selected|the picked) (?:labels?|texts?|words?|notes?|descriptions?|names?|numbers?|pieces?)|it|this|that|these|those|them) (?:(slightly|a little|a bit|a touch|a lot|far|well|more|(?:by )?[a-z0-9 ]+? ?(?:mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?)) )?(?:to the |)(left|right|up|down|upwards?|downwards?)(?: (slightly|a little|a bit|a touch|a lot|more|(?:by )?[a-z0-9 ]+? ?(?:mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?)))?$/.exec(t);
   if (nudge) {
     const how = nudge[1] ?? nudge[3] ?? "";
     const amount = /a lot|far|well/.test(how) ? "far" : /more/.test(how) ? "some" : how ? "slight" : "some";
-    return out([{ op: "move_label", target: "selection", direction: nudge[2] as "left", amount, quote: original }]);
+    return out([{ op: "move_label", target: "selection", direction: nudge[2]!.replace(/wards?$/, "") as "left", amount, quote: original }]);
   }
   if (/^(?:put (?:the|this|that|it) (?:label |text )?back|reset (?:the |this )?(?:label|text)|move (?:the|this) label back|move it back)$/.test(t)) return out([{ op: "move_label", target: "selection", direction: "back", amount: "some", quote: original }]);
 

@@ -16,7 +16,7 @@ export interface ReadyMessage {
   how: "send" | "finish";
 }
 export interface ReadyGroup {
-  id: "ask" | "old" | "sheet" | "plan" | "finish";
+  id: "ask" | "old" | "sheet" | "letters" | "plan" | "finish";
   title: string;
   items: ReadyMessage[];
 }
@@ -71,6 +71,18 @@ export function readyMessages({ doc, oldPlan, canReadOld = false, approved, read
           finish("Scale 1 to …", "scale 1 to "),
         ]),
   ];
+  // How words look (stage 371): a kind of words, what's picked, or a whole style.
+  const letters: ReadyMessage[] = readOnly
+    ? []
+    : [
+        send("Letter it like a CAD plan", "use the lettering style CAD plan"),
+        send("Make the point numbers smaller", "make the point numbers smaller"),
+        send("Make the title bigger", "make the title bigger"),
+        send("Make the picked words narrower", "make the picked words narrower"),
+        send("Turn the picked words along the line", "turn the picked words along the nearest line"),
+        ...(canReadOld ? [send("Take the lettering from an old plan", "take the lettering from an old plan")] : []),
+        finish("Save this lettering as …", "save this lettering as "),
+      ];
   const plan: ReadyMessage[] = readOnly
     ? []
     : [
@@ -90,6 +102,7 @@ export function readyMessages({ doc, oldPlan, canReadOld = false, approved, read
     { id: "ask", title: "Ask about the plan", items: ask },
     { id: "old", title: "Work from an old plan", items: old },
     { id: "sheet", title: "Change how the sheet looks", items: sheet },
+    { id: "letters", title: "Change the lettering", items: letters },
     { id: "plan", title: "Fill in or change the plan", items: plan },
     { id: "finish", title: "Finish", items: end },
   ];

@@ -11,7 +11,10 @@ import { computeLots } from "@/core/survey/lots";
 import { composeSheet } from "@/core/survey/sheet/compose";
 import { toPage } from "@/core/survey/sheet/scene";
 import { SRI_LANKA_CADASTRAL_V1 } from "@/core/survey/sheet/template";
-import { MM_TO_PT, renderPdf } from "./pdf";
+import { letteredDocument, letteredSheet } from "@/core/survey/lettering/fixture";
+import { drawnText } from "@/core/survey/lettering/drawn";
+import { LETTERING_PRESETS } from "@/core/survey/lettering/presets";
+import { MM_TO_PT, pathOps, renderPdf } from "./pdf";
 
 const doc = sampleDocument();
 const lots = computeLots(SAMPLE_POINTS, doc.lots);
@@ -99,5 +102,64 @@ describe("the plan PDF", () => {
       expect(after[i]!.y).toBe(before[i]!.y);
       expect(after[i]!.glyphs).toBe(before[i]!.glyphs);
     }
+  }, 30_000);
+});
+
+describe("the plan PDF, lettered as the surveyor likes (stage 371)", () => {
+  const lettered = letteredSheet(letteredDocument(LETTERING_PRESETS[0]!.styles));
+
+  it("draws each letter as the strokes the sheet shows, with the pen's width, and keeps the words there to search and copy", async () => {
+    const pdf = (await renderPdf(lettered.pages, meta, { compress: false })).toString("latin1");
+    // Single strokes with the style's own pen.
+    expect(pdf).toContain(`${n(LETTERING_PRESETS[0]!.styles.base!.pen! * MM_TO_PT)} w`);
+    // Written invisibly over the strokes: text that is found, never seen.
+    const letters = lettered.pages.flatMap((p) => p.items).filter((i) => i.kind === "text" && i.look?.face && i.text.trim() !== "");
+    expect(pdf.match(/\b3 Tr\b/g)).toHaveLength(letters.length);
+    // Each inside its own saved state, so the words nobody lettered, the draft notice among them, are still printed.
+    for (const part of pdf.split(/\b3 Tr\b/).slice(1)) expect(part.slice(0, part.indexOf(" Tj") > 0 ? undefined : 4000)).toMatch(/^[^]*?ET\nQ\nQ\n/);
+    expect(pdf.match(/\/Type \/Page\b/g)).toHaveLength(lettered.pages.length);
+  }, 30_000);
+
+  it.each(["A4", "A3", "A2"] as const)("puts every stroke on %s where the sheet on screen has it: moved, turned, narrowed or spread", async (paper) => {
+    const changed = letteredDocument(
+      { ...LETTERING_PRESETS[0]!.styles, items: { "text:t2": { turn: 33, wide: 0.7 }, "sheet:title": { track: 0.1, gap: 1.4 } } },
+      { paper, orientation: paper === "A2" ? "landscape" : "portrait" },
+    );
+    const sheet = letteredSheet({ ...changed, labelOffsets: { "text:t2": { dx: 7.5, dy: -4 } } });
+    const page = sheet.pages[0]!;
+    const pdf = (await renderPdf([page], meta, { compress: false })).toString("latin1");
+    const places = new Set([...pdf.matchAll(/(-?[\d.]+) (-?[\d.]+) [ml]\b/g)].map((m) => `${Number(m[1]).toFixed(1)} ${Number(m[2]).toFixed(1)}`));
+    const near = (x: number, y: number) => [-0.05, 0, 0.05].some((dx) => [-0.05, 0, 0.05].some((dy) => places.has(`${(x * MM_TO_PT + dx).toFixed(1)} ${(y * MM_TO_PT + dy).toFixed(1)}`)));
+    const shapes = page.items.flatMap((i) => (i.kind === "text" && i.look?.face ? [{ text: i.text, shape: drawnText(i).shape! }] : []));
+    expect(shapes.length).toBeGreaterThan(30);
+    for (const { text, shape } of shapes) for (const c of shape.commands) if (c[0] === "M" || c[0] === "L") expect(near(c[1], c[2]), text).toBe(true);
+    expect(pdf).toContain(`/MediaBox [0 0 ${n(page.widthMm * MM_TO_PT)} ${n(page.heightMm * MM_TO_PT)}]`);
+  }, 60_000);
+
+  it("prints a brought font's curves as the curves they are, not ones that only look like them", () => {
+    const [from, control, to] = [[10, 20], [14, 5], [30, 22]] as const;
+    const ops = pathOps([["M", ...from], ["Q", ...control, ...to], ["Z"]], 1).split("\n");
+    expect(ops[0]).toBe("10 20 m");
+    expect(ops[2]).toBe("h");
+    const [ax, ay, bx, by, ex, ey, name] = ops[1]!.split(" ");
+    expect(name).toBe("c");
+    expect([Number(ex), Number(ey)]).toEqual([...to]);
+    for (let t = 0; t <= 1; t += 0.1) {
+      const s = 1 - t;
+      const asked = [0, 1].map((i) => s * s * from[i]! + 2 * s * t * control[i]! + t * t * to[i]!);
+      const printed = [0, 1].map((i) => s ** 3 * from[i]! + 3 * s * s * t * Number([ax, ay][i]) + 3 * s * t * t * Number([bx, by][i]) + t ** 3 * to[i]!);
+      asked.forEach((v, i) => expect(printed[i]!).toBeCloseTo(v, 2));
+    }
+  });
+
+  it("puts a letter's strokes where the sheet has them, to a thousandth of a point", async () => {
+    const page = { ...lettered.pages[0]!, items: lettered.pages[0]!.items.filter((i) => i.kind === "text" && i.entity === "heading").slice(0, 1) };
+    const t = page.items[0]!;
+    if (t.kind !== "text") throw new Error("no heading");
+    const pdf = (await renderPdf([page], meta, { compress: false })).toString("latin1");
+    const first = drawnText(t).shape!.commands.find((c) => c[0] === "M")!;
+    const near = (v: number) => v * MM_TO_PT;
+    const moves = [...pdf.matchAll(/(-?[\d.]+) (-?[\d.]+) m\b/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    expect(moves.some(([x, y]) => Math.abs(x! - near(first[1] as number)) < 0.01 && Math.abs(y! - near(first[2] as number)) < 0.01)).toBe(true);
   }, 30_000);
 });

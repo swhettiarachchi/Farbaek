@@ -31,6 +31,8 @@ import { BLANK, commonFindings, drawCtx, entireAreaM2, overleafPages, plotStamp,
 import { drawTexts } from "./texts";
 import { drawPlacedSymbols, drawPlacedWords, legendGlyph, legendPictureWidth, reservePlaced } from "./placed";
 import { movedPart, offsetKeyForEntity, partKey } from "./entities";
+import { PLAIN, arrange, arrangeHere, dress, ownWords, type Dress } from "../lettering/dress";
+import type { LetterRole } from "../lettering/style";
 import type { Quad } from "./labels";
 import { atPage, drawAdjoining, drawCheckLine, drawCorners, drawFeatures, drawLoosePoints, drawLotLabels, drawLots, drawNeedleNorth, drawRoads, drawSketchNumbers, quadsOverlap, textQuad, type DrawCtx } from "./draw";
 import { advanceWidth, textWidth, wrap, type SceneColor, type SceneItem, type SceneText, type SheetPage, type Viewport } from "./scene";
@@ -61,6 +63,9 @@ export function barMetres(scale: number, roomMm: number): number | null {
   return best?.metres ?? null;
 }
 
+/** A piece of the sheet's words as the surveyor lettered it, and which kind of words it is (stage 371, ADR 0379). */
+type Worn = Dress & { role: LetterRole };
+
 interface Frame {
   paper: PaperSize;
   w: number;
@@ -84,13 +89,15 @@ function frameFor(paper: PaperSize, landscape: boolean): Frame {
 }
 
 /** Words with styles, wrapped and centred; lot suffixes raised. Returns the lines as scene text and the height used. */
-function centredRuns(runs: Run[], cx: number, top: number, width: number, size: number, slant: number, lineGap = 1.42): { items: SceneText[]; height: number; tooWide: boolean } {
+function centredRuns(runs: Run[], cx: number, top: number, width: number, size: number, slant: number, d: Dress = PLAIN): { items: SceneText[]; height: number; tooWide: boolean } {
+  const lineGap = 1.42 * d.gap;
+  const { look } = d;
   type Tok = { text: string; style: Run["style"]; field?: string };
-  const toks: Tok[] = runs.flatMap((r) => (r.style === "sup" ? [{ text: r.text, style: r.style, field: r.field }] : r.text.split(/(\s+)/).filter(Boolean).map((t) => ({ text: t, style: r.style, field: r.field }))));
+  const toks: Tok[] = runs.map((r) => ({ ...r, text: d.say(r.text, r.exact) })).flatMap((r) => (r.style === "sup" ? [{ text: r.text, style: r.style, field: r.field }] : r.text.split(/(\s+)/).filter(Boolean).map((t) => ({ text: t, style: r.style, field: r.field }))));
   const sizeOf = (t: Tok) => (t.style === "sup" ? size * 0.62 : size);
   // Wrapping uses the safe width; placing pieces one after another uses the font's own advance, so nothing drifts apart.
-  const widthOf = (t: Tok) => textWidth(t.text, sizeOf(t));
-  const advanceOf = (t: Tok) => advanceWidth(t.text, sizeOf(t));
+  const widthOf = (t: Tok) => textWidth(t.text, sizeOf(t), "sans", look);
+  const advanceOf = (t: Tok) => advanceWidth(t.text, sizeOf(t), "sans", look);
   const space = (t: Tok) => /^\s+$/.test(t.text);
   // Words to wrap: pieces that touch with no space between, across fields ("Plan No." and "1234", "Colombo" and ")"), are one word, so
   // a line breaks only where the sentence has a space (stage 351 review).
@@ -139,11 +146,11 @@ function centredRuns(runs: Run[], cx: number, top: number, width: number, size: 
       const lead = s.length - s.trimStart().length;
       const shown = s.trim();
       if (!shown) {
-        x += advanceWidth(s, sz);
+        x += advanceWidth(s, sz, "sans", look);
         continue;
       }
-      items.push({ kind: "text", x: x + (lead ? advanceWidth(s.slice(0, lead), sz) : 0), y: style === "sup" ? y - size * 0.42 : y, text: shown, size: sz, weight: style === "name" ? "bold" : "regular", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", ...(slant ? { slant } : {}), ...(field ? { source: field } : {}) });
-      x += advanceWidth(s, sz);
+      items.push({ kind: "text", x: x + (lead ? advanceWidth(s.slice(0, lead), sz, "sans", look) : 0), y: style === "sup" ? y - size * 0.42 : y, text: shown, size: sz, weight: style === "name" ? "bold" : "regular", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", ...(slant ? { slant } : {}), ...(field ? { source: field } : {}), role: "title", ...d.put });
+      x += advanceWidth(s, sz, "sans", look);
     }
   }
   return { items, height: y - top + size * 0.35, tooWide };
@@ -176,6 +183,9 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   const byId = new Map(input.points.map((p) => [p.id, p]));
   const b = bounds(sheetExtent(input, byId));
   const used = usedCodes(doc, input.lots, input.points);
+  const wear = (role: LetterRole, part: string, under?: LetterRole): Worn => ({ ...dress(doc.lettering, role, partKey(part), under), role });
+  // Whether a piece has another size or face than the sheet's own: only then does what stands beside it make room.
+  const lettered = (...ws: Worn[]) => ws.some((w) => w.fixed || w.look !== undefined);
 
   // --- Layout for one paper: bands top to bottom, measured from the content.
   // `g` spreads the title block (stage 261, ADR 0269): its line spacing and gaps grow by g, and its lettering by a third as much, so a
@@ -184,14 +194,20 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     const z = f.size;
     const k = 1 + (g - 1) / 3;
     const zf = { body: z.body * k, region: z.region * k, description: z.description * k, heading: z.heading * k };
+    // Each piece as the surveyor lettered it (stage 371, ADR 0379): its own height, which its lines and gaps follow.
+    // A height the surveyor set is the height printed: the spread enlarges only the lettering nobody set.
+    const set = (w: Worn): Worn => (w.fixed ? { ...w, k: w.k / k } : w);
+    const d = { name: wear("surveyor-name", "surveyor"), surveyor: wear("surveyor", "surveyor"), number: wear("plan-number", "plan-number"), signature: set(wear("signature", "signature")), statement: set(wear("statement", "statement")), dates: set(wear("dates", "dates")), extent: set(wear("extent", "extent")), bounded: set(wear("bounded", "boundaries")), boundedHead: set(wear("subheading", "boundaries", "bounded")), region: set(wear("region", "region")), title: set(wear("title", "title")), heading: set(wear("heading", "heading")), notes: wear("notes", "notes"), reference: wear("reference", "legend"), referenceHead: wear("subheading", "legend", "reference"), scale: wear("scale", "scale") };
     const left = f.x0 + f.fw * 0.03;
     const right = f.x0 + f.fw * 0.97;
     const items: SceneItem[] = [];
-    const t = (x: number, y: number, value: string, size: number, opts: Partial<{ anchor: SceneText["anchor"]; weight: SceneText["weight"]; color: SceneColor; upright: boolean; entity: string; source: string }> = {}): SceneText => {
-      const it: SceneText = { kind: "text", x, y, text: value, size, weight: opts.weight ?? "regular", font: "sans", anchor: opts.anchor ?? "start", rotate: 0, color: opts.color ?? "ink", layer: "TITLE", ...(slant && !opts.upright ? { slant } : {}), ...(opts.entity ? { entity: opts.entity } : {}), ...(opts.source ? { source: opts.source } : {}) };
-      items.push(it);
+    const t = (x: number, y: number, value: string, size: number, opts: Partial<{ anchor: SceneText["anchor"]; weight: SceneText["weight"]; color: SceneColor; upright: boolean; entity: string; source: string; worn: Worn }> = {}): SceneText => {
+      const it: SceneText = { kind: "text", x, y, text: opts.worn?.say(value) ?? value, size, weight: opts.weight ?? "regular", font: "sans", anchor: opts.anchor ?? "start", rotate: 0, color: opts.color ?? "ink", layer: "TITLE", ...(slant && !opts.upright ? { slant } : {}), ...(opts.entity ? { entity: opts.entity } : {}), ...(opts.source ? { source: opts.source } : {}), ...(opts.worn ? { role: opts.worn.role, ...opts.worn.put } : {}) };
+      if (!opts.worn?.hidden) items.push(it);
       return it;
     };
+    const widthIn = (w: Worn, words: string, size: number) => textWidth(w.say(words), size, "sans", w.look);
+    const wrapIn = (w: Worn, words: string, size: number, width: number) => wrap(w.say(words), size, width, "sans", w.look);
     let tooWide = false;
 
     // Header: surveyor top left, plan number top right, the draft notice between them.
@@ -200,27 +216,38 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     const surveyorLines = sv ? [sv.name, sv.designation, ...addressLines(sv.address)].filter((x) => x.trim()) : [];
     if (surveyorLines.length === 0) {
       hy += z.body * 1.35;
+      // Who the surveyor is isn't known: said plainly, in the sheet's own lettering.
       t(left, hy, "Surveyor not chosen yet", z.body, { color: "muted", entity: "surveyor" });
     }
     surveyorLines.forEach((line, i) => {
-      hy += z.body * 1.35;
-      t(left, hy, line, z.body, { weight: i === 0 ? "bold" : "regular", entity: "surveyor" });
-      if (textWidth(line, z.body) > f.fw * 0.42) tooWide = true;
+      const wn = i === 0 && sv?.name.trim() ? d.name : d.surveyor;
+      const zn = z.body * wn.k;
+      hy += zn * 1.35 * wn.gap;
+      t(left, hy, line, zn, { weight: i === 0 ? "bold" : "regular", entity: "surveyor", worn: wn });
+      if (textWidth(wn.say(line), zn, "sans", wn.look) > f.fw * 0.42) tooWide = true;
     });
-    const pnY = f.y0 + f.fh * 0.012 + z.planNumber * 1.3;
-    t(right - f.fw * 0.05, pnY, `${cap.planNumber}${s.planNumber.trim() || BLANK}`, z.planNumber, { anchor: "end", entity: "plan-number", source: "sheet.planNumber" });
-    if (textWidth(`${cap.planNumber}${s.planNumber.trim()}`, z.planNumber) > f.fw * 0.45) tooWide = true;
+    const zn = z.planNumber * d.number.k;
+    const pnY = f.y0 + f.fh * 0.012 + zn * 1.3;
+    t(right - f.fw * 0.05, pnY, `${cap.planNumber}${s.planNumber.trim() || BLANK}`, zn, { anchor: "end", entity: "plan-number", source: "sheet.planNumber", worn: d.number });
+    if (textWidth(`${cap.planNumber}${s.planNumber.trim()}`, zn, "sans", d.number.look) > f.fw * 0.45) tooWide = true;
     let headerBottom = Math.max(hy, pnY) + z.body * 0.8;
     if (extract) {
-      t(right - f.fw * 0.05, pnY + z.planNumber * 1.25, `${cap.extractOf} ${lotName(extract)}`, z.body * 1.15, { anchor: "end", color: "red", entity: "plan-number" });
-      headerBottom = Math.max(headerBottom, pnY + z.planNumber * 1.25 + z.body * 0.8);
+      t(right - f.fw * 0.05, pnY + zn * 1.25, `${cap.extractOf} ${lotName(extract)}`, z.body * 1.15, { anchor: "end", color: "red", entity: "plan-number" });
+      headerBottom = Math.max(headerBottom, pnY + zn * 1.25 + z.body * 0.8);
     }
     if (!input.approval) {
-      const draft = wrap(input.blockOut ? cap.blockOutNotice : "DRAFT. Not certified: the plan is certified only by the licensed surveyor's signature on the printed sheet.", z.small, f.fw * 0.3);
+      // Between the surveyor's details and the plan's number: narrower, or to one side, where these are lettered large.
+      const room = !lettered(d.name, d.surveyor, d.number) ? null : (() => {
+        const from = left + Math.max(0, ...surveyorLines.map((l, i) => widthIn(i === 0 ? d.name : d.surveyor, l, z.body * (i === 0 ? d.name : d.surveyor).k))) + z.body;
+        const to = right - f.fw * 0.05 - widthIn(d.number, `${cap.planNumber}${s.planNumber.trim() || BLANK}`, zn) - z.body;
+        const half = Math.max(f.fw * 0.09, Math.min(f.fw * 0.15, (to - from) / 2));
+        return { w: half * 2, x: Math.max(from + half, Math.min(to - half, f.x0 + f.fw * 0.5)) };
+      })();
+      const draft = wrap(input.blockOut ? cap.blockOutNotice : "DRAFT. Not certified: the plan is certified only by the licensed surveyor's signature on the printed sheet.", z.small, room?.w ?? f.fw * 0.3);
       let dy = f.y0 + f.fh * 0.012;
       for (const l of draft) {
         dy += z.small * 1.3;
-        t(f.x0 + f.fw * 0.5, dy, l, z.small, { anchor: "middle", color: "red", upright: true });
+        t(room?.x ?? f.x0 + f.fw * 0.5, dy, l, z.small, { anchor: "middle", color: "red", upright: true });
       }
       headerBottom = Math.max(headerBottom, dy + z.small);
     }
@@ -228,20 +255,26 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     // Footer, built upwards from the frame's bottom.
     let y = f.y0 + f.fh - f.fh * 0.012;
     const footer: SceneItem[] = [];
-    const ft = (x: number, yy: number, value: string, size: number, opts: Partial<{ anchor: SceneText["anchor"]; weight: SceneText["weight"]; color: SceneColor; entity: string; upright: boolean; source: string }> = {}) =>
-      footer.push({ kind: "text", x, y: yy, text: value, size, weight: opts.weight ?? "regular", font: "sans", anchor: opts.anchor ?? "start", rotate: 0, color: opts.color ?? "ink", layer: "TITLE", ...(slant && !opts.upright ? { slant } : {}), ...(opts.entity ? { entity: opts.entity } : {}), ...(opts.source ? { source: opts.source } : {}) });
+    const ft = (x: number, yy: number, value: string, size: number, opts: Partial<{ anchor: SceneText["anchor"]; weight: SceneText["weight"]; color: SceneColor; entity: string; upright: boolean; source: string; worn: Worn }> = {}) => {
+      if (opts.worn?.hidden) return;
+      footer.push({ kind: "text", x, y: yy, text: opts.worn?.say(value) ?? value, size, weight: opts.weight ?? "regular", font: "sans", anchor: opts.anchor ?? "start", rotate: 0, color: opts.color ?? "ink", layer: "TITLE", ...(slant && !opts.upright ? { slant } : {}), ...(opts.entity ? { entity: opts.entity } : {}), ...(opts.source ? { source: opts.source } : {}), ...(opts.worn ? { role: opts.worn.role, ...opts.worn.put } : {}) });
+    };
     // Signature block, bottom right: name, designation, the registration when the surveyor chose to give it (stage 352), date.
     const sigX = f.x0 + f.fw * 0.68;
     const registration = doc.settings.registrationOnSheet === true ? (sv?.registration.trim() ?? "") : "";
     const sigLines = [sv?.name.trim() || BLANK, sv?.designation.trim() || BLANK, ...(registration ? [registrationLine(registration)] : []), s.planDate.trim() ? dotDate(s.planDate) : BLANK];
-    const sigTop = y - sigLines.length * zf.body * 1.35;
-    sigLines.forEach((l, i) => ft(sigX, sigTop + (i + 1) * zf.body * 1.35, l, zf.body, { entity: "signature", ...(i === sigLines.length - 1 ? { source: "sheet.planDate" } : {}) }));
-    if (sigLines.some((l) => textWidth(l, zf.body) > f.fw * 0.3)) tooWide = true;
+    const zg = zf.body * d.signature.k;
+    const sigRows = (n: number) => n * zg * 1.35 * d.signature.gap;
+    const sigTop = y - sigRows(sigLines.length);
+    sigLines.forEach((l, i) => ft(sigX, sigTop + sigRows(i + 1), l, zg, { entity: "signature", worn: d.signature, ...(i === sigLines.length - 1 ? { source: "sheet.planDate" } : {}) }));
+    if (sigLines.some((l) => widthIn(d.signature, l, zg) > f.fw * 0.3)) tooWide = true;
     // Statement and the overleaf pointer, bottom left.
-    const statementLines = wrap(s.statement.trim(), zf.body, f.fw * 0.42);
-    const leftLines = [...statementLines, "", ...(doc.settings.overleaf ? wrap(cap.overleaf, zf.body, f.fw * 0.42) : [])].filter((l, i, a) => l || (i > 0 && i < a.length - 1));
-    const leftTop = y - leftLines.length * zf.body * 1.35;
-    leftLines.forEach((l, i) => l && ft(left, leftTop + (i + 1) * zf.body * 1.35, l, zf.body, { entity: "statement", ...(i < statementLines.length ? { source: "sheet.statement" } : {}) }));
+    const zt = zf.body * d.statement.k;
+    const statementRows = (n: number) => n * zt * 1.35 * d.statement.gap;
+    const statementLines = wrapIn(d.statement, s.statement.trim(), zt, f.fw * 0.42);
+    const leftLines = [...statementLines, "", ...(doc.settings.overleaf ? wrapIn(d.statement, cap.overleaf, zt, f.fw * 0.42) : [])].filter((l, i, a) => l || (i > 0 && i < a.length - 1));
+    const leftTop = y - statementRows(leftLines.length);
+    leftLines.forEach((l, i) => l && ft(left, leftTop + statementRows(i + 1), l, zt, { entity: "statement", worn: d.statement, ...(i < statementLines.length ? { source: "sheet.statement" } : {}) }));
     y = Math.min(sigTop, leftTop) - zf.body * 0.6 * g;
     // Survey dates, centre right, above the signature.
     const surveyed = s.surveyDate.trim();
@@ -254,8 +287,8 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
         : [[surveyed ? `${cap.surveyedOn} ${dotDate(surveyed)}` : `${cap.surveyedOn} ${BLANK}`, "sheet.surveyDate"], ...(parted ? [[`${cap.partitionedOn} ${dotDate(parted)}`, "sheet.partitionDate"] as [string, string]] : [])];
     for (let i = dates.length - 1; i >= 0; i--) {
       const [line, source] = dates[i]!;
-      ft(f.x0 + f.fw * 0.56, y, line, zf.body, { anchor: "start", entity: "dates", ...(source ? { source } : {}) });
-      y -= zf.body * 1.35 * g;
+      ft(f.x0 + f.fw * 0.56, y, line, zf.body * d.dates.k, { anchor: "start", entity: "dates", worn: d.dates, ...(source ? { source } : {}) });
+      y -= zf.body * d.dates.k * 1.35 * d.dates.gap * g;
     }
     // Extent.
     // The deed's extent when the surveyor chose it for the whole plan (ADR 0252), else the extent computed from the survey.
@@ -265,8 +298,10 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     const perchDecimals = deed.shown ? deed.perchDecimals : doc.settings.perchDecimals;
     const extentText = area !== null ? `${cap.extent} ${hectares(area)} ${cap.hectares} ( ${arpClassic(toArp(area, perchDecimals))} )` : `${cap.extent} ${BLANK} ${cap.hectares}`;
     y -= zf.body * 0.4 * g;
-    ft(f.x0 + f.fw * 0.5, y, extentText, zf.body, { anchor: "middle", entity: "extent" });
-    y -= zf.body * 1.8 * g;
+    const ze = zf.body * d.extent.k;
+    ft(f.x0 + f.fw * 0.5, y, extentText, ze, { anchor: "middle", entity: "extent", worn: d.extent });
+    if (lettered(d.extent) && widthIn(d.extent, extentText, ze) > f.fw * 0.94) tooWide = true;
+    y -= zf.body * (d.extent.k + 0.8) * g;
     // Bounded as follows, with the ":-" in one column and hanging lines.
     const sides: [string, string, string][] = [
       [cap.north, s.boundaries.north, "sheet.boundaries.north"],
@@ -274,12 +309,14 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
       [cap.south, s.boundaries.south, "sheet.boundaries.south"],
       [cap.west, s.boundaries.west, "sheet.boundaries.west"],
     ];
-    const labelW = Math.max(...sides.map(([l]) => textWidth(l, zf.body)));
-    const colonX = left + f.fw * 0.03 + labelW + zf.body * 1.2;
-    const textX = colonX + textWidth(`${cap.by} `, zf.body) + zf.body * 0.6 * g;
+    const zb = zf.body * d.bounded.k;
+    const boundedStep = zb * 1.35 * d.bounded.gap * g;
+    const labelW = Math.max(...sides.map(([l]) => widthIn(d.bounded, l, zb)));
+    const colonX = left + f.fw * 0.03 + labelW + zb * 1.2;
+    const textX = colonX + widthIn(d.bounded, `${cap.by} `, zb) + zb * 0.6 * g;
     // One row per printed line: the first carries "North by" and ":-", wrapped lines hang under the text.
     const bounded: { x: number; text: string; source: string }[][] = sides.flatMap(([label, value, source]) =>
-      wrap(value.trim() || BLANK, zf.body, right - textX).map((l, i) =>
+      wrapIn(d.bounded, value.trim() || BLANK, zb, right - textX).map((l, i) =>
         i === 0
           ? [
               { x: left + f.fw * 0.03, text: label, source },
@@ -290,37 +327,44 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
       ),
     );
     for (let i = bounded.length - 1; i >= 0; i--) {
-      for (const piece of bounded[i]!) ft(piece.x, y, piece.text, zf.body, { entity: "boundaries", source: piece.source });
-      y -= zf.body * 1.35 * g;
+      for (const piece of bounded[i]!) ft(piece.x, y, piece.text, zb, { entity: "boundaries", source: piece.source, worn: d.bounded });
+      y -= boundedStep;
     }
-    ft(left, y, extract ? cap.lotBounded.replace("{lot}", lotName(extract)) : cap.entireBounded, zf.body, { entity: "boundaries" });
-    y -= zf.region * 1.3 * g;
+    ft(left, y, extract ? cap.lotBounded.replace("{lot}", lotName(extract)) : cap.entireBounded, zf.body * d.boundedHead.k, { entity: "boundaries", worn: d.boundedHead });
+    const zr = zf.region * d.region.k;
+    y -= zf.region * (d.region.k + 0.3) * g;
     // District and province, upright capitals.
-    ft(f.x0 + f.fw * 0.5, y, regionLine(s.province, "PROVINCE"), zf.region, { anchor: "middle", entity: "region", upright: true, source: "sheet.province" });
-    y -= zf.region * 1.25 * g;
-    ft(f.x0 + f.fw * 0.5, y, regionLine(s.district, "DISTRICT"), zf.region, { anchor: "middle", entity: "region", upright: true, source: "sheet.district" });
-    y -= zf.region * 0.9 * g;
+    ft(f.x0 + f.fw * 0.5, y, regionLine(s.province, "PROVINCE"), zr, { anchor: "middle", entity: "region", upright: true, source: "sheet.province", worn: d.region });
+    y -= zr * 1.25 * d.region.gap * g;
+    ft(f.x0 + f.fw * 0.5, y, regionLine(s.district, "DISTRICT"), zr, { anchor: "middle", entity: "region", upright: true, source: "sheet.district", worn: d.region });
+    if (lettered(d.region) && [regionLine(s.province, "PROVINCE"), regionLine(s.district, "DISTRICT")].some((l) => widthIn(d.region, l, zr) > f.fw * 0.94)) tooWide = true;
+    y -= zr * (lettered(d.region) ? 1.15 : 0.9) * g;
     // The title sentence, centred, measured top-down into the space above.
-    const sentence = centredRuns(titleSentence(s, doc.lots, extract, doc.settings), f.x0 + f.fw * 0.5, 0, f.fw * 0.86, zf.description, slant);
+    const sentence = centredRuns(titleSentence(s, doc.lots, extract, doc.settings), f.x0 + f.fw * 0.5, 0, f.fw * 0.86, zf.description * d.title.k, slant, d.title);
     if (sentence.tooWide) tooWide = true;
     const sentenceTop = y - sentence.height;
-    for (const it of sentence.items) footer.push({ ...it, y: it.y + sentenceTop, entity: "title" });
+    if (!d.title.hidden) for (const it of sentence.items) footer.push({ ...it, y: it.y + sentenceTop, entity: "title" });
+    const zh = zf.heading * d.heading.k;
     y = sentenceTop - zf.heading * 0.3 * g;
-    ft(f.x0 + f.fw * 0.5, y, input.blockOut ? cap.blockOutHeading : cap.heading, zf.heading, { anchor: "middle", weight: "bold", entity: "heading", upright: true });
-    y -= zf.heading * 1.25 * g;
+    // What a block-out plan is called says it isn't surveyed yet: it is never left off.
+    ft(f.x0 + f.fw * 0.5, y, input.blockOut ? cap.blockOutHeading : cap.heading, zh, { anchor: "middle", weight: "bold", entity: "heading", upright: true, worn: input.blockOut ? { ...d.heading, hidden: false } : d.heading });
+    y -= zh * 1.25 * g;
     const scaleY = y;
-    y -= zf.body * 1.6 * g;
+    y -= zf.body * 1.6 * d.scale.k * g;
     const titleTop = y;
 
     // The drawing band, between the header and the title block, less a strip for the legend and notes.
+    const [zl, zm] = [z.label * d.reference.k, z.label * d.notes.k];
+    const [legendStep, noteStep] = [zl * 1.3 * d.reference.gap, zm * 1.3 * d.notes.gap];
+    const rowsOf = (n: number, size: number, gap: number) => n * size * 1.3 * gap;
     const legendRows = used.length > 0 ? used.length + (used.some((u) => !u.picture) && codesAreCommonList(doc.codes) && !doc.provenance["codes"]?.reviewed ? 1 : 0) : 0;
     const notes = [...doc.notes.map((n, i) => ({ n, source: `note:${i}` as string | null })), ...(input.scheduledLegs ? [{ n: input.scheduledLegs.note, source: null }] : [])].flatMap(({ n, source }) =>
-      wrap(`${cap.note} ${n}`, z.label, f.fw * 0.4).map((text) => ({ text, source })),
+      wrapIn(d.notes, `${cap.note} ${n}`, zm, f.fw * 0.4).map((text) => ({ text, source })),
     );
-    const legendH = legendRows > 0 || notes.length ? (legendRows > 0 ? z.label * 2.2 + legendRows * z.label * 1.3 : 0) + notes.length * z.label * 1.3 + z.label : 0;
+    const legendH = legendRows > 0 || notes.length ? (legendRows > 0 ? zl * 2.2 + rowsOf(legendRows, zl, d.reference.gap) : 0) + rowsOf(notes.length, zm, d.notes.gap) + z.label : 0;
     const bandTop = headerBottom + f.fh * 0.01;
     const vp = { x: f.x0 + f.fw * 0.05, y: bandTop, w: f.fw * 0.8, h: Math.max(0, titleTop - bandTop - legendH) };
-    return { f, items, footer, vp, legendH, legendTop: titleTop - legendH, scaleY, titleTop, tooWide, notes, bandTop };
+    return { f, items, footer, vp, legendH, legendTop: titleTop - legendH, scaleY, titleTop, tooWide, notes, bandTop, d, zl, zm, legendStep, noteStep };
   };
 
   // --- Paper and scale.
@@ -396,7 +440,7 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   const scale = chosen.scale;
   const z = f.size;
   const front: SceneItem[] = [{ kind: "path", points: [[f.x0, f.y0], [f.x0 + f.fw, f.y0], [f.x0 + f.fw, f.y0 + f.fh], [f.x0, f.y0 + f.fh]], closed: true, width: T.lines.frame, color: "ink", layer: "SHEET" }];
-  const parts = (items: readonly SceneItem[]) => items.map((it) => movedPart(it, doc.labelOffsets));
+  const parts = (items: readonly SceneItem[]) => arrange(items.map((it) => movedPart(it, doc.labelOffsets)), doc.lettering, textQuad);
   front.push(...parts(lay.items));
   // Where the drawing goes among the sheet's items: after the frame and the header, before the title block, which paints over it.
   const drawAt = front.length;
@@ -405,51 +449,62 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
   // surveyor may drag, so the drawing's words can keep clear of one moved over it. They're painted after the drawing, as before.
   const tail: SceneItem[] = [];
   // Reference legend and notes, bottom left of the drawing band.
+  const { zl, zm, legendStep, noteStep } = lay;
+  const wr = lay.d.reference;
+  const refPut = { role: wr.role, ...wr.put };
   let ly = lay.legendTop + z.label;
   const lx = f.x0 + f.fw * 0.04;
-  if (used.length > 0) {
-    ly += z.label * 1.3;
-    tail.push({ kind: "text", x: lx + f.fw * 0.03, y: ly, text: T.captions.reference, size: z.label, weight: "bold", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", entity: "legend", ...(slant ? { slant } : {}) });
-    const rw = textWidth(T.captions.reference, z.label);
-    tail.push({ kind: "path", points: [[lx + f.fw * 0.03, ly + z.label * 0.3], [lx + f.fw * 0.03 + rw, ly + z.label * 0.3]], closed: false, width: drawingLines(doc.settings, T.lines).thin, color: "ink", layer: "TITLE", entity: "legend" });
-    ly += z.label * 0.6;
-    const codeW = Math.max(...used.map((u) => (u.picture ? legendPictureWidth(z.label) : textWidth(u.code, z.label))));
+  if (used.length > 0 && !wr.hidden) {
+    ly += legendStep;
+    const wh = lay.d.referenceHead;
+    const zh = z.label * wh.k;
+    // Its rule is the sheet's own, so a style that underlines doesn't draw a second.
+    tail.push({ kind: "text", x: lx + f.fw * 0.03, y: ly, text: wh.say(T.captions.reference), size: zh, weight: "bold", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", entity: "legend", ...(slant ? { slant } : {}), role: wh.role, ...wh.put, ...(wh.put.look?.under ? { look: { ...wh.put.look, under: false } } : {}) });
+    const rw = textWidth(wh.say(T.captions.reference), zh, "sans", wh.look);
+    tail.push({ kind: "path", points: [[lx + f.fw * 0.03, ly + zh * 0.3], [lx + f.fw * 0.03 + rw, ly + zh * 0.3]], closed: false, width: drawingLines(doc.settings, T.lines).thin, color: "ink", layer: "TITLE", entity: "legend" });
+    ly += zl * 0.6;
+    // The codes as they are, whatever the Reference's capitals: a code's letters are the code.
+    const codeW = Math.max(...used.map((u) => (u.picture ? legendPictureWidth(zl) : textWidth(u.code, zl, "sans", wr.look))));
     for (const u of used) {
-      ly += z.label * 1.3;
+      ly += legendStep;
       // A placed symbol's picture (stage 346), where a code would be.
-      if (u.picture) tail.push(...legendGlyph(u.picture, lx + legendPictureWidth(z.label) / 2, ly - z.label * 0.35, z.label * 0.55, drawingLines(doc.settings, T.lines).thin));
-      else tail.push({ kind: "text", x: lx, y: ly, text: u.code, size: z.label, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", entity: "legend", ...(slant ? { slant } : {}) });
-      tail.push({ kind: "text", x: lx + codeW + z.label * 2.5, y: ly, text: u.meaning || "(not in the code library)", size: z.label, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: u.meaning ? "ink" : "red", layer: "TITLE", entity: "legend", ...(slant ? { slant } : {}) });
+      if (u.picture) tail.push(...legendGlyph(u.picture, lx + legendPictureWidth(zl) / 2, ly - zl * 0.35, zl * 0.55, drawingLines(doc.settings, T.lines).thin));
+      else tail.push({ kind: "text", x: lx, y: ly, text: u.code, size: zl, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", entity: "legend", ...(slant ? { slant } : {}), ...refPut });
+      tail.push({ kind: "text", x: lx + codeW + zl * 2.5, y: ly, text: wr.say(u.meaning) || "(not in the code library)", size: zl, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", entity: "legend", ...(slant ? { slant } : {}), ...refPut, ...(u.meaning ? {} : { color: "red" as const }) });
     }
   }
   // The common code list isn't an official one: until the surveyor checks it, the sheet says so.
   if (used.some((u) => !u.picture) && codesAreCommonList(doc.codes) && !doc.provenance["codes"]?.reviewed) {
-    ly += z.label * 1.3;
+    ly += legendStep;
     tail.push({ kind: "text", x: lx, y: ly, text: "Codes from the common list, not yet checked by the surveyor.", size: z.small, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: "red", layer: "TITLE", entity: "legend", ...(slant ? { slant } : {}) });
   }
   for (const n of lay.notes) {
-    ly += z.label * 1.3;
-    tail.push({ kind: "text", x: lx, y: ly, text: n.text, size: z.label, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", entity: "notes", ...(slant ? { slant } : {}), ...(n.source ? { source: n.source } : {}) });
+    ly += noteStep;
+    if (lay.d.notes.hidden) continue;
+    tail.push({ kind: "text", x: lx, y: ly, text: n.text, size: zm, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", entity: "notes", ...(slant ? { slant } : {}), ...(n.source ? { source: n.source } : {}), role: "notes", ...lay.d.notes.put });
   }
 
   // Scale line, then the title block.
   const scaleText = `${T.captions.scale} ${scale ? `1:${fmt(scale, 0)}` : BLANK}`;
-  tail.push({ kind: "text", x: f.x0 + f.fw * 0.5, y: lay.scaleY, text: scaleText, size: z.body, weight: "regular", font: "sans", anchor: "middle", rotate: 0, color: "ink", layer: "TITLE", entity: "scale", ...(slant ? { slant } : {}) });
+  // The scale is how the drawing is read, so it's lettered as the surveyor likes but always printed.
+  const ws = lay.d.scale;
+  const [zc, zcs] = [z.body * ws.k, z.small * ws.k];
+  tail.push({ kind: "text", x: f.x0 + f.fw * 0.5, y: lay.scaleY, text: scaleText, size: zc, weight: "regular", font: "sans", anchor: "middle", rotate: 0, color: "ink", layer: "TITLE", entity: "scale", ...(slant ? { slant } : {}), role: "scale", ...ws.put });
   // The scale bar beside it (stage 352, ADR 0354): a round length a ruler checks on the printed sheet, on every paper (A4 portrait has no
   // room for the check line), with "Print at 100% (actual size)" under it. Part of the scale piece, so it moves with it.
   let bar: { metres: number; mm: number } | null = null;
   if (scale) {
     const cx = f.x0 + f.fw * 0.5;
-    const noteW = textWidth(PRINT_NOTE, z.small);
+    const noteW = textWidth(PRINT_NOTE, zcs, "sans", ws.look);
     // How far from the middle the bar keeps: past the scale line, and past the heading wherever the note under the bar shares its height
     // ("BLOCK OUT PLAN" is wider than the scale line, "PLAN" isn't).
     const heading = lay.footer.find((i): i is SceneText => i.kind === "text" && i.entity === "heading");
-    const underHeading = heading !== undefined && heading.y - heading.size * 0.72 < lay.scaleY + z.small * 2.65;
-    const reach = Math.max(textWidth(scaleText, z.body) / 2 + z.body * 1.5, underHeading ? textWidth(heading.text, heading.size) / 2 + z.small * 1.5 : 0);
+    const underHeading = heading !== undefined && heading.y - heading.size * 0.72 < lay.scaleY + zcs * 2.65;
+    const reach = Math.max(textWidth(scaleText, zc, "sans", ws.look) / 2 + zc * 1.5, underHeading ? textWidth(heading.text, heading.size, "sans", heading.look) / 2 + zcs * 1.5 : 0);
     // The bar goes where the surveyor dragged the scale piece (stage 351), so it's laid out to stay on the sheet once moved: to the right of
     // the scale line where it fits, else to its left, else not at all.
     const dx = doc.labelOffsets[partKey("scale")]?.dx ?? 0;
-    const tip = textWidth("000 m", z.small) / 2;
+    const tip = textWidth("000 m", zcs, "sans", ws.look) / 2;
     const sides = [
       { right: true, room: f.x0 + f.fw * 0.97 - (cx + reach + dx) },
       // On the left the length's figure is at the inner end: it keeps its half-width from the scale line too.
@@ -462,20 +517,20 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
       const bx = side.right ? cx + reach : cx - reach - tip - mm;
       bar = { metres, mm };
       const thin = drawingLines(doc.settings, T.lines).thin;
-      const top = lay.scaleY - z.body * 0.55;
+      const top = lay.scaleY - zc * 0.55;
       const seg = mm / 4;
       for (let i = 0; i < 4; i++) {
         tail.push({ kind: "path", points: [[bx + i * seg, top], [bx + (i + 1) * seg, top], [bx + (i + 1) * seg, lay.scaleY], [bx + i * seg, lay.scaleY]], closed: true, width: thin, color: "ink", fill: i % 2 === 0 ? "ink" : "paper", layer: "TITLE", entity: "scale" });
       }
       const small = (x: number, y: number, text: string, anchor: SceneText["anchor"], color: SceneColor = "ink") =>
-        tail.push({ kind: "text", x, y, text, size: z.small, weight: "regular", font: "sans", anchor, rotate: 0, color, layer: "TITLE", entity: "scale", ...(slant ? { slant } : {}) });
+        tail.push({ kind: "text", x, y, text, size: zcs, weight: "regular", font: "sans", anchor, rotate: 0, color, layer: "TITLE", entity: "scale", ...(slant ? { slant } : {}), role: "scale", ...ws.put });
       // The figures under the bar, clear of the check line above it; half of 5 m is 2.5 m, never "3".
       const half = metres / 2;
-      small(bx, lay.scaleY + z.small * 1.15, "0", "middle");
-      small(bx + 2 * seg, lay.scaleY + z.small * 1.15, fmt(half, Number.isInteger(half) ? 0 : 1), "middle");
-      small(bx + mm, lay.scaleY + z.small * 1.15, `${fmt(metres, Number.isInteger(metres) ? 0 : 1)} m`, "middle");
+      small(bx, lay.scaleY + zcs * 1.15, "0", "middle");
+      small(bx + 2 * seg, lay.scaleY + zcs * 1.15, fmt(half, Number.isInteger(half) ? 0 : 1), "middle");
+      small(bx + mm, lay.scaleY + zcs * 1.15, `${fmt(metres, Number.isInteger(metres) ? 0 : 1)} m`, "middle");
       // The note from the bar's end nearer the scale line, running outward, away from it and the heading.
-      small(side.right ? bx : bx + mm, lay.scaleY + z.small * 2.45, PRINT_NOTE, side.right ? "start" : "end", "muted");
+      small(side.right ? bx : bx + mm, lay.scaleY + zcs * 2.45, PRINT_NOTE, side.right ? "start" : "end", "muted");
     }
   }
 
@@ -536,6 +591,8 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
     drawDimensions(ctx, doc.dimensions ?? [], doc.settings.distanceDecimals);
     drawTexts(ctx, first ? atPage(ctx, first.labelAt) : null);
     drawPlacedWords(ctx);
+    // What the surveyor lined up or turned, once every label has its place (stage 371, ADR 0379).
+    arrangeHere(drawing, doc.lettering, textQuad);
     return ctx;
   };
   if (b && scale) {
@@ -637,6 +694,8 @@ export function composeClassic(input: ComposeInput): ComposedSheet {
           ...(viewport ? { drawing: { area: [f.x0 + 1, lay.bandTop, f.x0 + f.fw - 1, lay.vp.y + lay.vp.h] as [number, number, number, number], end: drawAt + (drawings[0]?.length ?? 0), viewport, small: z.small, thin } } : {}),
         },
       ];
+  // Words the surveyor put on the paper by hand (stage 371): on the first sheet, over everything, where they were put.
+  pages[0]!.items.push(...ownWords(doc, { x: f.x0, y: f.y0, w: f.fw, h: f.fh }, z.body, slant, textQuad));
   if (doc.settings.overleaf) {
     pages.push(
       ...overleafPages(input, {

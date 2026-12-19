@@ -9,6 +9,7 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import type { AssistOutput } from "@/core/survey/assistant/ops";
+import { KINDS } from "@/core/survey/lettering/words";
 import { AssistWireSchema, partsGuide, PICKED, readWire } from "@/core/survey/assistant/wire";
 import { log } from "@/server/observability/log";
 import { answerFormat } from "./answer-format";
@@ -37,6 +38,11 @@ What each operation is for:
 - history: undo or redo.
 - set_layer: show or hide ("visible") and lock or unlock ("locked") one layer; "keep" leaves that part alone.
 - move_label: move a label left, right, up or down ("slight" for slightly or a little, "some" for a bit more, "far" for a lot), or "back" to where Farbaek puts it.
+- set_lettering: how words on the plan look, never what they say. "target" is which words: "selection" for the ones picked ("this text", "only the selected text"), "all" for every word, a kind of words (${KINDS.map((k) => k.id).join(", ")}), several kinds with "and" between them, or a ref. "change" is what to do with them, "amount" how much: "slight" for slightly or a little, "some", "far" for much or a lot. Farbaek reads any figure ("3 mm high", "20% smaller", "45 degrees") from the quote itself, so use height for a height in millimetres. along_line turns words along the line beside them, level puts them straight again, leave_off doesn't print them, usual takes their own look off. "font" is the name as said, only with the change font.
+- copy_lettering: other words ("target", as above) made to look like the ones picked: "apply this formatting to all descriptions".
+- use_lettering: a lettering style by its name, as said ("style"), on "target" or on all of the plan: "apply my father's lettering style", "change the measurements to my usual style". "styles" in the plan holds the names of the ones here.
+- learn_lettering: when the lettering of an old plan is to be studied, measured or taken ("analyse the lettering in this old plan", "use the same text style as my previous plans" when no style here has that name). Farbaek asks for the scan.
+- save_lettering: keep this plan's lettering as a style; "name" as said, or empty.
 - set_sheet: paper (A4, A3, A2, A1 or auto), orientation (portrait or landscape), template (classic or panel), or on/off for faceDimensions (bearings and distances on the face of the plan), overleaf, slant, permitBox. "Prepare for A3 printing" is paper A3.
 - set_number: scale, perchDecimals, secondDecimals or distanceDecimals, with the quote holding the value as said ("scale one to five hundred", "automatic scale").
 - add_lot: a new lot. "label" is its name as said ("lot B4"); "corners" its points in the order said, or the picked points; "note" a reservation as said ("Res. for Access, 10ft. wide") or empty. "Create the boundary using these points" is add_lot with corners from the selection; if no name was said, ask what to call the lot.
@@ -59,7 +65,7 @@ What is where in Farbaek, for explain, to be used only as far as it answers the 
 - Over the plan: Express shows only what needs the surveyor, Professional shows every step (Import, Points, Draft, Lots, Plan, Check, Export, History, Settings), and Manual CAD is for drawing by hand.
 - Beside the sheet, the drawing tools: select, line, outline, rectangle, curve, a lot, a point, words, a dimension line, measuring, and snapping with the grid. A surveyed point never moves: a corner moved by hand is a new point, marked as drawn. A surveyed point is corrected from its panel, with the reason kept.
 - Over the sheet: undo and redo, the paper, Print, Download PDF, Save version. Printing is at actual size, never "fit to page". The plan prints at any time: while a check is open every page says "Not finished", and it prints without that once the checks are settled.
-- Next to this conversation, Plan tools: Points, Symbols, Sheet (title, dates, paper, scale), Codes (the short forms and what they mean), Layers and Selected (change the picked thing).
+- Next to this conversation, Plan tools: Points, Symbols, Sheet (title, dates, paper, scale), Text (how words look: their size, lettering, slant and angle, and the saved lettering styles), Codes (the short forms and what they mean), Layers and Selected (change the picked thing).
 - In this conversation: say or type a change, or pick things on the sheet and say "these points".
 - "Add a file", under the message box, is how any file is given to this plan; a file can also be dropped on this panel or pasted into the box. It takes a survey file (CSV, text, Excel, SDR, GSI, JobXML, LandXML, GeoJSON, DXF), a photo, scan or PDF of an old plan, which is read and compared with this plan, a photo of a field sketch, or the deed. Nothing goes on the plan until the surveyor presses for it. "Add to this plan", over the sheet, takes the same survey files, sketches and deeds.
 - On Auto, Farbaek picks the paper: A4 first, then A3, and A2 only when neither holds the plan.

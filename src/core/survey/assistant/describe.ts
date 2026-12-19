@@ -157,6 +157,14 @@ export function describeOp(op: PlanOp, ctx: { doc: SurveyDocument; points: reado
     }
     case "label":
       return { text: `Move ${named(op.entity)}'s label ${op.dx < 0 ? "left" : op.dx > 0 ? "right" : op.dy < 0 ? "up" : "down"}, on paper only`, values: [{ role: "By", value: `${Math.abs(op.dx || op.dy)} mm`, mono: false }] };
+    case "letter":
+    case "letter_like":
+    case "letter_style":
+      return { text: op.text, values: [] };
+    case "letter_open":
+      return op.what === "learn"
+        ? { text: "Measure the lettering of an old plan from its scan. You see it on this plan before it's used, and can save it by name", values: [] }
+        : { text: `Save this plan's lettering as a style${op.name ? `, "${op.name}"` : ""}`, values: [] };
     case "label_back":
       return { text: `Put ${named(op.entity)}'s label back where Farbaek places it`, values: [] };
     case "sheet":

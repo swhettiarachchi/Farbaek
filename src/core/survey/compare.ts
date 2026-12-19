@@ -7,6 +7,7 @@
  */
 import { clitchName, onWell, type Clitch } from "./clitch";
 import { lotName, type DrawingSettings, type PlacedSymbol, type SheetFields, type SurveyDocument } from "./document";
+import { letteringChanges } from "./lettering/say";
 import { librarySymbol } from "./symbols/library";
 import type { SurveyPoint } from "./parcel";
 import { minimumText } from "./rules";
@@ -333,9 +334,10 @@ export function compareDocuments(before: SurveyDocument, after: SurveyDocument, 
     } else if (a !== b) add("Sheet", key === "scale" ? `Scale changed from ${a ? `1:${a}` : "automatic"} to ${b ? `1:${b}` : "automatic"}.` : changed(SETTING_LABELS[key], a, b));
   }
   // Words added or taken out bring their own offset with them, and were said above.
-  const inBoth = (k: string) => !k.startsWith("text:") || [before, after].every((d) => (d.texts ?? []).some((t) => `text:${t.id}` === k));
+  const inBoth = (k: string) => (k.startsWith("own:") ? [before, after].every((d) => (d.lettering?.words ?? []).some((w) => `own:${w.id}` === k)) : !k.startsWith("text:") || [before, after].every((d) => (d.texts ?? []).some((t) => `text:${t.id}` === k)));
   const moved = new Set([...Object.keys(before.labelOffsets), ...Object.keys(after.labelOffsets)].filter((k) => inBoth(k) && JSON.stringify(before.labelOffsets[k]) !== JSON.stringify(after.labelOffsets[k]))).size;
   if (moved > 0) add("Sheet", `${moved} ${moved === 1 ? "label was" : "labels were"} moved on paper.`);
+  for (const line of letteringChanges(before.lettering, after.lettering)) add("Sheet", line);
   const layerChanges = (Object.keys(after.layers) as (keyof SurveyDocument["layers"])[]).filter((k) => before.layers[k]?.visible !== after.layers[k]?.visible);
   if (layerChanges.length > 0) add("Sheet", `${layerChanges.length} ${layerChanges.length === 1 ? "layer was" : "layers were"} shown or hidden.`);
   // The field points drawn for checking (stage 344): absent is hidden.

@@ -56,6 +56,11 @@ export function describeSelection(entity: string | null, plan: ReturnType<typeof
       rows: [at ? ["At point", at.pointId] : "point" in s.at ? ["At point", "gone"] : ["E, N", `${s.at.e.toFixed(3)}, ${s.at.n.toFixed(3)}`]],
     };
   }
+  // Words put on the sheet by hand (stage 371).
+  if (entity.startsWith("own:")) {
+    const w = (doc.lettering?.words ?? []).find((x) => x.id === entity.slice(4));
+    return w ? { title: "Words you added", rows: [], note: "They stand where you put them on the sheet, and belong to nothing on the drawing." } : null;
+  }
   if (entity.startsWith("leg:")) {
     const [, lotId, i] = entity.split(":");
     const parcel = plan.lots.lots.find((r) => r.lot.id === lotId)?.parcel;

@@ -170,6 +170,22 @@ export function SelectionEditor(props: {
     );
   }
 
+  if (entity.startsWith("own:")) {
+    if (props.readOnly || !doc.lettering?.words?.some((w) => w.id === id)) return null;
+    return (
+      <div className="mt-4 flex flex-wrap gap-2">
+        {props.changeWords ? (
+          <button type="button" onClick={props.changeWords.open} className={buttonClasses("secondary", "sm")}>
+            <PencilSimpleIcon size={16} weight="bold" aria-hidden /> Change the words
+          </button>
+        ) : null}
+        <button type="button" onClick={props.onDelete} className={buttonClasses("secondary", "sm")}>
+          <TrashIcon size={16} weight="bold" aria-hidden /> Delete
+        </button>
+      </div>
+    );
+  }
+
   /** Who drew it and that it isn't checked yet, with the press that checks it. */
   const unchecked = (key: string, readOnly: boolean) => {
     const p = doc.provenance[key];

@@ -10,7 +10,11 @@
  * fit is reported as a finding instead.
  */
 import { BEARING_CONVENTION, formatDms, toDms } from "../angles";
+import { PLAIN, arrangeHere, dress, leftOff, ownWords, type Part } from "../lettering/dress";
+import { covers } from "../lettering/face";
+import type { Lettering, LetterRole } from "../lettering/style";
 import { drawClitches, reserveClitches } from "./clitches";
+import { partKey, type SHEET_PARTS } from "./entities";
 import { drawStrips } from "./strips";
 import { drawDimensions } from "./dimensions";
 import { drawOwnPoints } from "./own-points";
@@ -223,10 +227,23 @@ export function commonFindings(pages: SheetPage[], drawing: SceneItem[] | SceneI
       blocks: [],
     });
   }
+  lettering(pages, findings, ctxs[0]?.doc ?? null);
   // The sheet's fonts (Geist) have Latin letters only: Sinhala, Tamil or other South Asian text would print as empty boxes.
   const unprintable = pages.flatMap((p) => p.items).find((i) => i.kind === "text" && INDIC.test(i.text));
   if (unprintable && unprintable.kind === "text") {
     findings.push({ code: "TEXT_SCRIPT_NOT_SUPPORTED", severity: "error", message: "Sinhala and Tamil text can't be printed on the sheet yet: it would come out as empty boxes.", target: { kind: "sheet" }, detail: `For example "${unprintable.text.slice(0, 40)}".`, action: "Write the sheet's fields in English for now. Sinhala and Tamil on the sheet come in a later stage.", blocks: ["export"] });
+  }
+}
+
+/** What the surveyor's lettering leaves off the sheet, and words a face hasn't the letters for (stage 371, ADR 0379). */
+function lettering(pages: readonly SheetPage[], findings: Finding[], doc: SurveyDocument | null): void {
+  const off = leftOff(doc);
+  if (off.length > 0) {
+    findings.push({ code: "WORDS_LEFT_OFF", severity: "information", message: `${off.reduce((n, [, c]) => n + c, 0) === 1 ? "A piece of the plan's words is" : `${off.reduce((n, [, c]) => n + c, 0)} pieces of the plan's words are`} left off the sheet, as you chose.`, target: { kind: "sheet" }, detail: off.map(([name, c]) => (c > 1 ? `${name} (${c})` : name)).join(", "), action: "Check nothing the plan must say is missing. Show them again on the Text tab.", blocks: [] });
+  }
+  const lacking = [...new Set(pages.flatMap((p) => p.items).flatMap((i) => (i.kind === "text" && i.look?.face && !covers(i.look.face, i.text) ? [i.text] : [])))];
+  if (lacking.length > 0) {
+    findings.push({ code: "FACE_LACKS_LETTERS", severity: "information", message: `${lacking.length === 1 ? "A piece of text has" : `${lacking.length} pieces of text have`} a letter or sign the chosen font doesn't, so ${lacking.length === 1 ? "it is" : "they are"} drawn in the sheet's own font.`, target: { kind: "sheet" }, detail: lacking.slice(0, 4).map((t) => `"${t.slice(0, 40)}"`).join(", "), action: "Choose another font for it, or leave it.", blocks: [] });
   }
 }
 
@@ -334,6 +351,7 @@ export class Column {
     readonly top: number,
     readonly w: number,
     readonly bottom: number,
+    readonly lettering?: Lettering,
   ) {
     this.y = top;
   }
@@ -350,20 +368,24 @@ export class Column {
   fits(h: number): boolean {
     return this.y + h <= this.bottom;
   }
-  text(t: string, size: number, opts: Partial<{ weight: "regular" | "bold"; font: "sans" | "mono"; color: SceneColor; anchor: "start" | "middle"; indent: number; gap: number }> = {}): void {
+  text(t: string, plain: number, opts: Partial<{ weight: "regular" | "bold"; font: "sans" | "mono"; color: SceneColor; anchor: "start" | "middle"; indent: number; gap: number; role: LetterRole; under: LetterRole; part: (typeof SHEET_PARTS)[number]; exact: readonly Part[] }> = {}): void {
     const indent = opts.indent ?? 0;
-    const lines = wrap(t, size, this.w - indent - 2, opts.font ?? "sans");
+    // As the surveyor letters this kind of words (stage 371, ADR 0379), and this piece of the sheet, which the classic layout has too.
+    const d = opts.role ? dress(this.lettering, opts.role, opts.part ? partKey(opts.part) : undefined, opts.under) : PLAIN;
+    if (d.hidden) return;
+    const size = plain * d.k;
+    const lines = wrap(d.say(t, opts.exact), size, this.w - indent - 2, opts.font ?? "sans", d.look);
     // A word too long to wrap (a plan number with no spaces) would run past the panel's edge: that's overflow too.
-    if (lines.some((line) => textWidth(line, size, opts.font ?? "sans") > this.w - indent - 1)) this.overflow = true;
+    if (lines.some((line) => textWidth(line, size, opts.font ?? "sans", d.look) > this.w - indent - 1)) this.overflow = true;
     for (const line of lines) {
-      const lh = size * 1.32;
+      const lh = size * 1.32 * d.gap;
       if (!this.fits(lh)) {
         this.overflow = true;
         return;
       }
       this.y += lh;
       const x = opts.anchor === "middle" ? this.x + this.w / 2 : this.x + 1 + indent;
-      this.items.push({ kind: "text", x, y: this.y - size * 0.28, text: line, size, weight: opts.weight ?? "regular", font: opts.font ?? "sans", anchor: opts.anchor ?? "start", rotate: 0, color: opts.color ?? "ink", layer: "TITLE" });
+      this.items.push({ kind: "text", x, y: this.y - size * 0.28, text: line, size, weight: opts.weight ?? "regular", font: opts.font ?? "sans", anchor: opts.anchor ?? "start", rotate: 0, color: opts.color ?? "ink", layer: "TITLE", ...(opts.role ? { role: opts.role } : {}), ...d.put });
     }
     this.y += opts.gap ?? 0;
   }
@@ -445,7 +467,9 @@ export function usedCodes(doc: SurveyDocument, lots: PlanLots, points: readonly 
 /** A drawing context on a page. */
 export function drawCtx(out: SceneItem[], v: Viewport, input: ComposeInput, sizes: DrawCtx["sizes"], lines: DrawCtx["lines"], slant: number, bounds: DrawCtx["bounds"] = null): DrawCtx {
   const numbers = sketchNumbers(input.document.sketch, input.points);
-  return { out, v, doc: input.document, byId: new Map(input.points.map((p) => [p.id, p])), sizes, lines, slant, placer: input.labels ? input.labels.placer(bounds) : new Placer(null, bounds), bounds, cramped: [], outside: [], sides: numbers.sides, written: numbers.written, within: numbers.within, answered: numbers.answered };
+  const placer = input.labels ? input.labels.placer(bounds) : new Placer(null, bounds);
+  placer.holds = input.document.lettering !== undefined;
+  return { out, v, doc: input.document, byId: new Map(input.points.map((p) => [p.id, p])), sizes, lines, slant, placer, bounds, cramped: [], outside: [], sides: numbers.sides, written: numbers.written, within: numbers.within, answered: numbers.answered };
 }
 
 function composePanel(input: ComposeInput): ComposedSheet {
@@ -522,6 +546,8 @@ function composePanel(input: ComposeInput): ComposedSheet {
     drawSimpleNorth(furniture, v.x + v.w - 10, v.y + 12, input.crs?.kind === "local");
     drawScaleBar(furniture, v.x + 4, v.y + v.h - 6, true);
     if (v.w >= 104) drawCheckLine(furniture, v.x + 2, v.y + 6);
+    // What the surveyor lined up or turned, once every label has its place (stage 371, ADR 0379).
+    arrangeHere(out, doc.lettering, textQuad);
     return ctx;
   };
   // The sheets the drawing is cut into (ADR 0275), when it doesn't fit one at the scale chosen and the surveyor asked for that.
@@ -598,7 +624,7 @@ function composePanel(input: ComposeInput): ComposedSheet {
   let overflow = false;
   const frontPage = (drawing: SceneItem[], part: { sheet: Sheet; viewport: Viewport } | null): SheetPage => {
     const items: SceneItem[] = [...front, ...drawing];
-    const cols = columns.map((c) => new Column(c.x, c.top, c.w, c.bottom));
+    const cols = columns.map((c) => new Column(c.x, c.top, c.w, c.bottom, doc.lettering));
     if (part && cut) items.push(...matchLines([vp.x, vp.y, vp.x + vp.w, vp.y + vp.h], part.sheet, cut.sheets, t.text.small, strokes.thin));
     const panels = buildPanels(input, notes, part && cut ? { self: part.sheet, sheets: cut.sheets, cols: cut.cols, rows: cut.rows } : null);
     if (landscape) {
@@ -621,6 +647,8 @@ function composePanel(input: ComposeInput): ComposedSheet {
   if (overflow) {
     findings.push({ code: "TEXT_OVERFLOW", severity: "error", message: "The sheet's text doesn't all fit in its panel.", target: { kind: "sheet" }, action: "Choose a larger sheet or landscape, or shorten the longest fields.", blocks: ["export"] });
   }
+  // Words the surveyor put on the paper by hand (stage 371): on the first sheet, where they were put.
+  pages[0]!.items.push(...ownWords(doc, { x: m, y: m, w: w - 2 * m, h: h - 2 * m }, t.text.body, slant, textQuad));
   if (doc.settings.overleaf) pages.push(...overleafPages(input, { w, h, m, text: t.text, frame: t.lines.frame, thin: t.lines.thin, planCaption: t.captions.planNumber }));
   commonFindings(pages, drawings, scale, findings, { inner: [m, m, w - m, h - m], ctx: contexts });
   // The panel layout draws its scale bar under every drawing, and the check line where the drawing is at least 104 mm wide.
@@ -641,11 +669,14 @@ function buildPanels(input: ComposeInput, notes: string[], several: { self: Shee
   const lots = doc.lots.map(lotName).filter(Boolean);
 
   panels.push((c) => {
-    c.text(`${cap.planNumber} ${orBlank(s.planNumber)}`, T.title, { weight: "bold", anchor: "middle", gap: 1 });
-    if (lots.length) c.text(`${lots.length === 1 ? cap.lot : "Lots"} ${lots.join(", ")}`, T.heading, { weight: "bold", anchor: "middle", gap: 0.6 });
-    c.text(`${cap.planOf} ${orBlank(s.landName)}`, T.body, { anchor: "middle" });
+    c.text(`${cap.planNumber} ${orBlank(s.planNumber)}`, T.title, { weight: "bold", anchor: "middle", gap: 1, role: "plan-number", part: "plan-number" });
+    if (lots.length) {
+      const [word, names] = [lots.length === 1 ? cap.lot : "Lots", lots.join(", ")];
+      c.text(`${word} ${names}`, T.heading, { weight: "bold", anchor: "middle", gap: 0.6, role: "title", part: "title", exact: [[word.length, word.length + 1 + names.length]] });
+    }
+    c.text(`${cap.planOf} ${orBlank(s.landName)}`, T.body, { anchor: "middle", role: "title", part: "title" });
     const where = [s.village.trim(), s.pattu.trim(), s.korale.trim(), s.gnDivision.trim() && `${s.gnDivision.trim()} GN Division`, s.dsDivision.trim() && `${s.dsDivision.trim()} DS Division`, s.district.trim() && `${s.district.trim()} District`, s.province.trim() && `${s.province.trim()} Province`].filter(Boolean).join(", ");
-    c.text(`${cap.situatedAt} ${where || BLANK}`, T.body, { anchor: "middle", gap: 0.6 });
+    c.text(`${cap.situatedAt} ${where || BLANK}`, T.body, { anchor: "middle", gap: 0.6, role: "title", part: "title" });
     if (!input.approval) c.text("DRAFT. Not certified: the plan is certified only by the licensed surveyor's signature on the printed sheet.", T.small, { color: "red", anchor: "middle" });
     c.rule(t.lines.panel);
   });
@@ -663,63 +694,63 @@ function buildPanels(input: ComposeInput, notes: string[], several: { self: Shee
   }
 
   panels.push((c) => {
-    c.text(cap.extent, T.heading, { weight: "bold" });
+    c.text(cap.extent, T.heading, { weight: "bold", role: "subheading", under: "extent", part: "extent" });
     if (area !== null) {
-      c.text(formatArp(toArp(area, doc.settings.perchDecimals)), T.title * 0.86, { weight: "bold" });
-      c.text(`${fmt(fromSquareMetres(area, "ha"), 4)} ha, ${fmt(area, 2)} m²`, T.body);
-      c.text(`${cap.computedArea} (coordinate method).`, T.small, { color: "muted" });
+      c.text(formatArp(toArp(area, doc.settings.perchDecimals)), T.title * 0.86, { weight: "bold", role: "extent", part: "extent" });
+      c.text(`${fmt(fromSquareMetres(area, "ha"), 4)} ha, ${fmt(area, 2)} m²`, T.body, { role: "extent", part: "extent" });
+      c.text(`${cap.computedArea} (coordinate method).`, T.small, { color: "muted", role: "extent", part: "extent" });
     } else {
       c.text("Not computed: the boundary isn't complete.", T.body, { color: "muted" });
     }
-    if (s.statedExtent.trim()) c.text(`${cap.statedExtent}: ${s.statedExtent.trim()}`, T.body);
+    if (s.statedExtent.trim()) c.text(`${cap.statedExtent}: ${s.statedExtent.trim()}`, T.body, { role: "extent", part: "extent" });
     c.rule(t.lines.panel);
   });
 
   panels.push((c) => {
-    c.text(cap.boundaries, T.heading, { weight: "bold" });
-    c.text(`${cap.north}: ${orBlank(s.boundaries.north)}`, T.body);
-    c.text(`${cap.east}: ${orBlank(s.boundaries.east)}`, T.body);
-    c.text(`${cap.south}: ${orBlank(s.boundaries.south)}`, T.body);
-    c.text(`${cap.west}: ${orBlank(s.boundaries.west)}`, T.body);
+    c.text(cap.boundaries, T.heading, { weight: "bold", role: "subheading", under: "bounded", part: "boundaries" });
+    c.text(`${cap.north}: ${orBlank(s.boundaries.north)}`, T.body, { role: "bounded", part: "boundaries" });
+    c.text(`${cap.east}: ${orBlank(s.boundaries.east)}`, T.body, { role: "bounded", part: "boundaries" });
+    c.text(`${cap.south}: ${orBlank(s.boundaries.south)}`, T.body, { role: "bounded", part: "boundaries" });
+    c.text(`${cap.west}: ${orBlank(s.boundaries.west)}`, T.body, { role: "bounded", part: "boundaries" });
     c.rule(t.lines.panel);
   });
 
   panels.push((c) => {
-    c.text(cap.legend, T.heading, { weight: "bold" });
+    c.text(cap.legend, T.heading, { weight: "bold", role: "subheading", under: "reference", part: "legend" });
     const used = usedCodes(doc, input.lots, input.points);
     if (used.length === 0) c.text("No codes used yet.", T.body, { color: "muted" });
     for (const e of used) {
       // A placed symbol's picture (stage 346), where a code would be, its name beside it.
       if (e.picture) {
         const top = c.y;
-        c.text(e.meaning, T.body, { indent: legendPictureWidth(T.body) });
+        c.text(e.meaning, T.body, { indent: legendPictureWidth(T.body), role: "reference", part: "legend" });
         if (c.y > top) c.items.push(...legendGlyph(e.picture, c.x + 1 + legendPictureWidth(T.body) / 2, top + (T.body * 1.32) / 2, T.body * 0.55, t.lines.thin));
         continue;
       }
-      c.text(`${e.code}  ${e.meaning || "(not in the code library)"}`, T.body);
+      c.text(`${e.code}  ${e.meaning || "(not in the code library)"}`, T.body, { role: "reference", part: "legend", exact: [[0, e.code.length]] });
     }
     if (codesAreCommonList(doc.codes) && used.some((u) => !u.picture)) c.text("Common usage, not yet reviewed by the surveyor.", T.small, { color: "red" });
     c.rule(t.lines.panel);
   });
 
   panels.push((c) => {
-    c.text(cap.survey, T.heading, { weight: "bold" });
-    c.text(`${cap.surveyedOn}: ${orBlank(s.surveyDate)}`, T.body);
-    c.text(`${cap.planDate}: ${orBlank(s.planDate)}`, T.body);
-    c.text(`${cap.previousPlans}: ${orBlank(s.previousPlans)}`, T.body);
-    if (s.remarks.trim()) c.text(`${cap.remarks}: ${s.remarks.trim()}`, T.body);
+    c.text(cap.survey, T.heading, { weight: "bold", role: "subheading", under: "dates" });
+    c.text(`${cap.surveyedOn}: ${orBlank(s.surveyDate)}`, T.body, { role: "dates", part: "dates" });
+    c.text(`${cap.planDate}: ${orBlank(s.planDate)}`, T.body, { role: "dates" });
+    c.text(`${cap.previousPlans}: ${orBlank(s.previousPlans)}`, T.body, { role: "dates" });
+    if (s.remarks.trim()) c.text(`${cap.remarks}: ${s.remarks.trim()}`, T.body, { role: "notes" });
     c.rule(t.lines.panel);
   });
 
   panels.push((c) => {
-    c.text(cap.surveyor, T.heading, { weight: "bold" });
+    c.text(cap.surveyor, T.heading, { weight: "bold", role: "subheading", under: "surveyor" });
     const p = input.surveyor;
     if (p) {
-      c.text(p.name, T.body, { weight: "bold" });
-      if (p.designation.trim()) c.text(p.designation, T.body);
-      if (p.registration.trim()) c.text(`Registration: ${p.registration}`, T.body);
-      if (p.address.trim()) c.text(p.address, T.small);
-      if (p.contact.trim()) c.text(p.contact, T.small);
+      c.text(p.name, T.body, { weight: "bold", role: "surveyor-name" });
+      if (p.designation.trim()) c.text(p.designation, T.body, { role: "surveyor" });
+      if (p.registration.trim()) c.text(`Registration: ${p.registration}`, T.body, { role: "surveyor" });
+      if (p.address.trim()) c.text(p.address, T.small, { role: "surveyor" });
+      if (p.contact.trim()) c.text(p.contact, T.small, { role: "surveyor" });
     } else c.text("Not chosen yet.", T.body, { color: "muted" });
     c.box(15, cap.signature, T.small, t.lines.thin);
     c.box(18, cap.seal, T.small, t.lines.thin, 30);
@@ -733,7 +764,7 @@ function buildPanels(input: ComposeInput, notes: string[], several: { self: Shee
   }
 
   panels.push((c) => {
-    for (const n of notes) c.text(n, T.small, { color: "muted" });
+    for (const n of notes) c.text(n, T.small, { color: "muted", role: "notes" });
   });
   return panels;
 }
@@ -769,8 +800,16 @@ export function overleafPages(input: ComposeInput, st: OverleafStyle): SheetPage
   const usable = input.lots.lots.filter((r) => r.parcel && r.parcel.vertices.length >= 3);
   if (usable.length === 0) return [];
   const { w, h, m } = st;
-  const T = st.text;
-  const rowH = T.tableBody * 1.55;
+  // As the surveyor letters the schedule (stage 371, ADR 0379): a little taller at most, and never wider than its column.
+  const d = dress(doc.lettering, "schedule");
+  const tall = Math.min(1.4, Math.max(0.7, d.k));
+  const T = { heading: st.text.heading * tall, body: st.text.body * tall, tableBody: st.text.tableBody * tall, small: st.text.small * tall };
+  const worn = (s: string, size: number, font: "sans" | "mono", room: number) => {
+    const { look } = d;
+    const need = look ? textWidth(s, size, font, look) : 0;
+    return { role: "schedule", ...d.put, ...(look && need > room ? { look: { ...look, wide: ((look.wide ?? 1) * room) / need, track: Math.min(0, look.track ?? 0) } } : {}) };
+  };
+  const rowH = T.tableBody * 1.55 * d.gap;
   const pages: SheetPage[] = [];
   let items: SceneItem[] = [];
   let y = 0;
@@ -782,8 +821,8 @@ export function overleafPages(input: ComposeInput, st: OverleafStyle): SheetPage
   const slant = st.slant ? { slant: st.slant } : {};
   const header = () => {
     items.push({ kind: "path", points: [[m, m], [w - m, m], [w - m, h - m], [m, h - m]], closed: true, width: st.frame, color: "ink", layer: "SHEET" });
-    items.push({ kind: "text", x: left, y: top + T.heading, text: `${st.planCaption} ${orBlank(doc.sheet.planNumber)}`, size: T.heading, weight: "bold", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", ...slant });
-    items.push({ kind: "text", x: right, y: top + T.heading, text: "Boundaries schedule", size: T.heading, weight: "regular", font: "sans", anchor: "end", rotate: 0, color: "muted", layer: "TITLE", ...slant });
+    items.push({ kind: "text", x: left, y: top + T.heading, text: `${st.planCaption} ${orBlank(doc.sheet.planNumber)}`, size: T.heading, weight: "bold", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", ...slant, ...worn(`${st.planCaption} ${orBlank(doc.sheet.planNumber)}`, T.heading, "sans", span * 0.6) });
+    items.push({ kind: "text", x: right, y: top + T.heading, text: "Boundaries schedule", size: T.heading, weight: "regular", font: "sans", anchor: "end", rotate: 0, color: "muted", layer: "TITLE", ...slant, ...worn("Boundaries schedule", T.heading, "sans", span * 0.36) });
     y = top + T.heading + 3;
     if (st.banner) {
       y += T.small * 1.4;
@@ -799,13 +838,15 @@ export function overleafPages(input: ComposeInput, st: OverleafStyle): SheetPage
   const heading = (s: string) => {
     if (y + rowH * 3 > bottom) newPage();
     y += T.heading * 1.4;
-    items.push({ kind: "text", x: left, y, text: s, size: T.heading, weight: "bold", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", ...slant });
+    items.push({ kind: "text", x: left, y, text: s, size: T.heading, weight: "bold", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", ...slant, ...worn(s, T.heading, "sans", span) });
     y += 2;
   };
   const table = (cols: { title: string; x: number; anchor: "start" | "end" }[], rows: string[][]) => {
+    // Each column's room: up to the next one, or back to the one before for a column lined up on its right.
+    const rooms = cols.map((c, i) => (c.anchor === "start" ? (cols[i + 1] ? (cols[i + 1]!.anchor === "start" ? cols[i + 1]!.x - c.x : (cols[i + 1]!.x - c.x) / 2) : right - c.x) : c.x - (cols[i - 1] ? (cols[i - 1]!.anchor === "end" ? cols[i - 1]!.x : (cols[i - 1]!.x + c.x) / 2) : left)) - 1.5);
     const head = () => {
       y += rowH;
-      for (const col of cols) items.push({ kind: "text", x: col.x, y, text: col.title, size: T.tableBody, weight: "bold", font: "sans", anchor: col.anchor, rotate: 0, color: "ink", layer: "TITLE" });
+      cols.forEach((col, i) => items.push({ kind: "text", x: col.x, y, text: col.title, size: T.tableBody, weight: "bold", font: "sans", anchor: col.anchor, rotate: 0, color: "ink", layer: "TITLE", ...worn(col.title, T.tableBody, "sans", rooms[i]!) }));
       items.push({ kind: "path", points: [[left, y + 1], [right, y + 1]], closed: false, width: st.thin, color: "ink", layer: "SHEET" });
     };
     head();
@@ -815,15 +856,15 @@ export function overleafPages(input: ComposeInput, st: OverleafStyle): SheetPage
         head();
       }
       y += rowH;
-      r.forEach((cell, i) => items.push({ kind: "text", x: cols[i]!.x, y, text: cell, size: T.tableBody, weight: "regular", font: i === 0 ? "sans" : "mono", anchor: cols[i]!.anchor, rotate: 0, color: "ink", layer: "TITLE" }));
+      r.forEach((cell, i) => items.push({ kind: "text", x: cols[i]!.x, y, text: cell, size: T.tableBody, weight: "regular", font: i === 0 ? "sans" : "mono", anchor: cols[i]!.anchor, rotate: 0, color: "ink", layer: "TITLE", ...worn(cell, T.tableBody, i === 0 ? "sans" : "mono", rooms[i]!) }));
     }
     y += 2;
   };
   const paragraph = (l: string) => {
-    for (const part of wrap(l, T.body, span)) {
+    for (const part of wrap(l, T.body, span, "sans", d.look)) {
       if (y + rowH > bottom) newPage();
-      y += T.body * 1.4;
-      items.push({ kind: "text", x: left, y, text: part, size: T.body, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE" });
+      y += T.body * 1.4 * d.gap;
+      items.push({ kind: "text", x: left, y, text: part, size: T.body, weight: "regular", font: "sans", anchor: "start", rotate: 0, color: "ink", layer: "TITLE", role: "schedule", ...d.put });
     }
   };
 

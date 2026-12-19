@@ -16,6 +16,8 @@ import { clitchLeg, onWell } from "./clitch";
 import { CONSTRUCTED_MAX, constructAt, cornerFits, cornerId, drawnPointSchema, neighbours, refreshCorners, withConstructed, type DrawnPoint, type SquareCorner } from "./construct";
 import { lotName, pruneConstructed, type DrawingFeature, type SurveyDocument } from "./document";
 import type { Point } from "./geometry";
+import { removeWords } from "./lettering/edit";
+import { omit, tidy } from "./lettering/style";
 import { remapRuns } from "./lotcurves";
 import type { SurveyPoint } from "./parcel";
 import { withoutOrphanStrips } from "./strips";
@@ -598,14 +600,21 @@ function idFor(d: SurveyDocument, hand: Hand, all: ReadonlyMap<string, SurveyPoi
  */
 function sideLabelsStay(d: SurveyDocument, lot: string, before: readonly string[], after: readonly string[]) {
   const key = (k: number) => `leg:${lot}:${k}`;
-  const kept = before.map((a, k) => ({ a, b: before[(k + 1) % before.length]!, put: d.labelOffsets[key(k)] }));
-  if (kept.every((s) => !s.put)) return;
-  const offsets = Object.fromEntries(Object.entries(d.labelOffsets).filter(([k]) => !k.startsWith(`leg:${lot}:`)));
-  for (const { a, b, put } of kept) {
-    const k = after.findIndex((x, i) => x === a && after[(i + 1) % after.length] === b);
-    if (put && k >= 0) offsets[key(k)] = put;
-  }
-  d.labelOffsets = offsets;
+  const stay = <T>(of: Readonly<Record<string, T>>): Record<string, T> | null => {
+    const kept = before.map((a, k) => ({ a, b: before[(k + 1) % before.length]!, put: of[key(k)] }));
+    if (kept.every((s) => !s.put)) return null;
+    const out = Object.fromEntries(Object.entries(of).filter(([k]) => !k.startsWith(`leg:${lot}:`)));
+    for (const { a, b, put } of kept) {
+      const k = after.findIndex((x, i) => x === a && after[(i + 1) % after.length] === b);
+      if (put && k >= 0) out[key(k)] = put;
+    }
+    return out;
+  };
+  const offsets = stay(d.labelOffsets);
+  if (offsets) d.labelOffsets = offsets;
+  // The lettering of a single side stays with it too (stage 371).
+  const items = stay(d.lettering?.items ?? {});
+  if (items && d.lettering) d.lettering = { ...d.lettering, items };
 }
 
 /** A point put into a side of a line, between its two ends. */
@@ -1025,6 +1034,12 @@ export function removeEntity(doc: SurveyDocument, hand: Hand, entity: string): E
   const gone = (key: string) => {
     delete d.labelOffsets[key];
     delete d.provenance[key];
+    // How it was lettered goes with it (stage 371).
+    if (d.lettering?.items?.[key]) {
+      const l = tidy({ ...d.lettering, items: omit(d.lettering.items, key) });
+      if (l) d.lettering = l;
+      else delete d.lettering;
+    }
   };
   if (kind === "feature") {
     const f = d.features.find((x) => x.id === id);
@@ -1100,8 +1115,13 @@ export function removeEntity(doc: SurveyDocument, hand: Hand, entity: string): E
     if (!s || !d.placedSymbols) return no(GONE);
     return { ok: true, doc: pruneConstructed(withoutPlaced(d, id)), words: "The symbol is removed." };
   }
+  if (kind === "own") {
+    const w = (d.lettering?.words ?? []).find((x) => x.id === id);
+    if (!w) return no(GONE);
+    return { ok: true, doc: removeWords(doc, [entity]).document, words: `"${w.text.replace(/\s+/g, " ")}" is removed.` };
+  }
   if (kind === "pt" || kind === "mark" || kind === "corner") return removePoint(doc, hand, id);
-  return no("That's part of the sheet, so it isn't deleted: change it on the Sheet tab.");
+  return no("That's part of the sheet, so it isn't deleted: change it on the Sheet tab, or leave it off the print on the Text tab.");
 }
 
 /** A point taken off every line it's on, and a drawn one off the plan altogether. Nothing changes when one of its lines can't do without it. */
