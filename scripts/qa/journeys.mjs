@@ -464,6 +464,35 @@ const JOURNEYS = [
         }, "the plan is drawn", OPENS);
         note(`the drawing has ${marks} marks`);
       });
+      await step("the assistant has its own area beside the sheet, never over it, and answers a misspelt question there (stage 364)", async () => {
+        const area = page.locator('section[aria-label="Assistant"]');
+        await page.getByRole("radiogroup", { name: "Assistant or plan tools" }).getByRole("radio", { name: /^Assistant/ }).click();
+        await eventually(() => area.isVisible(), "the assistant's area is shown", OPENS);
+        const apart = await page.evaluate(() => {
+          const sheet = document.querySelector("[data-plan-canvas]").getBoundingClientRect();
+          const box = document.querySelector('section[aria-label="Assistant"]').getBoundingClientRect();
+          return box.left >= sheet.right || box.top >= sheet.bottom;
+        });
+        must(apart, "the assistant is drawn over the sheet");
+        await area.locator("[data-assist-input]").fill("did you upload previes plan details");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(async () => (await area.innerText()).includes("Against the old plan"), "the question is answered from the plan");
+        must((await area.locator("[data-assist-input]").inputValue()) === "", "the words stayed in the box after they were sent");
+      });
+      await step("a ready message is one press, a change waits with its value shown, and a question can be asked meanwhile", async () => {
+        const area = page.locator('section[aria-label="Assistant"]');
+        await area.getByRole("button", { name: "Ready messages" }).click();
+        await area.getByRole("button", { name: "What's the total area?" }).click();
+        await eventually(async () => (await area.innerText()).includes("The land's area"), "the ready message is answered");
+        await area.locator("[data-assist-input]").fill("village Samplegama");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(async () => (await area.innerText()).includes("Fill in the title: village"), "the change waits in a card");
+        must((await area.innerText()).includes('This replaces "Sample".'), "the card doesn't say what it replaces");
+        await area.locator("[data-assist-input]").fill("is it ready to print");
+        await area.locator("[data-assist-input]").press("Enter");
+        await eventually(async () => (await area.innerText()).includes("A change still waits for you."), "the change still waits after a question");
+        must((await area.innerText()).includes("Fill in the title: village"), "the waiting change was put away by a question");
+      });
       await step("the Export step opens", async () => {
         await page.locator('a[href*="step=export"]').first().click();
         await eventually(async () => new URL(page.url()).searchParams.get("step") === "export", "Export opens", OPENS);

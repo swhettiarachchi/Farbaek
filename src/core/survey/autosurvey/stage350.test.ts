@@ -3,7 +3,7 @@
  * whose north side is two legs, and a reader's answer faked here. No model is called.
  */
 import { describe, expect, it, vi } from "vitest";
-import { acceptDraft, applyReview, DraftOutputSchema, editableKey, itemWords, lotWordOff, replacedByDraft, withDivisionWord, withEdits, type DraftOutput } from "../ai-draft";
+import { acceptDraft, applyReview, BriefAnswerSchema, DraftOutputSchema, editableKey, itemWords, lotWordOff, replacedByDraft, withDivisionWord, withEdits, type DraftOutput } from "../ai-draft";
 import { titleSentence } from "../description";
 import { emptyDocument, surveyDocumentSchema, unreviewed, type SurveyDocument } from "../document";
 import { KEEP_KEY } from "../keep-keys";
@@ -228,7 +228,9 @@ describe("the reader", () => {
     expect(SURVEY_READ_PROMPT).toContain("Use the north arrow, not the way the page is turned.");
     expect(SURVEY_READ_PROMPT).toContain("written in English letters as a surveyor would spell it on the plan");
     expect(SURVEY_READ_PROMPT).toContain("never say where something stands in metres");
-    expect(SURVEY_DRAFT_PROMPT).toContain("placed, legend and cited: leave empty");
+    // A description has nowhere to put what only a photo shows (stage 364): neither its form nor its instructions name those parts.
+    for (const part of ["placed", "legend", "cited"]) expect(BriefAnswerSchema.shape).not.toHaveProperty(part);
+    expect(SURVEY_DRAFT_PROMPT).not.toMatch(/\b(?:placed|legend|cited)\b/);
   });
 
   it("still takes an answer from before it, and never places details from a description", () => {

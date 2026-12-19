@@ -11,6 +11,8 @@ import { NavCountsProvider } from "@/components/app/nav-counts";
 import { AskButton, CommandPalette, PaletteIconButton, PaletteTrigger } from "@/components/app/command-palette";
 import { CspSafe } from "@/components/app/csp-safe";
 import { ServiceWorker } from "@/components/app/service-worker";
+import { UpdateNotice } from "@/components/app/update-notice";
+import { deploymentInfo, publicBuildId } from "@/server/deployment";
 import { CONTRIBUTOR_ROLES } from "@/server/workspace/types";
 import { PAGE_NAV } from "@/components/app/page-transition";
 import { AppFrame } from "@/components/app/app-frame";
@@ -156,7 +158,9 @@ async function Frame({ children }: Readonly<{ children: React.ReactNode }>) {
       <NavCountsProvider approvals={approvals} helpUnread={helpUnread}>
       <AppFrame
         sidebar={
-      <aside className="hidden h-full min-h-0 flex-col gap-4 overflow-y-auto border-r border-line bg-canvas-2 px-4 py-5 [scrollbar-width:none] lg:flex [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+      // "relative" keeps its words for screen readers inside it: outside, they made the frame taller than the screen, and scrolling a
+      // part of a page into view then nudged the whole app up.
+      <aside className="relative hidden h-full min-h-0 flex-col gap-4 overflow-y-auto border-r border-line bg-canvas-2 px-4 py-5 [scrollbar-width:none] lg:flex [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
         <div className="px-1.5">
           <Brand />
         </div>
@@ -274,6 +278,8 @@ async function Frame({ children }: Readonly<{ children: React.ReactNode }>) {
       />
       <CspSafe />
       <ServiceWorker />
+      {/* A page left open says when Farbaek was updated under it (stage 364, ADR 0372). */}
+      <UpdateNotice build={publicBuildId(deploymentInfo().commit)} />
       {/* Farbaek for Android: Google Play purchases are sent again when the app opens (ADR 0154). */}
       <PlayPurchaseRecovery enabled={googlePlayReady()} />
     </>

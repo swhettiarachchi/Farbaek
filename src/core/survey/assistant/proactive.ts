@@ -21,7 +21,7 @@ import type { StepId } from "./reader";
 
 // ---- Which changes wait ---------------------------------------------------------------------------------------------------------------
 
-const fieldText = (doc: SurveyDocument, field: AssistField): string => {
+export const fieldText = (doc: SurveyDocument, field: AssistField): string => {
   const v = getPath(doc, ASSIST_FIELD_KEY[field]);
   return typeof v === "string" ? v.trim() : "";
 };

@@ -26,6 +26,7 @@ import { mergeFigures, type FiguresOutput } from "@/core/survey/oldplan/figures"
 import { withInventory, type InventorySaid } from "@/core/survey/oldplan/inventory";
 import type { InventoryOutput } from "@/core/survey/oldplan/lines";
 import type { FiguresRead } from "@/core/survey/oldplan/start";
+import { failureCode, type ClaudeFailure } from "@/server/ai/claude-status";
 import type { ProviderUsage } from "@/server/ai/contract-drafter";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { TIERS, tierModels } from "@/core/agent/routing";
@@ -72,7 +73,9 @@ const FAILURES = {
   INCOMPLETE: "The draft came back incomplete, so it wasn't counted. Try again.",
   PROVIDER_BUSY: "The AI provider is busy, so it wasn't counted. Try again in a minute.",
   PROVIDER_ERROR: "The draft didn't finish, so it wasn't counted. Try again.",
-} as const;
+  PROVIDER_OFF: "Farbaek's AI is off right now, so nothing was read or counted. The cause is on Farbaek's side: trying again won't help until it's put right. Everything you enter by hand still works.",
+  OWN_KEY_OFF: "Claude didn't accept this workspace's own AI key, so nothing was read or counted. An owner or admin can check the key, and its credit, in Settings.",
+} as const satisfies Record<ClaudeFailure, string>;
 
 /** What a read says of an old plan's figures (stage 360): counts of what was copied, never the figures themselves. */
 export type FiguresSaid = FiguresRead;
@@ -170,7 +173,7 @@ async function run(
   }
   if (!outcome.ok) {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
-    return fail(outcome.failure === "PROVIDER_BUSY" ? "AI_BUSY" : outcome.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", FAILURES[outcome.failure]);
+    return fail(failureCode(outcome.failure), FAILURES[outcome.failure]);
   }
   let result: DraftResult & { figures?: FiguresSaid };
   try {

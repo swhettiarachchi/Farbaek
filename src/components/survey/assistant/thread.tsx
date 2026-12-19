@@ -1,13 +1,13 @@
 "use client";
 
 /**
- * The conversation beside the sheet (stage 363, ADR 0371): what the surveyor asked and what came of it, oldest first, with earlier
- * visits from the project's record above this visit's. A turn that waits for the surveyor shows its card in place; one that is done
+ * The conversation (stage 363, ADR 0371; each message's options, stage 364, ADR 0372): what the surveyor asked and what came of it,
+ * oldest first, with earlier visits from the project's record above this visit's. A turn that waits for the surveyor shows its card in place; one that is done
  * says what was done in a line, with Take back while that still holds. Every figure here was written by code from the plan. A reply's
  * own sentence is the model's, shown as text and marked as the assistant's words.
  */
-import type { ReactNode } from "react";
-import { ArrowCounterClockwiseIcon, ArrowUUpLeftIcon, MicrophoneIcon, WarningCircleIcon } from "@/components/icons";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowClockwiseIcon, ArrowCounterClockwiseIcon, CheckIcon, CopyIcon, DotsThreeIcon, EyeIcon, MicrophoneIcon, PencilSimpleIcon, PushPinIcon, PushPinSlashIcon, SpeakerHighIcon, StopIcon, WarningCircleIcon } from "@/components/icons";
 import { LocalTime } from "@/components/ui/local-time";
 import { buttonClasses } from "@/components/ui/button";
 import { StatusGlyph, type Status } from "@/components/ui/status-badge";
@@ -15,6 +15,7 @@ import type { Answer } from "@/core/survey/assistant/answer";
 import type { EarlierTurn } from "@/core/survey/assistant/ops";
 import type { Outcome, Turn } from "./assistant-context";
 import { AnswerBlock } from "./cards";
+import { replySpoken, replyText } from "./turn-text";
 
 const OUTCOME: Record<Outcome, { status: Status; label: string } | null> = {
   suggested: { status: "approval", label: "Waiting for you" },
@@ -45,16 +46,88 @@ function extraWords(t: Turn, label: string): string | null {
   return m;
 }
 
-/** The surveyor's own words, on their side of the conversation. */
-function Said({ words, spoken, at }: { words: string; spoken: boolean; at: string }) {
+/** A message being worked out: the surveyor's words are in the conversation at once, before any answer. */
+export interface Sending {
+  id: string;
+  words: string;
+  method: "voice" | "typed";
+  at: number;
+}
+
+const SMALL = buttonClasses("ghost", "sm", "!px-2.5 text-xs");
+
+/** Copies words, and says so for a moment; where the browser won't, it says that instead. */
+function CopyButton({ text }: { text: string }) {
+  const [said, setSaid] = useState<"copied" | "failed" | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const copy = async () => {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+    setSaid(ok ? "copied" : "failed");
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setSaid(null), 2_000);
+  };
   return (
-    <div className="ml-auto grid max-w-[88%] justify-items-end gap-0.5">
-      <p className="break-words rounded-md bg-canvas-2 px-3 py-2 text-sm text-ink ring-1 ring-line">{words}</p>
-      <p className="flex items-center gap-1 text-xs text-ink-3">
+    <button type="button" onClick={() => void copy()} className={SMALL}>
+      {said === "copied" ? <CheckIcon size={14} weight="bold" aria-hidden /> : <CopyIcon size={14} weight="bold" aria-hidden />}
+      <span aria-live="polite">{said === "copied" ? "Copied" : said === "failed" ? "This browser didn't copy it" : "Copy"}</span>
+    </button>
+  );
+}
+
+/** Opens and closes a message's options, which come in under it: nothing covers the next message. */
+function OptionsButton({ open, label, onToggle }: { open: boolean; label: string; onToggle(): void }) {
+  return (
+    <button type="button" aria-expanded={open} aria-label={label} title="Options" onClick={onToggle} className="inline-flex tap size-8 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 hover:bg-surface hover:text-ink aria-expanded:bg-surface aria-expanded:text-ink focus-visible:outline-2 focus-visible:outline-accent">
+      <DotsThreeIcon size={16} weight="bold" aria-hidden />
+    </button>
+  );
+}
+
+/** What can be done with a message the surveyor sent. */
+export interface SaidActions {
+  onEdit(words: string): void;
+  onSendAgain(words: string): void;
+  isKept(words: string): boolean;
+  /** Keeps the words as a ready message, or removes them when they are one. */
+  onKeep(words: string): void;
+}
+
+/** The surveyor's own words, on their side of the conversation, with their options. */
+export function Said({ words, spoken, at, options }: { words: string; spoken: boolean; at: string; options?: SaidActions & { open: boolean; onToggle(): void } }) {
+  const kept = options?.isKept(words) ?? false;
+  return (
+    <div className="ml-auto grid max-w-[92%] justify-items-end gap-0.5">
+      <p className="whitespace-pre-wrap break-words rounded-md bg-surface px-3 py-2 text-sm text-ink ring-1 ring-line [overflow-wrap:anywhere]">{words}</p>
+      <div className="flex items-center gap-1 text-xs text-ink-3">
         {spoken ? <MicrophoneIcon size={14} weight="bold" aria-hidden /> : null}
         <span className="sr-only">{spoken ? "Spoken" : "Typed"}, </span>
-        <LocalTime iso={at} />
-      </p>
+        <LocalTime iso={at} brief />
+        {options ? <OptionsButton open={options.open} label={`Options for your message "${words.slice(0, 40)}"`} onToggle={options.onToggle} /> : null}
+      </div>
+      {options?.open ? (
+        <div role="group" aria-label="Your message" className="flex flex-wrap justify-end gap-1 motion-safe:animate-[usage-in_160ms_cubic-bezier(0.16,1,0.3,1)_both]">
+          <CopyButton text={words} />
+          <button type="button" onClick={() => options.onEdit(words)} className={SMALL}>
+            <PencilSimpleIcon size={14} weight="bold" aria-hidden />
+            Edit
+          </button>
+          <button type="button" onClick={() => options.onSendAgain(words)} className={SMALL}>
+            <ArrowClockwiseIcon size={14} weight="bold" aria-hidden />
+            Send again
+          </button>
+          <button type="button" aria-label={kept ? "Stop keeping this as a ready message" : "Keep this as a ready message"} title={kept ? "One of your ready messages" : "Keep as a ready message"} onClick={() => options.onKeep(words)} className={SMALL}>
+            {kept ? <PushPinSlashIcon size={14} weight="bold" aria-hidden /> : <PushPinIcon size={14} weight="bold" aria-hidden />}
+            {kept ? "Kept" : "Keep"}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -76,25 +149,49 @@ export function Thread({
   turns,
   earlier,
   waitingId,
+  waitingCard,
   readOnly,
-  onUseAgain,
+  sending,
+  said,
+  reading,
+  canRead,
+  onRead,
   onTakeBack,
+  onSheet,
   onGo,
   onAct,
 }: {
   turns: readonly Turn[];
   earlier: readonly EarlierTurn[];
-  /** The turn that waits for the surveyor now: its card is drawn after the conversation, so here it is only their words. */
+  /** The turn that waits for the surveyor now, and the card that says for what: drawn under their words, in its place. */
   waitingId: string | null;
+  waitingCard: ReactNode;
   readOnly: boolean;
-  onUseAgain(words: string): void;
+  sending: Sending | null;
+  said: SaidActions;
+  /** The reply being read aloud now, or null. */
+  reading: string | null;
+  /** Whether this device has a voice of its own for the reply's language: without one, reading aloud isn't offered. */
+  canRead(t: Turn): boolean;
+  /** Reads a reply aloud, or stops it. */
+  onRead(t: Turn): void;
   onTakeBack(t: Turn): void;
+  /** Brings the sheet into view, where it may be off the screen; null where it's beside the conversation. */
+  onSheet: (() => void) | null;
   onGo(go: NonNullable<Answer["go"]>): void;
   onAct(act: NonNullable<Answer["act"]>): void;
 }) {
-  // This visit's own turns are listed in full below, so the record's copies of them are left out.
-  const mine = new Set(turns.map((t) => t.serverId).filter(Boolean));
-  const before = earlier.filter((e) => !mine.has(e.id)).slice(-12);
+  // One message's options are open at a time.
+  const [openFor, setOpenFor] = useState<string | null>(null);
+  const toggle = (key: string) => setOpenFor((o) => (o === key ? null : key));
+  const optionsOf = (key: string) => {
+    const close = (act: (words: string) => void) => (words: string) => {
+      setOpenFor(null);
+      act(words);
+    };
+    return { ...said, onEdit: close(said.onEdit), onSendAgain: close(said.onSendAgain), open: openFor === key, onToggle: () => toggle(key) };
+  };
+  const before = earlier.slice(-12);
   return (
     <>
       {before.length > 0 ? (
@@ -102,16 +199,10 @@ export function Thread({
           <h4 className="text-xs font-medium text-ink-3">Earlier on this project</h4>
           {before.map((e) => (
             <div key={e.id} className="grid gap-1.5">
-              <Said words={e.words} spoken={e.inputMethod === "voice"} at={e.at} />
+              <Said words={e.words} spoken={e.inputMethod === "voice"} at={e.at} options={optionsOf(`said:${e.id}`)} />
               <div className="grid gap-1 pr-6">
                 {e.reply ? <p className="break-words text-sm text-ink-2">{e.reply}</p> : null}
                 <OutcomeLine status={EARLIER[e.outcome].status} label={EARLIER[e.outcome].label} />
-                <div>
-                  <button type="button" onClick={() => onUseAgain(e.words)} className={buttonClasses("ghost", "sm", "!px-2 text-xs")}>
-                    <ArrowUUpLeftIcon size={14} weight="bold" aria-hidden />
-                    Use again
-                  </button>
-                </div>
               </div>
             </div>
           ))}
@@ -124,8 +215,10 @@ export function Thread({
         const takeBack = (t.outcome === "applied" || t.outcome === "done") && t.patch && !readOnly;
         return (
           <div key={t.id} className="grid gap-1.5">
-            <Said words={t.words} spoken={t.inputMethod === "voice"} at={new Date(t.at).toISOString()} />
-            {waiting ? null : (
+            <Said words={t.words} spoken={t.inputMethod === "voice"} at={new Date(t.at).toISOString()} options={optionsOf(`said:${t.id}`)} />
+            {waiting ? (
+              <div data-waiting>{waitingCard}</div>
+            ) : (
               <div className="grid gap-2 pr-6">
                 {t.say && t.outcome !== "failed" ? <p className="break-words text-sm text-ink-2">{t.say}</p> : null}
                 {t.answers.map((a, i) => (
@@ -166,27 +259,55 @@ export function Thread({
                     ))}
                   </ul>
                 ) : null}
-                {takeBack || t.outcome === "failed" ? (
-                  <div className="flex flex-wrap gap-1">
-                    {takeBack ? (
-                      <button type="button" onClick={() => onTakeBack(t)} className={buttonClasses("ghost", "sm", "!px-2 text-xs")}>
-                        <ArrowCounterClockwiseIcon size={14} weight="bold" aria-hidden />
-                        Take back
+                <div className="-ml-2.5 flex flex-wrap items-center gap-1">
+                  {takeBack ? (
+                    <button type="button" onClick={() => onTakeBack(t)} className={SMALL}>
+                      <ArrowCounterClockwiseIcon size={14} weight="bold" aria-hidden />
+                      Take back
+                    </button>
+                  ) : null}
+                  {onSheet && (takeBack || t.ops.some((o) => o.kind === "view")) ? (
+                    <button type="button" onClick={onSheet} className={SMALL}>
+                      <EyeIcon size={14} weight="bold" aria-hidden />
+                      See it on the sheet
+                    </button>
+                  ) : null}
+                  {t.outcome === "failed" ? (
+                    <>
+                      <button type="button" onClick={() => said.onSendAgain(t.words)} className={SMALL}>
+                        <ArrowClockwiseIcon size={14} weight="bold" aria-hidden />
+                        Send again
                       </button>
-                    ) : null}
-                    {t.outcome === "failed" ? (
-                      <button type="button" onClick={() => onUseAgain(t.words)} className={buttonClasses("ghost", "sm", "!px-2 text-xs")}>
-                        <ArrowUUpLeftIcon size={14} weight="bold" aria-hidden />
+                      <button type="button" onClick={() => said.onEdit(t.words)} className={SMALL}>
+                        <PencilSimpleIcon size={14} weight="bold" aria-hidden />
                         Change the words
                       </button>
-                    ) : null}
-                  </div>
-                ) : null}
+                    </>
+                  ) : null}
+                  {replyText(t) && t.outcome !== "discarded" ? <OptionsButton open={openFor === `reply:${t.id}`} label={`Options for the reply to "${t.words.slice(0, 40)}"`} onToggle={() => toggle(`reply:${t.id}`)} /> : null}
+                  {openFor === `reply:${t.id}` ? (
+                    <span role="group" aria-label="The reply" className="inline-flex flex-wrap gap-1 motion-safe:animate-[usage-in_160ms_cubic-bezier(0.16,1,0.3,1)_both]">
+                      <CopyButton text={replyText(t)} />
+                      {replySpoken(t).length > 0 && canRead(t) ? (
+                        <button type="button" onClick={() => onRead(t)} className={SMALL}>
+                          {reading === t.id ? <StopIcon size={14} weight="fill" aria-hidden /> : <SpeakerHighIcon size={14} weight="bold" aria-hidden />}
+                          {reading === t.id ? "Stop reading" : "Read aloud"}
+                        </button>
+                      ) : null}
+                    </span>
+                  ) : null}
+                </div>
               </div>
             )}
           </div>
         );
       })}
+      {sending ? (
+        <div className="grid gap-1.5">
+          <Said words={sending.words} spoken={sending.method === "voice"} at={new Date(sending.at).toISOString()} />
+          <OutcomeLine status="working" label="Working it out" />
+        </div>
+      ) : null}
     </>
   );
 }

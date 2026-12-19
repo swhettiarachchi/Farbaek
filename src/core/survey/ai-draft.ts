@@ -160,6 +160,36 @@ export const DraftOutputSchema = z.object({
 });
 export type DraftOutput = z.infer<typeof DraftOutputSchema>;
 
+/*
+ * What is asked of the model (stage 364, ADR 0372): the same answer in two smaller forms, every part required, because Claude refuses a
+ * form that grows too large when it compiles it. The one form for both, with its optional parts, was refused from 2026-12-17 to
+ * 2026-12-19, so nothing was read from an old plan. Each is measured in src/server/ai/answer-format.test.ts.
+ */
+const whole = DraftOutputSchema.shape;
+const SEEN_ALWAYS = { file: SEEN.file.unwrap(), page: SEEN.page.unwrap(), part: SEEN.part.unwrap(), clear: SEEN.clear.unwrap() };
+
+/** A brief's answer: what the surveyor described, with nothing that only a photo can give. */
+export const BriefAnswerSchema = z.object({
+  lots: whole.lots,
+  roads: whole.roads,
+  adjoining: whole.adjoining,
+  fields: z.array(whole.fields.element.omit({ file: true, page: true, part: true, clear: true })),
+  notes: whole.notes,
+  questions: whole.questions,
+});
+
+/** A photo's answer: the title's fields, what the drawing shows and the plan it cites. Lots and roads by point number aren't asked for: they are another survey's. */
+export const ReadAnswerSchema = z.object({
+  fields: z.array(whole.fields.element.extend(SEEN_ALWAYS)),
+  placed: z.array(whole.placed.unwrap().element.extend(SEEN_ALWAYS)),
+  legend: whole.legend.unwrap(),
+  cited: whole.cited.unwrap().describe("Only when an old plan's own title says it was itself a resurvey of an earlier plan: that earlier plan and the old plan's own lot. Every part empty otherwise"),
+  questions: whole.questions,
+});
+
+/** A photo's answer as a whole one. */
+export const fromReadAnswer = (a: z.infer<typeof ReadAnswerSchema>): DraftOutput => ({ lots: [], roads: [], adjoining: [], notes: [], ...a });
+
 export interface AcceptedItem {
   /** The provenance key: "lot:<id>", "road:<id>", "adjoining:<id>", "sheet.<field>", "notes". */
   key: string;

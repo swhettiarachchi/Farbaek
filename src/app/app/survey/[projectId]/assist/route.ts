@@ -117,7 +117,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
   );
   if (!r.ok) {
     const status =
-      r.code === "AI_BUSY" || r.code === "ENTITLEMENT_UNAVAILABLE" || r.code === "PAUSED_BY_FARBAEK"
+      r.code === "AI_BUSY" || r.code === "AI_UNAVAILABLE" || r.code === "ENTITLEMENT_UNAVAILABLE" || r.code === "PAUSED_BY_FARBAEK"
         ? 503
         : r.code === "FORBIDDEN" || r.code === "WORKSPACE_SUSPENDED" || r.code === "FEATURE_NOT_IN_PLAN"
           ? 403

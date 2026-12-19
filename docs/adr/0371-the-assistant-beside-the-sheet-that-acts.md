@@ -1,6 +1,6 @@
 # ADR 0371: The assistant is a conversation beside the sheet, and it acts
 
-- **Status:** accepted (stage 363, 2026-12-18)
+- **Status:** accepted (stage 363, 2026-12-18). ADR 0372 replaces the bar on narrower screens with an area under the sheet.
 - **Builds on:** ADR 0210 (a drafting assistant that never writes a value), ADR 0368 (the old plan set beside the new one), ADR 0369 (the same plan again), ADR 0370 (a plan printed in one press).
 - **Changes:** two lines of ADR 0210. "A chat window beside the plan takes the surveyor's eyes off the sheet" no longer holds where the screen has room for both. "Changes from the model always wait in a card" now holds for what the plan says, not for how the sheet looks.
 

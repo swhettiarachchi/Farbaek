@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * The drafting assistant's bar (stage 195, ADR 0210): a command line for the plan, reimagined. It floats along the bottom of the sheet
- * (above the tab bar on phones) so the plan stays in view while the surveyor talks or types.
+ * The drafting assistant (stage 195, ADR 0210; in an area of its own beside the sheet or under it since stage 364, ADR 0372): the
+ * conversation, the cards that wait, and the box to write or talk into at its foot. Nothing of it lies over the drawing.
  *
  * An instruction goes the same way however it arrives: the local reader first (instant, free, offline), then the model for anything
  * else. Either way code checks it (check.ts) and the engine does the work: views and paper apply at once with Undo, anything with a value
@@ -11,7 +11,7 @@
  * Two voice modes: push to talk (hold the microphone, or Space on the sheet, and let go to send; or tap to start and tap to send) and
  * live talk (one tap, then talk: each pause ends an instruction, and "apply", "undo" or "stop listening" answer by voice).
  */
-import { ArrowCounterClockwiseIcon, ClockCounterClockwiseIcon, MicrophoneIcon, MicrophoneSlashIcon, PaperPlaneRightIcon, SlidersHorizontalIcon, StopIcon } from "@/components/icons";
+import { ArrowCounterClockwiseIcon, MicrophoneIcon, NotePencilIcon, PlusIcon, SlidersHorizontalIcon, XIcon } from "@/components/icons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { answer as engineAnswer } from "@/core/survey/assistant/answer";
 import type { Applied, Patch } from "@/core/survey/assistant/apply";
@@ -20,6 +20,7 @@ import { assistContext } from "@/core/survey/assistant/context";
 import { describeOp, describeTurn, readBack } from "@/core/survey/assistant/describe";
 import { LANGUAGES, SURVEY_PHRASES, browserFamily, languageOf, scriptOf, voiceAvailability, type AssistLanguage } from "@/core/survey/assistant/languages";
 import { tierOf, type AssistOutput, type CheckedTurn, type EarlierTurn, type PlanOp } from "@/core/survey/assistant/ops";
+import { KEPT_MOST, keepMessage, readyMessages } from "@/core/survey/assistant/messages";
 import { NEXT_WORDS, aftermath, dayIsNear, waitsForYou, whatNext, type NextChoice, type NextPrompt } from "@/core/survey/assistant/proactive";
 import { readCommand, type StepId } from "@/core/survey/assistant/reader";
 import { ambiguousNumbers } from "@/core/survey/assistant/session";
@@ -33,10 +34,12 @@ import { decideAssistTurnAction, recordLocalAssistTurnAction } from "@/app/app/s
 import { startPrint } from "@/components/survey/print-plan";
 import { buttonClasses } from "@/components/ui/button";
 import { useAssistant, type Turn } from "./assistant-context";
-import { AnswerCard, CardFrame, ChangeCard, HandoffCard, NoteCard, PromptCard, QuestionCard } from "./cards";
+import { ChangeCard, HandoffCard, NoteCard, PromptCard, QuestionCard } from "./cards";
+import { MessageBox } from "./message-box";
+import { ReadyMessages } from "./ready-messages";
 import { SettingsPanel } from "./settings-panel";
-import { Thread } from "./thread";
-import { TurnsDrawer } from "./turns-drawer";
+import { Thread, type Sending } from "./thread";
+import { replySpoken } from "./turn-text";
 import { speechErrorMessage, useSpeech } from "./use-speech";
 import { useMicLevel, useVoiceReply } from "./use-voice-io";
 import { VoiceCore, type VoiceCoreState } from "./voice-core";
@@ -61,6 +64,8 @@ export interface EditorBridge {
   aiCost: string | null;
   approved: boolean;
   dirty: boolean;
+  /** Lets go of what's picked on the sheet. */
+  clearSelection(): void;
   setPreview(ops: PlanOp[] | null): void;
   apply(ops: PlanOp[]): Applied;
   revert(patch: Patch): { ok: true } | { ok: false; changedSince: string[] };
@@ -88,11 +93,7 @@ const CANNOT: Record<NonNullable<CheckedTurn["cannot"]>, string> = {
 };
 
 const noSubscribe = () => () => {};
-const MODES = [
-  ["push", "Push to talk"],
-  ["live", "Live talk"],
-] as const;
-/** When the last bar went away: a save starts the editor afresh, and a live conversation carries on only across that. */
+/** When the last one went away: a save starts the editor afresh, and a live conversation carries on only across that. */
 let leftAt = 0;
 const newId = () => `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 /**
@@ -126,7 +127,7 @@ const answerInput = (b: EditorBridge) => ({
   approved: b.approved && !b.dirty,
 });
 
-/** What the empty conversation offers to start with; each is read by the local rules, so it works with the AI off. */
+/** What the empty conversation offers to start with; each is read by the local rules, so it works with the AI off. The rest are under +. */
 const STARTERS: [string, string][] = [
   ["What's still needed", NEXT_WORDS.approval],
   ["Ready to print?", NEXT_WORDS.ready],
@@ -156,17 +157,23 @@ function recordLocal(projectId: string, t: Pick<Turn, "id" | "words" | "lang" | 
     .catch(() => null);
 }
 
-/**
- * The assistant, drawn one of two ways (stage 363): a bar over the foot of the sheet with its cards above it, or, where the editor has
- * room for a column beside the sheet, the conversation in that column with the same line to type or talk into at its foot.
- */
-export function AssistantDock({ bridge, layout = "bar" }: { bridge: EditorBridge; layout?: "bar" | "panel" }) {
-  const a = useAssistant();
-  if (!a) return null;
-  return <Dock bridge={bridge} a={a} layout={layout} />;
+interface Place {
+  bridge: EditorBridge;
+  /** How it fits where the editor puts it: its height beside the sheet, under it, or in full screen. */
+  className?: string;
+  /** Brings the assistant forward, when talking starts from the sheet while the plan's tools are shown. */
+  onBring(): void;
+  /** Brings the sheet into view where it may be off the screen, or null where it's beside the conversation. */
+  onSheet: (() => void) | null;
 }
 
-function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<ReturnType<typeof useAssistant>>; layout: "bar" | "panel" }) {
+export function AssistantPanel(place: Place) {
+  const a = useAssistant();
+  if (!a) return null;
+  return <Panel {...place} a={a} />;
+}
+
+function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: NonNullable<ReturnType<typeof useAssistant>> }) {
   const { earlier, serverDay, settings, setSettings, session, dispatch, turns, addTurn, updateTurn } = a;
   const speech = useSpeech();
   const voice = useVoiceReply();
@@ -175,9 +182,20 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
   // English heard on this computer, when the surveyor chose it in the settings (Chrome on a computer, after its download).
   const onDeviceTag = settings.lang === "en" ? settings.onDeviceTag : null;
   const availability = voiceAvailability(settings.lang, family, speech.supported === true, onDeviceTag);
-  // The line starts with the conversation's words, so words held for checking survive a save (the editor starts afresh).
-  const [text, setText] = useState(() => (session.phase === "heard" ? session.text : ""));
-  const [drawer, setDrawer] = useState(false);
+  // The box starts with the words not sent yet, so a message half written, or held for checking, survives a save (the editor starts
+  // afresh).
+  const [text, setText] = useState(() => (session.phase === "heard" || session.phase === "idle" ? session.text : ""));
+  // A message being worked out: shown in the conversation at once, and given back when it's stopped.
+  const [sending, setSending] = useState<Sending | null>(null);
+  const sendingNow = useRef<Sending | null>(null);
+  const showSending = useCallback((s: Sending | null) => {
+    sendingNow.current = s;
+    setSending(s);
+  }, []);
+  // What the area shows: the conversation, the ready messages or the settings.
+  const [view, setView] = useState<"talk" | "ready" | "settings">("talk");
+  // The reply being read aloud.
+  const [readingId, setReadingId] = useState<string | null>(null);
   const [privacy, setPrivacy] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -195,14 +213,22 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
   const runRef = useRef<(words: string, method: "voice" | "typed") => void>(() => {});
   // The latest plan, settings and conversation, for work that finishes later (a model reply, a spoken reply ending): it acts on the
   // plan as it is then, never as it was when the instruction was sent.
-  const latest = useRef({ bridge, settings, session, layout, listening: speech.listening });
+  // The turn that waits for the surveyor: a change, a hand-over or a question. An answer and a failure are entries in the conversation
+  // and hold nothing open, so a change that still waits behind one keeps its card.
+  const active = useMemo(() => [...turns].reverse().find((t) => t.open && (t.outcome === "suggested" || t.outcome === "asked")) ?? null, [turns]);
+  const latest = useRef({ bridge, settings, session, active, onBring, listening: speech.listening });
   useLayoutEffect(() => {
-    latest.current = { bridge, settings, session, layout, listening: speech.listening };
+    latest.current = { bridge, settings, session, active, onBring, listening: speech.listening };
   });
-
-  // The turn the surveyor is being shown. Beside the sheet an answer and a failure are entries in the conversation and hold nothing
-  // open, so a change that still waits behind one keeps its card.
-  const active = useMemo(() => [...turns].reverse().find((t) => t.open && (layout === "bar" || t.outcome === "suggested" || t.outcome === "asked")) ?? null, [turns, layout]);
+  // "New conversation" puts what was said before it away: it isn't shown, and the model isn't told it. The record stays.
+  const since = settings.since[bridge.projectId] ?? "";
+  const shownTurns = useMemo(() => turns.filter((t) => !t.away), [turns]);
+  const shownEarlier = useMemo(() => {
+    // This visit's own turns are in the conversation already, so the record's copies of them are left out.
+    const mine = new Set(turns.map((t) => t.serverId).filter(Boolean));
+    return earlier.filter((e) => !mine.has(e.id) && !(since && Date.parse(e.at) <= Date.parse(since)));
+  }, [earlier, since, turns]);
+  const putAway = turns.length > shownTurns.length || (since !== "" && earlier.some((e) => Date.parse(e.at) <= Date.parse(since)));
   const pending = active && active.outcome === "suggested" && active.ops.some((o) => tierOf(o) === "confirm" || tierOf(o) === "caution" || tierOf(o) === "now") ? active : null;
   // The ticks live on the turn, so a save (which starts the editor afresh) keeps the items left out, out.
   const ticked = useMemo(() => pending?.ticked ?? [], [pending]);
@@ -260,6 +286,14 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
     return true;
   };
 
+  /** A new change, hand-over or question takes the place of one still waiting. An answer, or a look at the sheet, leaves it waiting. */
+  const replaceWaiting = useCallback(() => {
+    const w = latest.current.active;
+    if (!w || w.outcome !== "suggested") return;
+    decide(w, "discarded");
+    updateTurn(w.id, { open: false, outcome: "discarded", message: "Replaced by your next message." });
+  }, [updateTurn]);
+
   /** What came of a checked turn: views at once; layers, labels and paper at once with Undo; values wait in a card; tools are handed over. */
   const finish = useCallback(
     (words: string, method: "voice" | "typed", engine: Turn["engine"], raw: CheckedTurn, serverId: string | null) => {
@@ -280,9 +314,6 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
         }
       }
       const changes = checked.ops.filter((o) => ["now", "confirm", "caution"].includes(tierOf(o)));
-      // An answer or a failure opens a card over the sheet; in the conversation beside it, it is an entry and opens nothing. Where
-      // it is shown is where the assistant is when it arrives: the person may have turned to the plan's tools while it was worked out.
-      const card = latest.current.layout === "bar";
       // What waits is decided by tested rules (stage 363, proactive.ts): how the sheet looks changes at once, whoever read the
       // words; what the plan says waits for a press, but for today's date in a date nobody has filled in.
       // Today is this device's day: it goes in at once only when it is within two days of the server's, and waits with the date
@@ -296,6 +327,7 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
       const spoken = method === "voice" || settings.mode === "live";
       if (changes.length && (needsLook || bridge.readOnly)) {
         setComparing(false);
+        replaceWaiting();
         addTurn({ ...base, outcome: "suggested", open: true, ticked: changes.map(() => true), ...(asksToday && !todaySure ? { todayUnsure: true as const } : {}) });
         dispatch({ type: "result", phase: "suggested" });
         say([checked.say || `${changes.length === 1 ? "One change" : `${changes.length} changes`} to check.`, ...readBack(changes, { doc: bridge.doc, points: bridge.points, ...(asksToday && !todaySure ? { todaySure: false as const } : {}) })].filter(Boolean), lang, spoken, resumeLive);
@@ -305,7 +337,7 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
         const before = bridge.checksOf(bridge.doc);
         const r = bridge.apply(changes);
         if (!r.ok) {
-          addTurn({ ...base, outcome: "failed", message: r.error, open: card });
+          addTurn({ ...base, outcome: "failed", message: r.error });
           dispatch({ type: "failed", message: r.error });
           say([r.error], lang, spoken, resumeLive);
           return;
@@ -316,49 +348,50 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
         const refused = checked.cannot ? CANNOT[checked.cannot] : "";
         // What it did to the checks, said by code from the plan as the change leaves it.
         const after = aftermath(before, bridge.checksOf(r.doc));
-        addTurn({ ...base, outcome: "done", patch: r.patch, message: did, changed: changes.map((o) => describeOp(o, ctx).text), open: card && answers.length > 0, ...(after ? { after } : {}) });
+        addTurn({ ...base, outcome: "done", patch: r.patch, message: did, changed: changes.map((o) => describeOp(o, ctx).text), ...(after ? { after } : {}) });
         if (engine === "reader") recordLocal(bridge.projectId, base, changes, updateTurn);
         else decide(base, "applied", changes);
         dispatch({ type: "result", phase: answers.length ? "answered" : "applied" });
-        setNotice(`${did}.${after ? ` ${after}` : ""}${refused ? ` ${refused}` : ""}`);
+        if (refused) setNotice(refused);
         say(["Done.", refused, ...answers.map((x) => x.speak)].filter(Boolean), lang, spoken, resumeLive);
         return;
       }
       if (handoffs.length) {
+        replaceWaiting();
         addTurn({ ...base, outcome: "suggested", open: true });
         dispatch({ type: "result", phase: "handoff" });
         say([checked.say || "That opens in its own tool, to check first."], lang, spoken, resumeLive);
         return;
       }
       if (checked.question) {
+        replaceWaiting();
         addTurn({ ...base, outcome: "asked", open: true });
         dispatch({ type: "result", phase: "asking" });
         say([checked.question.text], lang, spoken, resumeLive);
         return;
       }
       if (answers.length) {
-        addTurn({ ...base, outcome: "answered", open: card });
+        addTurn({ ...base, outcome: "answered" });
         dispatch({ type: "result", phase: "answered" });
         say(answers.map((x) => x.speak), lang, spoken, resumeLive);
         return;
       }
       if (views.length) {
-        // The bar says what moved, since on a phone the sheet may be out of sight.
+        // The conversation says what moved, since on a phone the sheet may be out of sight.
         const shown = views.filter((v) => v.kind === "view");
         const note = [historyNote ?? (shown.length ? `${shown.map((o) => describeOp(o, ctx).text).join(". ")}.` : null), checked.cannot ? CANNOT[checked.cannot] : null].filter(Boolean).join(" ") || null;
         addTurn({ ...base, outcome: "done", open: false, message: note ?? "" });
         dispatch({ type: "result", phase: "applied" });
-        if (note) setNotice(note);
         resumeLive();
         return;
       }
       const why = checked.cannot ? CANNOT[checked.cannot] : checked.dropped.length ? `${checked.dropped[0]!.what}: ${checked.dropped[0]!.why}` : CANNOT.unclear;
-      addTurn({ ...base, outcome: "failed", message: why, open: card });
+      addTurn({ ...base, outcome: "failed", message: why });
       const ended = endLiveAfterFailures();
       dispatch({ type: "failed", message: why });
       say([why], lang, spoken, ended ? undefined : resumeLive);
     },
-    [addTurn, ctx, dispatch, resumeLive, say, serverDay, updateTurn],
+    [addTurn, ctx, dispatch, replaceWaiting, resumeLive, say, serverDay, updateTurn],
   );
 
   const control = useCallback(
@@ -392,7 +425,7 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
             voice.speak(lines, settings.lang, resumeLive);
             return;
           }
-          setNotice(lines.length ? "This device can't read it back; the values are in the card." : "Nothing to read back.");
+          setNotice(lines.length ? "This device can't read it back; the values are above." : "Nothing to read back.");
         }
         resumeLive();
       }
@@ -421,10 +454,16 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
       // is hearing meanwhile (a tap on an answer while listening) is dropped too.
       inFlight.current?.abort();
       inFlight.current = null;
+      const replaced = sendingNow.current;
+      if (replaced) {
+        showSending(null);
+        addTurn({ id: replaced.id, at: replaced.at, words: replaced.words, inputMethod: replaced.method, lang: settings.lang, engine: "model", say: "", ops: [], dropped: [], question: null, answers: [], outcome: "discarded", patch: null, serverId: null, message: "Set aside for your next message.", open: false });
+      }
       if (latest.current.listening) speech.abort();
       voice.cancel();
       bridge.setMarks([]);
       setNotice(null);
+      setView("talk");
       // Sending something is activity: live talk's minute of silence starts again.
       if (latest.current.session.live) {
         window.clearTimeout(silenceTimer.current);
@@ -439,11 +478,8 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
         setText("");
         return;
       }
-      if (pending) {
-        decide(pending, "discarded");
-        updateTurn(pending.id, { open: false, outcome: "discarded", message: "Replaced by the next instruction." });
-      }
-      const context = assistContext({ doc: bridge.doc, points: bridge.points, selection: bridge.selection, recent: recent(turns, earlier), step: "plan" });
+      const told = recent(shownTurns, shownEarlier);
+      const context = assistContext({ doc: bridge.doc, points: bridge.points, selection: bridge.selection, recent: told, step: "plan" });
       const today = localToday();
       const check = (output: AssistOutput) => checkTurn({ instruction, output, doc: bridge.doc, points: bridge.points, selection: bridge.selection, refs: context.refs, inputMethod: method, today });
       setText("");
@@ -452,7 +488,7 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
         return;
       }
       const failed = (why: string, engine: Turn["engine"]) => {
-        addTurn({ id: newId(), at: Date.now(), words: instruction, inputMethod: method, lang: settings.lang, engine, say: "", ops: [], dropped: [], question: null, answers: [], outcome: "failed", patch: null, serverId: null, message: why, open: latest.current.layout === "bar" });
+        addTurn({ id: newId(), at: Date.now(), words: instruction, inputMethod: method, lang: settings.lang, engine, say: "", ops: [], dropped: [], question: null, answers: [], outcome: "failed", patch: null, serverId: null, message: why, open: false });
         const ended = endLiveAfterFailures();
         dispatch({ type: "failed", message: why });
         say([why], settings.lang, method === "voice" || latest.current.settings.mode === "live", ended ? undefined : resumeLive);
@@ -463,12 +499,14 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
       }
       const ac = new AbortController();
       inFlight.current = ac;
+      const mine: Sending = { id: newId(), words: instruction, method, at: Date.now() };
+      showSending(mine);
       const timeout = window.setTimeout(() => ac.abort("timeout"), 15_000);
       try {
         const res = await fetch(`/app/survey/${bridge.projectId}/assist`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ words: instruction, lang: method === "voice" ? settings.lang : scriptOf(instruction), inputMethod: method, document: bridge.doc, selection: bridge.selection, recent: recent(turns, earlier), today, facts: factsOf(bridge) }),
+          body: JSON.stringify({ words: instruction, lang: method === "voice" ? settings.lang : scriptOf(instruction), inputMethod: method, document: bridge.doc, selection: bridge.selection, recent: told, today, facts: factsOf(bridge) }),
           signal: ac.signal,
         });
         const body = (await res.json().catch(() => null)) as { ok: true; turnId: string; output: AssistOutput } | { ok: false; message: string } | null;
@@ -493,9 +531,10 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
       } finally {
         window.clearTimeout(timeout);
         if (inFlight.current === ac) inFlight.current = null;
+        if (sendingNow.current?.id === mine.id) showSending(null);
       }
     },
-    [active, addTurn, bridge, control, dispatch, earlier, finish, pending, resumeLive, say, settings.lang, speech, turns, updateTurn, voice],
+    [active, addTurn, bridge, control, dispatch, finish, resumeLive, say, settings.lang, showSending, shownEarlier, shownTurns, speech, updateTurn, voice],
   );
   useEffect(() => {
     runRef.current = (w, m) => void run(w, m);
@@ -509,7 +548,6 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
     b.setPreview(null);
     if (!r.ok) {
       updateTurn(t.id, { open: false, outcome: "failed", message: r.error });
-      setNotice(r.error);
       decided(true);
       return;
     }
@@ -519,7 +557,6 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
     const skipped = r.skipped.length ? ` ${r.skipped.map((s) => `${s.what}: ${s.why}`).join(" ")}` : "";
     const after = aftermath(before, b.checksOf(r.doc));
     updateTurn(t.id, { open: false, outcome: "applied", patch: r.patch, message: `${ops.length === 1 ? "One change" : `${ops.length} changes`} applied.${skipped}`, changed: ops.map((o) => describeOp(o, ctx).text), ...(after ? { after } : {}) });
-    setNotice(`${ops.length === 1 ? "One change" : `${ops.length} changes`} applied.${skipped}${after ? ` ${after}` : ""}`);
     decided(false);
     // The reply is spoken with the microphone closed, then live talk listens again.
     say(["Applied."], t.lang, t.inputMethod === "voice" || settings.mode === "live", resumeLive);
@@ -591,8 +628,11 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
     voice.cancel();
     inFlight.current?.abort();
     inFlight.current = null;
+    if (sendingNow.current) showSending(null);
     clearTimers();
     setText("");
+    setView("talk");
+    dispatch({ type: "edit", text: "" });
     dispatch({ type: "listen", live: settings.mode === "live" });
     // A new live conversation starts its minute of silence; listening again after a reply carries the same one on.
     if (settings.mode === "live" && silenceTimer.current === undefined) silenceTimer.current = window.setTimeout(() => stopLiveRef.current(), 60_000);
@@ -626,7 +666,7 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
         if (msg) setNotice(msg);
       },
     });
-  }, [availability, dispatch, onDeviceTag, onHeard, settings.mode, settings.privacyNoted, speech, voice]);
+  }, [availability, dispatch, onDeviceTag, onHeard, settings.mode, settings.privacyNoted, showSending, speech, voice]);
   useEffect(() => {
     startRef.current = startListening;
   }, [startListening]);
@@ -657,7 +697,13 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
     inFlight.current = null;
     voice.cancel();
     dispatch({ type: "cancel" });
-  }, [dispatch, speech, voice]);
+    // Stopping a message that was being worked out gives its words back, unless something else has been written meanwhile.
+    const stopped = sendingNow.current;
+    if (stopped) {
+      showSending(null);
+      setText((now) => (now.trim() ? now : stopped.words));
+    }
+  }, [dispatch, showSending, speech, voice]);
 
   // Leaving (another step, or the editor starting afresh after a save) stops every timer and any turn in flight. A live conversation
   // carries on in the new editor; anything half-heard in push to talk is dropped.
@@ -706,6 +752,8 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
         e.preventDefault();
         pressedAt.current = Date.now();
         holding.current = true;
+        // Held on the sheet while the plan's tools are shown: the conversation comes forward, so the words are seen as they are heard.
+        latest.current.onBring();
         startRef.current();
       } else if (e.key === "Escape") {
         // Esc stops the assistant only when it's doing something; otherwise it's left to the sheet (clearing the selection).
@@ -743,14 +791,22 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
   /** Turning to type ends live talk, so the words aren't overwritten by the next ones heard. */
   const toTyping = (words: string) => {
     if (session.live) stopLive();
+    setView("talk");
     setText(words);
-    window.setTimeout(() => input.current?.focus(), 0);
+    dispatch({ type: "edit", text: words });
+    window.setTimeout(() => {
+      const el = input.current;
+      el?.focus();
+      el?.setSelectionRange(words.length, words.length);
+    }, 0);
   };
+  const send = () => void run(text, session.phase === "heard" ? "voice" : "typed");
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      void run(text, session.phase === "heard" ? "voice" : "typed");
-    }
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    const asks = e.ctrlKey || e.metaKey || (settings.enterSends && !e.shiftKey);
+    if (!asks) return;
+    e.preventDefault();
+    send();
   };
 
   useEffect(() => {
@@ -763,104 +819,62 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
   const chooseMode = (m: "push" | "live") => {
     if (m === settings.mode) return;
     // Changing how you talk ends whatever was being heard, and a live conversation.
-    if (listening || session.live) cancelAll();
+    if (session.phase === "listening" || session.live) cancelAll();
     setSettings({ mode: m });
     dispatch({ type: "mode", mode: m });
   };
-  const onModeKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
-    e.preventDefault();
-    const group = e.currentTarget;
-    chooseMode(settings.mode === "push" ? "live" : "push");
-    window.setTimeout(() => group.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus(), 0);
-  };
 
-  // ---- The settings: a small panel above the bar; Esc, Done or a tap outside closes it, and the focus goes back to its button ---------
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const settingsRef = useRef<HTMLDivElement>(null);
-  const settingsOpener = useRef<HTMLButtonElement | null>(null);
-  const openSettings = (from: HTMLButtonElement) => {
-    settingsOpener.current = from;
-    setSettingsOpen(true);
-    window.setTimeout(() => settingsRef.current?.querySelector<HTMLElement>("button, [href], input")?.focus(), 0);
+  // ---- The ready messages and the settings take the conversation's place; Esc or their button closes them, and the focus goes back ---
+  const viewRef = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const openView = (v: "ready" | "settings", button: HTMLButtonElement) => {
+    opener.current = button;
+    setView(v);
+    window.setTimeout(() => {
+      const el = viewRef.current;
+      el?.closest("[data-assist-view]")?.scrollTo({ top: 0 });
+      el?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+    }, 0);
   };
-  const closeSettings = (refocus: boolean) => {
-    setSettingsOpen(false);
-    if (refocus) settingsOpener.current?.focus();
+  const closeView = (refocus: boolean) => {
+    setView("talk");
+    if (refocus) opener.current?.focus();
   };
-  useEffect(() => {
-    if (!settingsOpen) return;
-    const outside = (e: PointerEvent) => {
-      const t = e.target as Node;
-      if (!settingsRef.current?.contains(t) && !settingsOpener.current?.contains(t)) setSettingsOpen(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
-  }, [settingsOpen]);
-
-  // ---- The drawer and the cards take turns: a new card closes the drawer, and the drawer, while open, sits where the card was ------
-  const [drawerAt, setDrawerAt] = useState(0);
-  // Any turn newer than the drawer's opening closes it for good, so it doesn't come back once that card is done with.
-  const newestAt = turns.length ? turns[turns.length - 1]!.at : 0;
-  const showDrawer = drawer && drawerAt >= newestAt;
-
-  // The bar's height, for the page's padding below the side panels on phones, so nothing ends up under it. The bar over the sheet and
-  // the one in the conversation are two elements: the one drawn now is the one measured.
-  const barRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = barRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const root = document.documentElement;
-    const ro = new ResizeObserver(() => root.style.setProperty("--assist-bar", `${Math.ceil(el.getBoundingClientRect().height)}px`));
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-      root.style.removeProperty("--assist-bar");
-    };
-  }, [layout]);
 
   // ---- What it shows -------------------------------------------------------------------------------------------------------------
   const phase = session.phase;
   const listening = phase === "listening";
-  const core: VoiceCoreState = listening ? "listening" : phase === "working" || phase === "countdown" ? "working" : phase === "suggested" || phase === "asking" || phase === "heard" ? "waiting" : phase === "failed" ? "failed" : phase === "applied" ? "done" : "idle";
-  const langName = languageOf(settings.lang).name;
-  const status = listening
-    ? settings.mode === "live"
-      ? `Listening in ${langName}. Pause to send; say "stop listening" to end.`
-      : `Listening in ${langName}. Let go, or tap again, to send.`
-    : phase === "countdown"
-      ? "Sending… Tap the words to keep them and edit."
-      : phase === "working"
-        ? "Working out the change…"
-        : phase === "heard"
-          ? "Check the words, then send. Numbers that could be read two ways are held for you."
-          : // A notice (taken back, nothing waiting, live talk stopped) is the newest thing to say, so it comes before a card's line.
-            notice
-            ? notice
-            : phase === "suggested"
-              ? "Your turn: check the change, then apply it."
-              : phase === "asking"
-                ? "Your turn: answer the question."
-                : phase === "handoff"
-                  ? "Your turn: open it in its tool to check, or leave it."
-                  : phase === "failed" && session.message
-                    ? `Not done. ${session.message}`
-                    : !availability.ok
-                  ? availability.reason
-                  : settings.mode === "live"
-                    ? "Tap the microphone to talk hands-free, or type, such as “A3 landscape”."
-                    : "Hold the microphone to talk, or type, such as “lot B4 from points 1 to 4”. Enter sends.";
-  const describedChanges = useMemo(() => describeTurn(changeOps, ctx), [changeOps, ctx]);
   const handoff = active && active.outcome === "suggested" && !pending ? (active.ops.find((o) => tierOf(o) === "handoff") as DivideOp | MeasureOp | undefined) : undefined;
-  // In the conversation beside the sheet an answer and a failure are entries of their own, so they get no card there.
-  const failCard = layout === "bar" && !pending && !handoff && !showDrawer && active?.outcome === "failed";
+  const asking = !pending && !handoff && active?.outcome === "asked" && active.question ? active : null;
+  const waitingId = active && (pending || handoff || asking) ? active.id : null;
+  const working = phase === "working" || sending !== null;
+  const core: VoiceCoreState = listening ? "listening" : working || phase === "countdown" ? "working" : waitingId || phase === "heard" ? "waiting" : phase === "failed" ? "failed" : phase === "applied" ? "done" : "idle";
+  const langName = languageOf(settings.lang).name;
+  // Beside the mark, what it's doing in two or three words.
+  const now = listening ? `Listening in ${langName}` : phase === "countdown" ? "About to send" : working ? "Working it out" : phase === "heard" ? "Check your words" : waitingId ? "Waiting for you" : bridge.aiOff ? "AI is off here" : "Ready";
+  // Above the box, what to do next or why something wasn't done, only while there is something to say.
+  const hint = listening
+    ? settings.mode === "live"
+      ? "Pause to send. Say “stop listening” to end."
+      : "Let go, or tap again, to send."
+    : phase === "countdown"
+      ? "Sending. Tap the words to keep them and edit."
+      : phase === "heard"
+        ? "Check the words, then send. Numbers that could be read two ways are held for you."
+        : notice
+          ? notice
+          : phase === "failed" && session.failures >= 3
+            ? "Typing the values on the Lots step, or in Plan tools, may be quicker for this one."
+            : null;
+  const describedChanges = useMemo(() => describeTurn(changeOps, ctx), [changeOps, ctx]);
   // What the assistant brings up by itself (stage 363): worked out from the plan by tested rules, and put away for the visit by a press.
   const prompts = useMemo(
     () => whatNext({ doc: bridge.doc, points: bridge.points, findings: bridge.plan.findings, transfer: bridge.plan.transfer ?? null, approved: bridge.approved && !bridge.dirty, readOnly: Boolean(bridge.readOnly) }).filter((p) => !a.dismissed.includes(p.id)),
     [bridge.doc, bridge.points, bridge.plan, bridge.approved, bridge.dirty, bridge.readOnly, a.dismissed],
   );
+  const ready = useMemo(() => readyMessages({ doc: bridge.doc, oldPlan: Boolean(bridge.plan.transfer), approved: bridge.approved && !bridge.dirty, readOnly: Boolean(bridge.readOnly) }), [bridge.doc, bridge.plan, bridge.approved, bridge.dirty, bridge.readOnly]);
   // Nothing is being heard, worked out or waited for, so there is room to bring something up.
-  const quiet = !pending && !handoff && !privacy && !settingsOpen && !showDrawer && !listening && phase !== "working" && phase !== "countdown" && phase !== "heard" && !(active?.open && active.outcome === "asked");
+  const quiet = !waitingId && !privacy && !listening && !working && phase !== "countdown" && phase !== "heard";
   // Print from an answer presses the Plan step's own Print control (stage 362), which saves first and lists what stops the print. It
   // is called straight from the press: a browser opens a print window only while it is handling the person's own press.
   const act = (what: "print") => {
@@ -872,372 +886,321 @@ function Dock({ bridge, a, layout }: { bridge: EditorBridge; a: NonNullable<Retu
     // A press on an answer is the surveyor's own instruction: it goes through the same rules and checks as typed words.
     if ("send" in c) void run(c.send, "typed");
   };
-  // The conversation keeps its newest entry in sight.
+  // Keeping a message of their own as a ready message, or letting it go.
+  const isKept = (words: string) => settings.kept.some((k) => k.toLowerCase() === words.trim().toLowerCase());
+  const toggleKept = (words: string) => {
+    if (isKept(words)) {
+      setSettings({ kept: settings.kept.filter((k) => k.toLowerCase() !== words.trim().toLowerCase()) });
+      setNotice("It's no longer one of your ready messages.");
+      return;
+    }
+    const next = keepMessage(settings.kept, words);
+    if (next) setSettings({ kept: next });
+    setNotice(next ? "Kept on this device. Find it under the + button." : `This device keeps ${KEPT_MOST} ready messages. Remove one under the + button first.`);
+  };
+  // Reading a reply aloud, in the device's own voice for the language the reply is written in.
+  const readLang = (t: Turn): AssistLanguage => scriptOf(replySpoken(t).join(" "));
+  const reading = voice.speaking ? readingId : null;
+  const readAloud = (t: Turn) => {
+    if (reading === t.id) return voice.cancel();
+    if (latest.current.listening) cancelAll();
+    setReadingId(t.id);
+    voice.speak(replySpoken(t), readLang(t), () => setReadingId(null));
+  };
+  const empty = shownTurns.length === 0 && shownEarlier.length === 0 && !sending;
+  // The conversation keeps its newest entry in sight; one that hasn't started opens at its top.
   const threadRef = useRef<HTMLDivElement>(null);
-  const newest = turns.length ? turns[turns.length - 1]!.id : "";
+  const newest = shownTurns.length ? shownTurns[shownTurns.length - 1]!.id : "";
   useEffect(() => {
     const el = threadRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [layout, newest, active?.id, active?.outcome, quiet, phase, prompts.length]);
-  // What the bar shows in its quiet row: something happening (listening, working, a result, a reason), or nothing, and then the voice
-  // mode instead. A card already says what it's waiting for, or why it wasn't done, so then its line is for screen readers only.
-  const statusShown = listening || phase === "countdown" || phase === "working" || phase === "heard" || Boolean(notice) || (phase === "failed" && Boolean(session.message) && !failCard && layout === "bar") || !availability.ok;
-  const micLabel = listening ? (session.live ? "Stop live talk" : "Stop and send") : settings.mode === "live" ? "Start live talk" : "Hold to talk";
-  // ---- The pieces, drawn as a bar over the sheet or as a conversation beside it (stage 363) ----------------------------------------
-  const settingsNode = settingsOpen ? (
-        <SettingsPanel
-          costNote={bridge.aiCost}
-          settings={settings}
-          setSettings={(change) => {
-            if (change.speak === false) voice.cancel();
-            // Changing how it hears drops what was being heard, so the next listen uses the new choice.
-            if ("onDeviceTag" in change && latest.current.listening) cancelAll();
-            setSettings(change);
-          }}
-          lang={settings.lang}
-          family={family}
-          languageNote={(id) => {
-            const l = LANGUAGES.find((x) => x.id === id)!;
-            const ok = voiceAvailability(id, family, speech.supported === true, id === "en" ? settings.onDeviceTag : null);
-            return !l.enabled ? "Later" : ok.ok ? (ok.where === "device" ? "Heard on this device" : `Heard by ${ok.company ?? "the browser"}`) : "Type only here";
-          }}
-          speakUnavailable={voice.unavailable(settings.lang)}
-          panelRef={settingsRef}
-          onClose={closeSettings}
-        />
+    if (el) el.scrollTop = empty && !waitingId && !privacy ? 0 : el.scrollHeight;
+  }, [view, empty, waitingId, newest, sending?.id, active?.id, active?.outcome, quiet, phase, privacy, prompts.length]);
+  // Going full screen moves the conversation to another frame, and the browser then forgets where it was read to. It's put back.
+  useEffect(() => {
+    const el = threadRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const place = { end: el.scrollHeight - el.scrollTop - el.clientHeight < 24, top: el.scrollTop };
+    const read = () => {
+      if (el.clientHeight === 0) return;
+      place.end = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+      place.top = el.scrollTop;
+    };
+    const sized = new ResizeObserver(() => {
+      if (el.clientHeight === 0) return;
+      el.scrollTop = place.end ? el.scrollHeight : place.top;
+    });
+    el.addEventListener("scroll", read, { passive: true });
+    sized.observe(el);
+    return () => {
+      el.removeEventListener("scroll", read);
+      sized.disconnect();
+    };
+  }, [view]);
+
+  // The card that waits sits where its own message is, so an answer asked for meanwhile is still the newest thing in the conversation.
+  const waitingCard = pending ? (
+    <ChangeCard
+      words={pending.words}
+      say={pending.say}
+      ops={changeOps}
+      described={describedChanges}
+      ticked={changeOps.map((_, i) => ticked[i] !== false)}
+      onTick={(i, on) => setTicked(Object.assign(changeOps.map((_, j) => ticked[j] !== false), { [i]: on }))}
+      dropped={pending.dropped}
+      approvedVersion={bridge.approved && !bridge.dirty}
+      comparing={comparing}
+      onCompare={setComparing}
+      onSheet={onSheet}
+      onApply={() => applyTurn(pending)}
+      onEdit={() => {
+        decide(pending, "discarded");
+        updateTurn(pending.id, { open: false, outcome: "discarded", message: "Changed the words." });
+        bridge.setPreview(null);
+        decided(false);
+        toTyping(pending.words);
+      }}
+      onDiscard={() => {
+        decide(pending, "discarded");
+        updateTurn(pending.id, { open: false, outcome: "discarded" });
+        bridge.setPreview(null);
+        decided(true);
+      }}
+      readOnly={bridge.readOnly}
+    />
+  ) : handoff && active ? (
+    <HandoffCard
+      words={active.words}
+      described={describeOp(handoff, ctx)}
+      action={handoff.kind === "divide" ? "Open the divide panel" : bridge.dirty ? "Save, then open the table" : "Open the table"}
+      why={handoff.kind === "divide" ? "The divide panel shows the dividing lines and every share's area before anything is kept. New corners stay on paper until they're pegged." : "Measurements go into the plan only through the Import step's table, where you check every value and confirm the units and grid."}
+      onOpen={() => {
+        updateTurn(active.id, { open: false, outcome: "handed_off" });
+        // The tool takes over: the conversation ends here.
+        if (session.live) stopLive();
+        decided(false);
+        if (handoff.kind === "divide") bridge.openDivide(handoff);
+        else bridge.openEntry(handoff);
+      }}
+      onDismiss={() => {
+        updateTurn(active.id, { open: false, outcome: "discarded" });
+        decided(true);
+      }}
+    />
+  ) : asking ? (
+    <QuestionCard
+      question={asking.question!}
+      onChoose={(c) => void run(c, "typed", true)}
+      onDismiss={() => {
+        updateTurn(asking.id, { open: false });
+        decided(true);
+      }}
+    />
   ) : null;
-  const stack = (
-    <>
-      {privacy ? (
-        <NoteCard
-          tone="info"
-          title="Before you talk"
-          actions={
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setSettings({ privacyNoted: true });
-                  setPrivacy(false);
-                  window.setTimeout(() => startRef.current(), 0);
-                }}
-                className={buttonClasses("primary", "sm")}
-              >
-                <MicrophoneIcon size={16} weight="bold" aria-hidden />
-                Start talking
-              </button>
-              <button type="button" onClick={() => (setPrivacy(false), input.current?.focus())} className={buttonClasses("ghost", "sm")}>
-                Type instead
-              </button>
-            </>
-          }
-        >
-          <p>
-            {availability.ok && availability.company ? `${availability.company} turns your speech into text in this browser.` : "This browser turns your speech into text on this device."} Farbaek gets only the text, never the sound, and keeps your instructions with the project so you can find them again.
-          </p>
-          <p>Nothing changes the plan until you apply it, and every value is shown for you to check first.</p>
-        </NoteCard>
-      ) : null}
+  const showWaiting = () => {
+    const el = threadRef.current;
+    const card = el?.querySelector("[data-waiting]");
+    if (el && card) el.scrollTop += card.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+  };
 
-      {pending && !showDrawer ? (
-        <ChangeCard
-          words={pending.words}
-          say={pending.say}
-          ops={changeOps}
-          described={describedChanges}
-          ticked={changeOps.map((_, i) => ticked[i] !== false)}
-          onTick={(i, on) => setTicked(Object.assign(changeOps.map((_, j) => ticked[j] !== false), { [i]: on }))}
-          dropped={pending.dropped}
-          approvedVersion={bridge.approved && !bridge.dirty}
-          comparing={comparing}
-          onCompare={setComparing}
-          onApply={() => applyTurn(pending)}
-          onEdit={() => {
-            decide(pending, "discarded");
-            updateTurn(pending.id, { open: false, outcome: "discarded", message: "Changed the words." });
-            bridge.setPreview(null);
-            decided(false);
-            toTyping(pending.words);
-          }}
-          onDiscard={() => {
-            decide(pending, "discarded");
-            updateTurn(pending.id, { open: false, outcome: "discarded" });
-            bridge.setPreview(null);
-            decided(true);
-          }}
-          readOnly={bridge.readOnly}
-        />
-      ) : null}
-
-      {!pending && handoff && !showDrawer ? (
-        <HandoffCard
-          words={active!.words}
-          described={describeOp(handoff, ctx)}
-          action={handoff.kind === "divide" ? "Open the divide panel" : bridge.dirty ? "Save, then open the table" : "Open the table"}
-          why={handoff.kind === "divide" ? "The divide panel shows the dividing lines and every share's area before anything is kept. New corners stay on paper until they're pegged." : "Measurements go into the plan only through the Import step's table, where you check every value and confirm the units and grid."}
-          onOpen={() => {
-            updateTurn(active!.id, { open: false, outcome: "handed_off" });
-            // The tool takes over: the conversation ends here.
-            if (session.live) stopLive();
-            decided(false);
-            if (handoff.kind === "divide") bridge.openDivide(handoff);
-            else bridge.openEntry(handoff);
-          }}
-          onDismiss={() => {
-            updateTurn(active!.id, { open: false, outcome: "discarded" });
-            decided(true);
-          }}
-        />
-      ) : null}
-
-      {!pending && !handoff && !showDrawer && active?.outcome === "asked" && active.question ? (
-        <QuestionCard
-          question={active.question}
-          onChoose={(c) => void run(c, "typed", true)}
-          onDismiss={() => {
-            updateTurn(active.id, { open: false });
-            decided(true);
-          }}
-        />
-      ) : null}
-
-      {layout === "bar" && !pending && !handoff && !showDrawer && (active?.outcome === "answered" || (active?.outcome === "done" && active.answers.length > 0)) ? (
-        <AnswerCard
-          words={active.words}
-          answers={active.answers}
-          onGo={(go) => bridge.goto(go.step, go.hash)}
-          onAct={act}
-          onDone={() => {
-            updateTurn(active.id, { open: false });
-            decided(true);
-          }}
-        />
-      ) : null}
-
-      {failCard && active ? (
-        <NoteCard
-          tone={session.failures >= 3 ? "attention" : "info"}
-          title={session.failures >= 3 ? "Try another way" : "Not done"}
-          actions={
-            <button
-              type="button"
-              onClick={() => {
-                updateTurn(active.id, { open: false });
-                decided(false);
-                toTyping(active.words);
-              }}
-              className={buttonClasses("secondary", "sm")}
-            >
-              Change the words
-            </button>
-          }
-        >
-          <p className="text-ink">{active.message}</p>
-          {active.dropped.length > 1 ? (
-            <ul className="grid list-disc gap-1 pl-5">
-              {active.dropped.slice(1, 6).map((d, i) => (
-                <li key={i}>
-                  {d.what}: {d.why}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {session.failures >= 3 ? <p>Typing the values in the Lots step or the Plan step&apos;s Sheet panel may be quicker for this one.</p> : null}
-        </NoteCard>
-      ) : null}
-
-      {showDrawer ? (
-        <TurnsDrawer
-          turns={turns}
-          earlier={earlier}
-          readOnly={Boolean(bridge.readOnly)}
-          onClose={() => setDrawer(false)}
-          onUseAgain={(w) => {
-            setDrawer(false);
-            toTyping(w);
-          }}
-          onTakeBack={takeBack}
-        />
-      ) : null}
-
-    </>
-  );
-  const bar = (
-      <div ref={barRef} className={layout === "panel" ? "w-full shrink-0 border-t border-line bg-surface" : "pointer-events-auto w-full max-w-2xl shrink-0 max-[18em]:!shrink-0 overflow-hidden rounded-[1.375rem] bg-surface/85 shadow-e2 ring-1 ring-line/80 backdrop-blur-xl"}>
-        {/* The command line: the mark, the words, then talk or send. */}
-        <div className="flex items-center gap-1 py-1 pl-2.5 pr-1 max-[18em]:!flex-nowrap">
-          {/* At the largest text sizes the words need the room; the quiet row still says what's happening. */}
-          <span className="contents max-[18em]:hidden">
-            <VoiceCore state={core} level={level} size="sm" />
-          </span>
-          <div className="min-w-0 flex-1 max-[18em]:!basis-0">
-            {listening ? (
-              <p aria-live="off" className="min-h-11 break-words px-1.5 py-2.5 text-base text-ink">
-                {session.interim || <span className="text-ink-3">Listening…</span>}
-              </p>
-            ) : (
-              <label className="block">
-                <span className="sr-only">Instruction for the plan</span>
-                <textarea
-                  ref={input}
-                  rows={1}
-                  value={text}
-                  maxLength={2000}
-                  onChange={(e) => onType(e.target.value)}
-                  onKeyDown={onKey}
-                  onFocus={keepWords}
-                  onPointerDown={keepWords}
-                  placeholder={availability.ok ? (settings.mode === "live" ? "Tap the microphone, or type" : "Hold the microphone, or type") : "Type an instruction"}
-                  className="block max-h-36 min-h-11 w-full resize-none bg-transparent px-1.5 py-2.5 text-base text-ink placeholder:text-ink-3 focus:outline-none [field-sizing:content]"
-                />
-              </label>
-            )}
-          </div>
-          {/* Send shows once there's something to send; the microphone is the bar's one dark control. */}
-          {text.trim() && !listening ? (
-            <button type="button" aria-label="Send" disabled={phase === "working"} onClick={() => void run(text, phase === "heard" ? "voice" : "typed")} className="inline-flex tap size-10 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent max-[18em]:!size-[44px] max-[18em]:!shrink-0 transition-[transform,background-color] duration-150 hover:bg-accent-strong active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 motion-safe:animate-[usage-in_160ms_cubic-bezier(0.16,1,0.3,1)_both]">
-              <PaperPlaneRightIcon size={16} weight="fill" aria-hidden />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            aria-label={availability.ok ? micLabel : `Talking is off: ${availability.reason}`}
-            aria-disabled={!availability.ok || undefined}
-            onPointerDown={(e) => {
-              if (e.button !== 0 || !availability.ok) return;
-              e.preventDefault();
-              micDown();
-            }}
-            onPointerUp={micUp}
-            onPointerCancel={micUp}
-            onPointerLeave={() => holding.current && micUp()}
-            onKeyDown={(e) => {
-              if ((e.key === "Enter" || e.key === " ") && !e.repeat && availability.ok) {
-                e.preventDefault();
-                if (listening) {
-                  if (session.live) stopLive();
-                  else speech.stop();
-                } else startListening();
-              }
-            }}
-            onContextMenu={(e) => e.preventDefault()}
-            className={`inline-flex tap size-10 shrink-0 touch-none select-none items-center justify-center rounded-full max-[18em]:!size-[44px] max-[18em]:!shrink-0 transition-[transform,background-color] duration-150 active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${listening ? "bg-accent text-on-accent shadow-e1" : availability.ok ? "bg-ink text-surface hover:bg-ink/90" : "bg-canvas-2 text-ink-3"}`}
-          >
-            {listening ? <StopIcon size={16} weight="fill" aria-hidden /> : availability.ok ? <MicrophoneIcon size={16} weight="fill" aria-hidden /> : <MicrophoneSlashIcon size={16} weight="bold" aria-hidden />}
-          </button>
-        </div>
-        {/* The quiet row: what's happening, or the voice mode; then undo, settings and earlier instructions. */}
-        <div className="flex min-h-11 items-center gap-2 border-t border-line/60 pb-1 pl-1.5 pr-1 max-[18em]:flex-wrap max-[18em]:justify-end">
-          {statusShown ? (
-            <p aria-hidden className="min-w-0 flex-1 px-1.5 py-1.5 text-xs leading-snug text-ink-2 max-[18em]:basis-full">
-              {status}
-            </p>
-          ) : (
-            <div role="radiogroup" aria-label="How you talk" onKeyDown={onModeKey} className="flex min-w-0 flex-1 items-center max-[18em]:basis-full">
-              {MODES.map(([m, label]) => (
-                <button
-                  key={m}
-                  type="button"
-                  role="radio"
-                  aria-checked={settings.mode === m}
-                  tabIndex={settings.mode === m ? 0 : -1}
-                  onClick={() => chooseMode(m)}
-                  className={`relative min-h-11 px-2.5 text-xs font-medium max-[18em]:!px-[8px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-accent ${settings.mode === m ? "text-ink" : "text-ink-3 hover:text-ink-2"}`}
-                >
-                  {label}
-                  {/* The chosen mode is marked by a short rule under its name, as well as its weight. */}
-                  <span aria-hidden className={`absolute inset-x-2.5 bottom-2 h-0.5 rounded-full transition-opacity duration-150 ${settings.mode === m ? "bg-ink opacity-100" : "opacity-0"}`} />
-                </button>
-              ))}
-            </div>
-          )}
-          {/* For screen readers, the status is always said here, whether or not the row shows it. */}
-          <p role="status" className="sr-only">
-            {status}
-          </p>
-          {lastUndoable && !bridge.readOnly ? (
-            <button type="button" aria-label="Undo the assistant's last change" title="Undo the assistant's last change" onClick={() => takeBack(lastUndoable)} className="inline-flex tap size-10 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 max-[18em]:!size-[44px] max-[18em]:!shrink-0 hover:bg-canvas-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-accent">
-              <ArrowCounterClockwiseIcon size={16} weight="bold" aria-hidden />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded={settingsOpen}
-            aria-label="Assistant settings"
-            title="Assistant settings"
-            onClick={(e) => (settingsOpen ? closeSettings(false) : openSettings(e.currentTarget))}
-            className="inline-flex tap size-10 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 max-[18em]:!size-[44px] max-[18em]:!shrink-0 hover:bg-canvas-2 hover:text-ink aria-expanded:text-ink focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            <SlidersHorizontalIcon size={16} weight="bold" aria-hidden />
-          </button>
-          {/* Beside the sheet the conversation itself is the list of earlier instructions. */}
-          {layout === "bar" ? (
-          <button
-            type="button"
-            aria-expanded={showDrawer}
-            aria-label="Earlier instructions"
-            title="Earlier instructions"
-            onClick={() => {
-              if (!showDrawer) setDrawerAt(Date.now());
-              setDrawer(!showDrawer);
-            }}
-            className="inline-flex tap size-10 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 max-[18em]:!size-[44px] max-[18em]:!shrink-0 hover:bg-canvas-2 hover:text-ink aria-expanded:text-ink focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            <ClockCounterClockwiseIcon size={16} weight="bold" aria-hidden />
-          </button>
-          ) : null}
-        </div>
-      </div>
-  );
-  // One thing the assistant brings up, above the bar, when nothing else is there.
-  const first = prompts[0];
-  const promptNode = layout === "bar" && quiet && !active?.open && first ? <PromptCard prompt={first} onChoose={(c) => choose(first, c)} onClose={() => a.dismiss(first.id)} /> : null;
-
-  if (layout === "panel") {
-    const waitingId = active?.open && (pending || handoff || active.outcome === "asked") ? active.id : null;
-    return (
-      <section aria-label="Assistant" className="flex h-[min(46rem,calc(100dvh-10.5rem))] min-h-[24rem] flex-col overflow-hidden rounded-md bg-canvas-2 ring-1 ring-line">
-        <div ref={threadRef} role="log" aria-label="The conversation" tabIndex={0} className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto overscroll-contain p-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent">
-          {turns.length === 0 ? (
-            <div className="grid gap-2 text-sm text-ink-2">
-              <p className="font-medium text-ink">Ask about this plan, or say what to change.</p>
-              <p>A change to how the sheet looks is made at once and can be undone. Anything the plan says is shown to you first. Every figure comes from the survey engine: the assistant never writes a measurement of its own and never moves a surveyed point.</p>
-              <div className="flex flex-wrap gap-2 pt-1">
-                {[...STARTERS, ...(bridge.plan.transfer ? ([["Against the old plan", NEXT_WORDS.oldPlan]] as [string, string][]) : [])].map(([label, words]) => (
-                  <button key={label} type="button" onClick={() => void run(words, "typed")} className={buttonClasses("secondary", "sm")}>
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
-          <CardFrame.Provider value="inline">
-            <Thread turns={turns} earlier={earlier} waitingId={waitingId} readOnly={Boolean(bridge.readOnly)} onUseAgain={toTyping} onTakeBack={takeBack} onGo={(go) => bridge.goto(go.step, go.hash)} onAct={act} />
-            {stack}
-            {quiet ? prompts.map((p) => <PromptCard key={p.id} prompt={p} onChoose={(c) => choose(p, c)} onClose={() => a.dismiss(p.id)} />) : null}
-          </CardFrame.Provider>
-        </div>
-        <div className="relative shrink-0">
-          {settingsNode ? <div className="absolute inset-x-2 bottom-full z-10 mb-2 max-h-[60vh] overflow-y-auto rounded-md">{settingsNode}</div> : null}
-          {bar}
-        </div>
-      </section>
-    );
-  }
+  const iconButton =
+    "inline-flex tap size-10 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 max-[18em]:!size-[44px] hover:bg-canvas-2 hover:text-ink aria-expanded:bg-canvas-2 aria-expanded:text-ink focus-visible:outline-2 focus-visible:outline-accent";
+  const picked = bridge.selection.length;
 
   return (
-    <div data-hide-for-keyboard className="pointer-events-none fixed inset-x-0 bottom-[var(--tab-bar)] z-30 flex max-h-[calc(100dvh-var(--tab-bar)-4.5rem)] flex-col items-center gap-2 px-3 pb-3 lg:absolute lg:bottom-0 lg:max-h-full lg:px-4 lg:pb-4">
-      {/* Cards stack above the bar and scroll as one when the screen is short; they never reach the page's header. A card is
-          something the person asked for and puts away, so it is marked as an overlay: the audit's limit on what stays pinned
-          over a phone's page (a third of it) is for the bar underneath, which is always there (stage 355). */}
-      <div data-overlay className="pointer-events-none flex min-h-0 w-full flex-col items-center gap-2 overflow-y-auto overscroll-contain">
-        {stack}
-        {promptNode}
-        {settingsNode}
+    <section aria-label="Assistant" className={`flex flex-col overflow-hidden rounded-md bg-canvas-2 ring-1 ring-line ${className}`}>
+      <header className="flex shrink-0 items-center gap-2 border-b border-line bg-surface py-1.5 pl-3.5 pr-1.5 max-[18em]:flex-wrap">
+        <VoiceCore state={core} level={level} size="sm" />
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-medium leading-tight text-ink">Assistant</h3>
+          <p role="status" className="truncate text-xs text-ink-3">
+            {now}
+          </p>
+        </div>
+        {lastUndoable && !bridge.readOnly ? (
+          <button type="button" aria-label="Undo the assistant's last change" title="Undo the assistant's last change" onClick={() => takeBack(lastUndoable)} className={iconButton}>
+            <ArrowCounterClockwiseIcon size={16} weight="bold" aria-hidden />
+          </button>
+        ) : null}
+        {empty ? null : (
+          <button
+            type="button"
+            aria-label="New conversation"
+            title="New conversation"
+            onClick={() => {
+              setView("talk");
+              a.startNew(bridge.projectId);
+              setNotice(null);
+              input.current?.focus({ preventScroll: true });
+            }}
+            className={iconButton}
+          >
+            <NotePencilIcon size={16} weight="bold" aria-hidden />
+          </button>
+        )}
+        <button type="button" aria-expanded={view === "settings"} aria-label="Assistant settings" title="Assistant settings" onClick={(e) => (view === "settings" ? closeView(false) : openView("settings", e.currentTarget))} className={iconButton}>
+          {view === "settings" ? <XIcon size={16} weight="bold" aria-hidden /> : <SlidersHorizontalIcon size={16} weight="bold" aria-hidden />}
+        </button>
+      </header>
+
+      {view === "talk" ? null : (
+        <div data-assist-view className="relative min-h-0 flex-1 overflow-y-auto p-3">
+          {view === "ready" ? (
+            <ReadyMessages groups={ready} kept={settings.kept} panelRef={viewRef} onSend={(words) => void run(words, "typed")} onFinish={toTyping} onDrop={toggleKept} onClose={closeView} />
+          ) : (
+            <SettingsPanel
+              costNote={bridge.aiCost}
+              settings={settings}
+              setSettings={(change) => {
+                if (change.speak === false) voice.cancel();
+                // Changing how it hears drops what was being heard, so the next listen uses the new choice.
+                if ("onDeviceTag" in change && latest.current.listening) cancelAll();
+                setSettings(change);
+              }}
+              lang={settings.lang}
+              family={family}
+              languageNote={(id) => {
+                const l = LANGUAGES.find((x) => x.id === id)!;
+                const ok = voiceAvailability(id, family, speech.supported === true, id === "en" ? settings.onDeviceTag : null);
+                return !l.enabled ? "Later" : ok.ok ? (ok.where === "device" ? "Heard on this device" : `Heard by ${ok.company ?? "the browser"}`) : "Type only here";
+              }}
+              speakUnavailable={voice.unavailable(settings.lang)}
+              panelRef={viewRef}
+              onClose={closeView}
+            />
+          )}
+        </div>
+      )}
+
+      <div ref={threadRef} role="log" aria-label="The conversation" tabIndex={0} hidden={view !== "talk"} className="relative grid min-h-0 flex-1 content-start gap-4 overflow-y-auto p-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent">
+        {putAway ? (
+          <div>
+            <button type="button" onClick={() => a.showAway(bridge.projectId)} className={buttonClasses("ghost", "sm", "!px-2.5 text-xs")}>
+              Show earlier messages
+            </button>
+          </div>
+        ) : null}
+        {empty ? (
+          <div className="grid gap-2 text-sm text-ink-2">
+            <p className="font-medium text-ink">Ask about this plan, or say what to change.</p>
+            <p>How the sheet looks changes at once, and you can undo it. What the plan says is shown to you first. Every figure comes from the survey engine, and no surveyed point is ever moved.</p>
+            {bridge.aiOff ? <p>{bridge.aiOff} The ready messages still work.</p> : null}
+            <div className="flex flex-wrap gap-2 pt-1">
+              {[...STARTERS, ...(bridge.plan.transfer ? ([["Against the old plan", NEXT_WORDS.oldPlan]] as [string, string][]) : [])].map(([label, words]) => (
+                <button key={label} type="button" onClick={() => void run(words, "typed")} className={buttonClasses("secondary", "sm")}>
+                  {label}
+                </button>
+              ))}
+              <button type="button" onClick={(e) => openView("ready", e.currentTarget)} className={buttonClasses("ghost", "sm")}>
+                <PlusIcon size={14} weight="bold" aria-hidden />
+                More ready messages
+              </button>
+            </div>
+          </div>
+        ) : null}
+        <Thread
+          turns={shownTurns}
+          earlier={shownEarlier}
+          sending={sending}
+          waitingId={waitingId}
+          waitingCard={waitingCard}
+          readOnly={Boolean(bridge.readOnly)}
+          said={{ onEdit: toTyping, onSendAgain: (words) => void run(words, "typed"), isKept, onKeep: toggleKept }}
+          reading={reading}
+          canRead={(t) => voice.unavailable(readLang(t)) === null}
+          onRead={readAloud}
+          onTakeBack={takeBack}
+          onSheet={onSheet}
+          onGo={(go) => bridge.goto(go.step, go.hash)}
+          onAct={act}
+        />
+
+        {privacy ? (
+          <NoteCard
+            tone="info"
+            title="Before you talk"
+            actions={
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettings({ privacyNoted: true });
+                    setPrivacy(false);
+                    window.setTimeout(() => startRef.current(), 0);
+                  }}
+                  className={buttonClasses("primary", "sm")}
+                >
+                  <MicrophoneIcon size={16} weight="bold" aria-hidden />
+                  Start talking
+                </button>
+                <button type="button" onClick={() => (setPrivacy(false), input.current?.focus())} className={buttonClasses("ghost", "sm")}>
+                  Type instead
+                </button>
+              </>
+            }
+          >
+            <p>
+              {availability.ok && availability.company ? `${availability.company} turns your speech into text in this browser.` : "This browser turns your speech into text on this device."} Farbaek gets only the text, never the sound, and keeps your instructions with the project so you can find them again.
+            </p>
+            <p>Nothing changes the plan until you apply it, and every value is shown for you to check first.</p>
+          </NoteCard>
+        ) : null}
+
+        {quiet ? prompts.map((p) => <PromptCard key={p.id} prompt={p} onChoose={(c) => choose(p, c)} onClose={() => a.dismiss(p.id)} />) : null}
       </div>
 
-      {bar}
-    </div>
+      {waitingId && waitingId !== newest && view === "talk" ? (
+        <p className="flex shrink-0 items-center gap-2 border-t border-line bg-surface py-0.5 pl-4 pr-1.5 text-xs text-ink-2">
+          <span className="min-w-0 flex-1">{asking ? "A question still waits for your answer." : "A change still waits for you."}</span>
+          <button type="button" onClick={showWaiting} className={buttonClasses("ghost", "sm", "!px-2.5 text-xs")}>
+            Show it
+          </button>
+        </p>
+      ) : null}
+      {/* What is picked on the sheet goes with the message: "these points" are these. */}
+      {picked > 0 ? (
+        <p className="flex shrink-0 items-center gap-2 border-t border-line bg-surface py-0.5 pl-4 pr-1.5 text-xs text-ink-2">
+          <span className="min-w-0 flex-1">
+            {picked === 1 ? "1 thing is picked on the sheet: “this” in your message means it." : `${picked} things are picked on the sheet: “these” in your message means them.`}
+          </span>
+          <button type="button" onClick={bridge.clearSelection} className={buttonClasses("ghost", "sm", "!px-2.5 text-xs")}>
+            Clear
+          </button>
+        </p>
+      ) : null}
+      <MessageBox
+        input={input}
+        text={text}
+        onText={onType}
+        onKey={onKey}
+        onTouchWords={keepWords}
+        enterSends={settings.enterSends}
+        working={working}
+        onSend={() => (listening ? (session.live ? stopLive() : speech.stop()) : send())}
+        onStop={() => {
+          cancelAll();
+          window.setTimeout(() => input.current?.focus({ preventScroll: true }), 0);
+        }}
+        hint={hint}
+        ready={{ open: view === "ready", toggle: (from) => (view === "ready" ? closeView(false) : openView("ready", from)) }}
+        voice={{
+          listening,
+          live: session.live,
+          interim: session.interim,
+          mode: settings.mode,
+          setMode: chooseMode,
+          off: availability.ok ? null : availability.reason,
+          whyOff: () => setNotice(availability.ok ? null : availability.reason),
+          down: micDown,
+          up: micUp,
+          holding: () => holding.current,
+          press: () => {
+            if (listening) {
+              if (session.live) stopLive();
+              else speech.stop();
+            } else startListening();
+          },
+        }}
+      />
+    </section>
   );
 }

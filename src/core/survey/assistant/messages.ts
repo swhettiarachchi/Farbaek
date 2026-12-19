@@ -1,0 +1,104 @@
+/**
+ * Ready messages for the drafting assistant (stage 364, ADR 0372): what a surveyor can press instead of typing, and the ones they keep.
+ *
+ * A message marked `send` goes at once, and every one of them is read by the local rules, so it works with the AI off (messages.test.ts
+ * reads each). One marked `finish` is put in the message box for the surveyor to finish, because the value in it is theirs: nothing
+ * here ever holds a measurement, a name or a date. What is offered follows the plan as it is.
+ */
+import { isCopy, fieldText, NEXT_WORDS } from "./proactive";
+import type { SurveyDocument } from "../document";
+
+export interface ReadyMessage {
+  /** The words sent, or the start of them. */
+  words: string;
+  /** What the button says, where the words alone wouldn't read well. */
+  label: string;
+  how: "send" | "finish";
+}
+export interface ReadyGroup {
+  id: "ask" | "sheet" | "plan" | "finish";
+  title: string;
+  items: ReadyMessage[];
+}
+
+export interface ReadyInput {
+  doc: SurveyDocument;
+  /** An old plan was read into this plan. */
+  oldPlan: boolean;
+  approved: boolean;
+  readOnly: boolean;
+}
+
+const send = (label: string, words: string): ReadyMessage => ({ label, words, how: "send" });
+const finish = (label: string, words: string): ReadyMessage => ({ label, words, how: "finish" });
+
+/** The ready messages for the plan as it stands, by what they are for. A group with nothing in it is left out. */
+export function readyMessages({ doc, oldPlan, approved, readOnly }: ReadyInput): ReadyGroup[] {
+  const shown = (layer: keyof SurveyDocument["layers"]) => doc.layers[layer]?.visible !== false;
+  const ask: ReadyMessage[] = [
+    send("What's still needed?", NEXT_WORDS.approval),
+    send("Is it ready to print?", NEXT_WORDS.ready),
+    ...(oldPlan ? [send("What's missing from the old plan?", NEXT_WORDS.oldPlan)] : []),
+    send("What's the total area?", "what is the total area"),
+    ...(doc.lots.length > 1 ? [send("What are the lot areas?", "what are the lot areas")] : []),
+    send("Check the points", NEXT_WORDS.points),
+    send("What do the checks say?", "what do the checks say"),
+  ];
+  const sheet: ReadyMessage[] = [
+    send("Show the whole sheet", "show the whole sheet"),
+    shown("POINT_NUMBERS") ? send("Hide the point numbers", "hide the point numbers") : send("Show the point numbers", "show the point numbers"),
+    shown("DIMENSIONS") ? send("Hide the dimensions", "hide the dimensions") : send("Show the dimensions", "show the dimensions"),
+    ...(readOnly
+      ? []
+      : [
+          ...(doc.settings.paper === "A3" ? [send("A4 portrait", "A4 portrait")] : [send("A3 landscape", "A3 landscape")]),
+          ...(doc.settings.scale === null ? [] : [send("Automatic scale", "automatic scale")]),
+          finish("Scale 1 to …", "scale 1 to "),
+        ]),
+  ];
+  const plan: ReadyMessage[] = readOnly
+    ? []
+    : [
+        // Today's date is for a plan made now. A copy of an old plan carries the old plan's own date.
+        ...(!approved && !isCopy(doc) && fieldText(doc, "planDate") === "" ? [send("Add today's date", NEXT_WORDS.today)] : []),
+        finish("Plan number …", "plan number "),
+        finish("Village …", "village "),
+        finish("District …", "district "),
+        finish("Previous plan number …", "previous plan number "),
+        finish("North by …", "north by "),
+        finish("Add a note …", "add a note saying "),
+        finish("New lot from points …", "add lot "),
+        ...(doc.lots.length > 0 ? [finish("Divide the land into …", "divide the land into ")] : []),
+      ];
+  const end: ReadyMessage[] = [...(readOnly ? [] : [send("Save the plan", "save"), send("Undo the last step", "undo")]), send("What stops printing?", NEXT_WORDS.print)];
+  const groups: ReadyGroup[] = [
+    { id: "ask", title: "Ask about the plan", items: ask },
+    { id: "sheet", title: "Change how the sheet looks", items: sheet },
+    { id: "plan", title: "Fill in or change the plan", items: plan },
+    { id: "finish", title: "Finish", items: end },
+  ];
+  return groups.filter((g) => g.items.length > 0);
+}
+
+/** The surveyor's own messages, kept on their device: this many at most, each this long at most. */
+export const KEPT_MOST = 12;
+export const KEPT_LENGTH = 300;
+
+/** The kept messages with one more, the newest first; the same words are never kept twice. Null when the list is full. */
+export function keepMessage(kept: readonly string[], words: string): string[] | null {
+  const w = words.trim().slice(0, KEPT_LENGTH);
+  if (!w) return [...kept];
+  const rest = kept.filter((k) => k.toLowerCase() !== w.toLowerCase());
+  return rest.length >= KEPT_MOST ? null : [w, ...rest];
+}
+
+/** What was kept on the device, read back: words only, within the limits, whatever else is there. */
+export function readKept(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const x of v) {
+    const w = typeof x === "string" ? x.trim().slice(0, KEPT_LENGTH) : "";
+    if (w && out.length < KEPT_MOST && !out.some((k) => k.toLowerCase() === w.toLowerCase())) out.push(w);
+  }
+  return out;
+}

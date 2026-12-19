@@ -7,6 +7,7 @@ import {
   ArrowsOutIcon,
   CornersInIcon,
   XIcon,
+  ChatCenteredTextIcon,
   CheckCircleIcon,
   EyeIcon,
   EyeSlashIcon,
@@ -54,9 +55,10 @@ import { placeOnSheets } from "@/core/survey/sheet/field-points";
 import { boxPoint, drawingView, pinchView, scaleIn, sheetPoint, type Box, type View } from "@/core/survey/sheet/view-math";
 import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
 import { buttonClasses } from "@/components/ui/button";
+import { StatusGlyph } from "@/components/ui/status-badge";
 import { inputClasses } from "@/components/ui/field";
 import { useAssistant } from "./assistant/assistant-context";
-import { AssistantDock, type EditorBridge } from "./assistant/assistant-dock";
+import { AssistantPanel, type EditorBridge } from "./assistant/assistant-panel";
 import { handoffKey } from "./assistant/handoff";
 import { CodesPanel, SheetFields, describeSelection, type SurveyorOption } from "./plan-panels";
 import { SheetSvg } from "./sheet-svg";
@@ -132,8 +134,8 @@ export function PlanEditor(props: PlanEditorProps) {
   const [baseVersion, setBaseVersion] = useState(props.baseVersion);
   // A plan with its field points shown opens on the Points tab (stage 344), as does a link to one point.
   const [tab, setTab] = useState<Tab>(props.focusPoint || props.initialDocument.fieldPoints?.shown ? "points" : "sheet");
-  // The column beside the sheet (stage 363, ADR 0371): where the editor has room for one, it holds the assistant's conversation or the
-  // plan's tools, as the surveyor last chose. The room is measured, since the layout below is a container query and not a screen size.
+  // The area beside the sheet, or under it where the editor has no room for a column (stage 364, ADR 0372): the assistant's conversation
+  // or the plan's tools, as the surveyor last chose. The room is measured, since the layout below is a container query and not a screen size.
   const assistant = useAssistant();
   const rootRef = useRef<HTMLDivElement>(null);
   const [roomy, setRoomy] = useState(false);
@@ -144,8 +146,9 @@ export function PlanEditor(props: PlanEditorProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // One assistant, wherever it sits. It is drawn into a holder of its own, and the holder is moved between the foot of the sheet and
-  // the column beside it: a conversation in flight, or one being listened to, must not end because the window got wider.
+  // One assistant, wherever it sits. It is drawn into a holder of its own, and the holder is moved between the editor's two frames (the
+  // page and full screen): a conversation in flight, or one being listened to, must not end because the sheet went full screen. While
+  // the plan's tools are shown it stays mounted, out of sight.
   const onClient = useSyncExternalStore(noSubscribe, () => true, () => false);
   const [assistHolder] = useState<HTMLDivElement | null>(() => {
     if (typeof document === "undefined") return null;
@@ -153,10 +156,12 @@ export function PlanEditor(props: PlanEditorProps) {
     el.style.display = "contents";
     return el;
   });
-  const barSlot = useRef<HTMLDivElement>(null);
   const sideSlot = useRef<HTMLDivElement>(null);
-  // Asking for a selection's details shows the tools for now, without changing what the column opens with next time.
-  const [sideNow, setSideNow] = useState<"assistant" | "tools" | null>(null);
+  // Asking for a selection's details shows the tools for now, without changing what the area opens with next time. A link to a point
+  // opens on the tools, where that point is.
+  const [sideNow, setSideNow] = useState<"assistant" | "tools" | null>(props.focusPoint ? "tools" : null);
+  // In full screen the conversation is put away until it's asked for, so the sheet has the screen.
+  const [fullAssist, setFullAssist] = useState(false);
   const [selected, setSelected] = useState<string | null>(props.focusPoint ? `pt:${props.focusPoint}` : null);
   // Choosing the surveyed point to use in a place on the plan (stage 344): tapped on the drawing or typed. Null when not choosing.
   const [picking, setPicking] = useState<{ target: ReconnectTarget; from: string } | null>(null);
@@ -454,7 +459,8 @@ export function PlanEditor(props: PlanEditorProps) {
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+    // Full screen draws the sheet in another element, which is then the one measured.
+  }, [full]);
 
   const zoomAt = useCallback(
     (factor: number, cx?: number, cy?: number) => {
@@ -563,7 +569,7 @@ export function PlanEditor(props: PlanEditorProps) {
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
-  }, [toSheet, zoomAt]);
+  }, [toSheet, zoomAt, full]);
 
   // Stable while the layers and the right to edit stay the same, so the memoised drawing keeps its move cursors without redrawing.
   const layers = doc.layers;
@@ -950,6 +956,10 @@ export function PlanEditor(props: PlanEditorProps) {
       }
       return can;
     },
+    clearSelection: () => {
+      setSelected(null);
+      setPicked([]);
+    },
     setMarks,
     save: () => save(),
     openDivide: (op) => handOver({ kind: "divide", op }, "boundary"),
@@ -959,18 +969,43 @@ export function PlanEditor(props: PlanEditorProps) {
     checksOf: (document) =>
       buildPlan({ points: props.points, corrections: props.corrections, document, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: props.surveyors.find((s) => s.userId === document.surveyorUserId) ?? null, approval: null, pointsFromOldPlan: props.pointsFromOldPlan === true }).findings,
   };
-  const side = sideNow ?? assistant?.settings.side ?? "tools";
-  const canSitBeside = roomy && !full && props.assistantAiOff !== undefined && assistant !== null;
-  const assistBeside = canSitBeside && side === "assistant";
+  const hasAssistant = props.assistantAiOff !== undefined && assistant !== null;
+  const side = hasAssistant ? (sideNow ?? assistant.settings.side) : "tools";
+  const assistShown = hasAssistant && (full ? fullAssist : side === "assistant");
+  // Something of the assistant's waits for the surveyor, or it's listening: said wherever the conversation is out of sight.
+  const assistWaits = hasAssistant && assistant.turns.some((t) => t.open && (t.outcome === "suggested" || t.outcome === "asked"));
+  const assistSays = !hasAssistant ? null : assistant.session.phase === "listening" ? "listening" : assistWaits ? "your turn" : null;
   // After every draw the holder is put where the assistant sits now. Moving the holder moves what is in it, and ends nothing.
   useLayoutEffect(() => {
-    if (!assistHolder) return;
-    const slot = (assistBeside ? sideSlot.current : null) ?? barSlot.current;
-    if (slot && assistHolder.parentElement !== slot) slot.appendChild(assistHolder);
+    const slot = sideSlot.current;
+    if (assistHolder && slot && assistHolder.parentElement !== slot) slot.appendChild(assistHolder);
   });
+  const calm = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  /** The assistant brought forward, and into view where it's under the sheet; ready to type into when asked. */
+  const bringAssistant = (write: boolean) => {
+    if (full) setFullAssist(true);
+    else setSideNow("assistant");
+    window.requestAnimationFrame(() => {
+      const slot = sideSlot.current;
+      if (!slot) return;
+      if (!full && !roomy) slot.scrollIntoView({ block: "end", behavior: calm() ? "auto" : "smooth" });
+      if (write) slot.querySelector<HTMLElement>("[data-assist-input]")?.focus({ preventScroll: true });
+    });
+  };
   // The same place in both of the editor's frames, under one key, so going full screen doesn't start it afresh either.
   const assistantNode =
-    onClient && assistHolder && props.assistantAiOff !== undefined ? createPortal(<AssistantDock bridge={bridge} layout={assistBeside ? "panel" : "bar"} />, assistHolder, "assistant") : null;
+    onClient && assistHolder && hasAssistant
+      ? createPortal(
+          <AssistantPanel
+            bridge={bridge}
+            className={full ? "absolute inset-0" : "relative max-h-[min(38rem,calc(100svh-16rem))] min-h-[24rem] @4xl:absolute @4xl:inset-0 @4xl:max-h-none @4xl:min-h-0"}
+            onBring={() => assistShown || bringAssistant(false)}
+            onSheet={full || roomy ? null : () => svgWrap.current?.scrollIntoView({ block: "center", behavior: calm() ? "auto" : "smooth" })}
+          />,
+          assistHolder,
+          "assistant",
+        )
+      : null;
 
   /** A corner or a line's point dropped: onto a surveyed point it becomes that point; anywhere else, nothing changes, and that's said. */
   const dropVertex = (d: { owner: "lot" | "feature"; id: string; index: number }, snap: { id: string } | null) => {
@@ -1114,8 +1149,33 @@ export function PlanEditor(props: PlanEditorProps) {
         <MapPinSimpleIcon size={16} weight="bold" aria-hidden />
       </button>
       <span className="contents lg:hidden">
-        <ToolButton label={full ? "Leave full screen" : "Draw full screen"} onClick={() => setFull((f) => !f)} icon={full ? <CornersInIcon size={16} weight="bold" aria-hidden /> : <ArrowsOutIcon size={16} weight="bold" aria-hidden />} />
+        <ToolButton
+          label={full ? "Leave full screen" : "Draw full screen"}
+          onClick={() => {
+            setFullAssist(false);
+            setFull((f) => !f);
+          }}
+          icon={full ? <CornersInIcon size={16} weight="bold" aria-hidden /> : <ArrowsOutIcon size={16} weight="bold" aria-hidden />}
+        />
       </span>
+      {/* Where the conversation isn't beside the sheet, one press goes to it, and says when something there waits. */}
+      {hasAssistant && (full || !roomy) ? (
+        <button
+          type="button"
+          aria-pressed={full ? fullAssist : undefined}
+          aria-label={assistSays && !assistShown ? `Assistant: ${assistSays}` : "Assistant"}
+          title="Assistant"
+          onClick={() => (full && fullAssist ? setFullAssist(false) : bringAssistant(true))}
+          className={buttonClasses(full && fullAssist ? "primary" : "secondary", "icon", "relative")}
+        >
+          <ChatCenteredTextIcon size={16} weight="bold" aria-hidden />
+          {assistWaits ? (
+            <span aria-hidden className="absolute -right-0.5 -top-0.5 rounded-full bg-surface">
+              <StatusGlyph status="approval" size={14} />
+            </span>
+          ) : null}
+        </button>
+      ) : null}
       <div className="ml-auto flex min-w-0 items-center gap-2">
         {printPlan}
         {props.readOnly ? (
@@ -1151,7 +1211,7 @@ export function PlanEditor(props: PlanEditorProps) {
   );
 
   const canvas = (
-    <div className={full ? "relative min-h-0 flex-1" : "relative"}>
+    <div className={full ? "relative min-h-0 min-w-0 flex-1" : "relative"}>
       <div
         ref={svgWrap}
         tabIndex={0}
@@ -1189,7 +1249,17 @@ export function PlanEditor(props: PlanEditorProps) {
         ) : null}
         {/* One place over the sheet for what it says about itself: the change being looked at, or on a narrow screen what was tapped. */}
         <div className="pointer-events-none absolute inset-x-2 top-2 flex flex-col items-start gap-2 sm:inset-x-3 sm:top-3">
-          {preview?.ok ? <span className="rounded-full bg-surface/90 px-3 py-1 text-xs font-medium text-ink shadow-e1 ring-1 ring-line">Showing the change before it&apos;s applied</span> : null}
+          {preview?.ok ? (
+            <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full bg-surface/95 py-0.5 pl-3 pr-0.5 text-xs font-medium text-ink shadow-e1 ring-1 ring-line">
+              <span className={`min-w-0 ${hasAssistant && !(assistShown && (full || roomy)) ? "" : "py-1.5 pr-2.5"}`}>Showing the change before it&apos;s applied</span>
+              {/* Where the card that asks about it is out of sight, the way to it. */}
+              {hasAssistant && !(assistShown && (full || roomy)) ? (
+                <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => bringAssistant(false)} className={buttonClasses("secondary", "sm", "shrink-0 !px-3 text-xs")}>
+                  Check it
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {narrow && selection && !preview?.ok ? (
             <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-md bg-surface/95 py-1.5 pl-3 pr-1.5 shadow-e2 ring-1 ring-line">
               <span className="min-w-0">
@@ -1216,8 +1286,6 @@ export function PlanEditor(props: PlanEditorProps) {
           {several ? <span className="rounded-full bg-surface/90 px-3 py-1 text-xs font-medium text-ink shadow-e1 ring-1 ring-line">{picked.length > 1 ? `${picked.length} picked, in order. Tap again to take one out.` : "Tap points in order to pick them."}</span> : null}
         </div>
       </div>
-      {/* Over the foot of the sheet, unless the conversation has the column beside it: where the one assistant is put then. */}
-      {props.assistantAiOff !== undefined ? <div ref={barSlot} className="contents" /> : null}
     </div>
   );
 
@@ -1447,23 +1515,39 @@ export function PlanEditor(props: PlanEditorProps) {
   ) : null;
 
   if (full) {
-    // Full screen: the tools, any message and the sheet, over everything, with the assistant at the bottom (no tab bar to sit above).
+    // Full screen: the tools, any message and the sheet, over everything, with the assistant beside it or under it when it's asked for.
     return (
-      <div className="fixed inset-0 z-50 flex flex-col gap-2 bg-canvas px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-[max(0.5rem,env(safe-area-inset-top))] [--tab-bar:0px]">
+      <div ref={rootRef} className="@container fixed inset-0 z-50 flex flex-col gap-2 bg-canvas px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-[max(0.5rem,env(safe-area-inset-top))] [--tab-bar:0px]">
         {toolbar}
         {drawBar}
         {pickBar}
         {placeBar}
         {note}
-        {canvas}
+        <div className="flex min-h-0 flex-1 flex-col gap-2 landscape:flex-row">
+          {canvas}
+          {hasAssistant ? <div ref={sideSlot} hidden={!assistShown} className="relative shrink-0 basis-[55%] landscape:basis-[min(22rem,46%)]" /> : null}
+        </div>
         {assistantNode}
       </div>
     );
   }
 
+  /** The conversation or the plan's tools: one switch above the area, which stays where it is whichever is shown. */
+  const onSwitchKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault();
+    showSide(side === "assistant" ? "tools" : "assistant");
+    const group = e.currentTarget;
+    window.setTimeout(() => group.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus(), 0);
+  };
+  const showSide = (s: "assistant" | "tools") => {
+    setSideNow(null);
+    assistant?.setSettings({ side: s });
+  };
+
   return (
     // The panel sits beside the sheet only when the editor itself has room for both (a container query), not at a fixed screen size.
-    <div ref={rootRef} className={`@container grid gap-3 ${props.assistantAiOff !== undefined ? "pb-[calc(var(--assist-bar,10rem)+2rem)] lg:pb-0" : ""}`}>
+    <div ref={rootRef} className="@container grid gap-3">
       {toolbar}
       {drawBar}
       {pickBar}
@@ -1477,26 +1561,26 @@ export function PlanEditor(props: PlanEditorProps) {
             {printStops.length > 0 ? stopsWords(printStops.length) : "Labels move on paper only: no coordinate changes."}
           </p>
         </div>
-        {canSitBeside && assistant ? (
-          <div className={`grid min-w-0 content-start gap-3 ${assistBeside ? "@4xl:sticky @4xl:top-16 @4xl:self-start" : ""}`}>
-            <div role="radiogroup" aria-label="Beside the sheet" className="inline-flex w-full rounded-full bg-canvas-2 p-1 ring-1 ring-line">
+        {hasAssistant ? (
+          // Beside the sheet the conversation is exactly as tall as the sheet; under it, as tall as a screen has room for.
+          <div className="flex min-w-0 flex-col gap-3">
+            <div role="radiogroup" aria-label="Assistant or plan tools" onKeyDown={onSwitchKey} className="inline-flex w-full shrink-0 rounded-full bg-canvas-2 p-1 ring-1 ring-line">
               {(["assistant", "tools"] as const).map((s) => (
                 <button
                   key={s}
                   type="button"
                   role="radio"
                   aria-checked={side === s}
-                  onClick={() => {
-                    setSideNow(null);
-                    assistant.setSettings({ side: s });
-                  }}
+                  tabIndex={side === s ? 0 : -1}
+                  onClick={() => showSide(s)}
                   className={`tap min-h-10 min-w-0 flex-1 whitespace-nowrap rounded-full px-3 text-sm font-medium transition-colors duration-150 ${side === s ? "bg-surface text-ink shadow-e1" : "text-ink-2 hover:text-ink"}`}
                 >
-                  {s === "assistant" ? "Assistant" : "Plan tools"}
+                  {s === "tools" ? "Plan tools" : assistSays && !assistShown ? `Assistant: ${assistSays}` : "Assistant"}
                 </button>
               ))}
             </div>
-            {assistBeside ? <div ref={sideSlot} className="contents" /> : panels}
+            <div ref={sideSlot} hidden={!assistShown} className="min-h-[24rem] @4xl:relative @4xl:min-h-[28rem] @4xl:flex-1" />
+            {assistShown ? null : panels}
           </div>
         ) : (
           panels

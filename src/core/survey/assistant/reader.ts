@@ -11,6 +11,7 @@
  */
 import type { LayerId } from "../document";
 import type { AssistField, AssistOp, AssistOutput } from "./ops";
+import { looseQuestion } from "./questions";
 
 export type Control = "apply" | "discard" | "stop" | "save" | "readback" | "goto";
 export const STEP_IDS = ["import", "points", "draft", "boundary", "plan", "check", "export", "history", "settings"] as const;
@@ -103,7 +104,11 @@ export function readCommand(original: string): ReadResult {
   // Dictated measurements first: their commas and "then"s belong to the field book, not to separate instructions.
   const measured = readMeasurements(original, t);
   if (measured) return measured;
-  return readClauses(original) ?? readOne(original);
+  const exact = readClauses(original) ?? readOne(original);
+  if (exact) return exact;
+  // A question about the whole plan in other words, or misspelt (stage 364). It only ever answers; nothing on the plan changes.
+  const topic = looseQuestion(original);
+  return topic ? out([{ op: "answer", topic, target: "" }]) : null;
 }
 
 /**
