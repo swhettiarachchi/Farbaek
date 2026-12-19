@@ -168,7 +168,7 @@ export function NeedsYou({ doc, points, findings, base, projectId, baseVersion, 
           <div className="grid gap-5">
             {readOnly ? <p className="text-sm text-ink-3">{readOnly}</p> : null}
             <p className="hidden text-sm text-ink-2 lg:block">
-              Only {open === 1 ? "this needs" : `these ${open} need`} you. {list.fix.length > 0 ? "Fix what must be fixed first: the plan can't be exported until then." : ""}
+              Only {open === 1 ? "this needs" : `these ${open} need`} you. {list.fix.length > 0 ? "Fix what must be fixed first: a print is marked “Not finished” until then." : ""}
             </p>
             {list.fix.length > 0 ? (
               <section aria-label="Must fix" className="grid gap-2">

@@ -154,7 +154,7 @@ describe("questions about the plan", () => {
 
   it("says what's missing by what it is, not just how many", () => {
     const a = ask("can I approve it");
-    expect(a.rows).toContainEqual(["Stops approval", "No surveyor is responsible for this plan yet."]);
+    expect(a.rows).toContainEqual(["Holds approval", "No surveyor is responsible for this plan yet."]);
     expect(a.speak).toMatch(/^(One thing is|[a-z]+ things are) still needed/);
     expect(ask("what scale is it").title).toBe("The scale");
   });

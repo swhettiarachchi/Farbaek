@@ -11,20 +11,20 @@ Every check produces a **finding** ([`qc.ts`](../../src/core/survey/qc.ts)): a c
 | `warning` | Worth a look; may be fine | `attention`, "Needs a look" |
 | `information` | For the record | `info`, "Info" |
 
-Findings are sorted in that order (`SEVERITY_ORDER`). Each card shows the badge, the code in mono, the message, the detail, the action and "Stops <the plan, export, approval> until it is resolved." when it blocks something. With no findings the step says "No findings. Checks passing is not certification: the surveyor still reviews and signs the plan."
+Findings are sorted in that order (`SEVERITY_ORDER`). Each card shows the badge, the code in mono, the message, the detail, the action and, when it blocks something, what it holds in words (`holdsText`: 'Until it's resolved, a print is marked "Not finished" and approval waits.', or "Holds approval until it's resolved."). With no findings the step says "No findings. Checks passing is not certification: the surveyor still reviews and signs the plan."
 
 ## What a block does
 
 | Blocks | Enforced by |
 | --- | --- |
-| `export` | The export route answers 409 for a PDF or DXF while any such finding stands, listing each message and action. The GeoJSON is held back only by the findings that concern the coordinates or the parcel (`blocksData`, below), and the Export step hides its link while there are any. The CSV, which is the points exactly as imported, stays available |
+| `export` | The plan's PDF is made only as a copy with "NOT FINISHED" on every page (ADR 0378). The export route answers 409 for a DXF or SVG, and for a PDF that didn't ask for that copy, while any such finding stands, listing each message and action. The GeoJSON is held back only by the findings that concern the coordinates or the parcel (`blocksData`, below), and the Export step hides its link while there are any. The CSV, which is the points exactly as imported, stays available |
 | `approval` | `approveSurveyAction` recomputes the plan and refuses with every blocking message. The approve form is disabled with the first one |
 | `plan` | Recorded on the finding and shown in its card. Nothing else reads it yet |
 
 `buildPlan` in [`view.ts`](../../src/core/survey/view.ts) gathers the findings from `checkSurvey` and from the sheet composer, and returns:
 - `blocksExport`: every finding that blocks export;
 - `blocksData`: the export blockers that concern the coordinates or the parcel itself, not the printed sheet: those whose target isn't `sheet` or `field`, except `BOUNDARY_NOT_SET` (a GeoJSON of the points alone is still useful before a boundary is chosen);
-- `blocksApproval`: every finding that blocks approval.
+- `blocksApproval`: every finding that blocks approval. `buildPlan` adds `approval` to every finding that blocks `export` (ADR 0378): what can't be printed without the mark can't be approved.
 
 ## Project and points (`checkSurvey`)
 

@@ -43,6 +43,8 @@ const NEXT: Record<number, string> = {
 export interface RefusalMore {
   /** The checks that stop the file, each with what to do and where: listed in place of the plain lines. */
   blockers?: readonly PrintBlocker[];
+  /** The plan's PDF as a copy marked "Not finished" (stage 369), where one can be made: the way on while the checks are open. */
+  copy?: string;
   /** Where to go back to: the plan when the project is known, else the list of projects. */
   back?: { href: string; label: string };
 }
@@ -64,6 +66,7 @@ export function refusalPage(status: number, text: string, more: RefusalMore = {}
     `<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex">` +
     `<meta http-equiv="Content-Security-Policy" content="${escape(PAGE_POLICY)}"><title>${escape(heading)}</title><style>${STYLES}</style></head>` +
     `<body><main><h1>${escape(heading)}</h1>${lines.map((l) => `<p>${escape(l)}</p>`).join("")}${next ? `<p>${escape(next)}</p>` : ""}${list}` +
+    (more.copy && blockers.length > 0 ? `<p><a href="${escape(inApp(more.copy))}">Open it now, marked &quot;Not finished&quot; on every page</a></p>` : "") +
     `<p class="back"><a href="${escape(inApp(back.href))}">${escape(back.label)}</a></p></main></body></html>`
   );
 }

@@ -9,15 +9,17 @@ import {
   PAPER_SETTINGS,
   PREPARE_WAIT_MS,
   PRINT_WORDS,
-  blockedWords,
+  copyWords,
   entityOf,
   fileNameFrom,
   fixPlace,
   frameable,
+  openWords,
   paperName,
   pdfHref,
   printBlockers,
   printWay,
+  printsAs,
   quickPapers,
   refusalLines,
   setOrientation,
@@ -144,11 +146,29 @@ describe("what stops a plan from printing, and where it's fixed", () => {
   });
 
   it("leads the list and counts under the drawing in plain words", () => {
-    expect(blockedWords(1)).toBe("This plan can't be printed yet. One thing to fix first:");
-    expect(blockedWords(3)).toBe("This plan can't be printed yet. 3 things to fix first:");
-    expect(stopsWords(1)).toBe("1 check stops printing: press Print to see it and where it's fixed.");
-    expect(stopsWords(4)).toBe("4 checks stop printing: press Print to see each and where it's fixed.");
-    expect(stopsWords(2)).not.toMatch(/Check step/);
+    const n = (count: number) => Array.from({ length: count }, () => ({ code: "LOT_DOUBTED" }));
+    expect(openWords(n(1))).toBe('It prints now, marked "Not finished" on every page. One check is still open:');
+    expect(openWords(n(3))).toBe('It prints now, marked "Not finished" on every page. 3 checks are still open:');
+    expect(copyWords(1)).toBe('Every page is marked "Not finished", because one check is still open. Settle it, and the plan prints without the mark:');
+    expect(copyWords(2)).toBe('Every page is marked "Not finished", because 2 checks are still open. Settle them, and the plan prints without the mark:');
+    expect(stopsWords(n(1))).toBe('1 check is still open, so it prints marked "Not finished". Press Print to print it now and see it.');
+    expect(stopsWords(n(4))).toBe('4 checks are still open, so it prints marked "Not finished". Press Print to print it now and see them.');
+    expect(stopsWords(n(2))).not.toMatch(/Check step/);
+    const empty = [{ code: "CRS_MISSING" }, { code: "NO_POINTS" }];
+    expect(openWords(empty)).toBe("There is nothing on this plan to print yet.");
+    expect(stopsWords(empty)).toMatch(/^There is nothing on this plan to print yet/);
+  });
+
+  it("prints a plan with nothing open as it is, one with checks open as a marked copy, and nothing only when nothing is on it", () => {
+    expect(printsAs([])).toBe("clean");
+    for (const { finding } of FAMILIES) expect(printsAs([finding]), finding.code).toBe(finding.code === "NO_POINTS" ? "nothing" : "marked");
+    expect(printsAs([{ code: "LOT_DOUBTED" }, { code: "NO_POINTS" }])).toBe("nothing");
+  });
+
+  it("offers the surveyor's own word only on a lot Farbaek doubts, with why it doubts it", () => {
+    const doubt: Finding = { ...stop("LOT_DOUBTED", "lot", "lot-1"), detail: "The sketch writes 5.2 perches inside it." };
+    expect(printBlockers([doubt], { base: BASE, mode: "express" })[0]!.confirm).toEqual({ key: "lot:lot-1", label: "It's right as drawn", done: "The lot is confirmed as drawn.", why: "The sketch writes 5.2 perches inside it." });
+    for (const { finding } of FAMILIES) if (finding.code !== "LOT_DOUBTED") expect(printBlockers([finding], { base: BASE, mode: "express" })[0]!.confirm, finding.code).toBeNull();
   });
 
   it("takes a tab from an address only when it's one a check is fixed on", () => {
@@ -216,6 +236,9 @@ describe("how a press goes", () => {
   it("asks for the PDF to show or to keep", () => {
     expect(pdfHref(BASE, 7, true)).toBe("/app/survey/p1/export/pdf?version=7&inline=1");
     expect(pdfHref(BASE, 7, false)).toBe("/app/survey/p1/export/pdf?version=7");
+    // A plan with checks still open is asked for as a marked copy.
+    expect(pdfHref(BASE, 7, true, true)).toBe("/app/survey/p1/export/pdf?version=7&inline=1&unfinished=1");
+    expect(pdfHref(BASE, 7, false, true)).toBe("/app/survey/p1/export/pdf?version=7&unfinished=1");
   });
 
   it("frames only the PDF itself, sent to be shown, that says Farbaek alone may frame it", () => {
@@ -248,7 +271,7 @@ describe("how a press goes", () => {
   });
 
   it("says everything in plain sentences, with no dash for a pause", () => {
-    for (const text of [...Object.values(PRINT_WORDS), blockedWords(2), stopsWords(2)]) {
+    for (const text of [...Object.values(PRINT_WORDS), openWords([{ code: "A" }, { code: "B" }]), openWords([{ code: "NO_POINTS" }]), copyWords(1), copyWords(2), stopsWords([{ code: "A" }, { code: "B" }])]) {
       expect(text).not.toMatch(/[\u2014\u2013]/);
       expect(text).not.toMatch(/\bCheck step\b/);
     }

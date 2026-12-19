@@ -457,7 +457,7 @@ function readOne(original: string): ReadResult {
   )
     return out([{ op: "answer", topic: "old_plan", target: "" }]);
   // Whether it can be printed.
-  if (/^(?:is (?:it|the plan|this plan) ready (?:to print|for print(?:ing)?)|can i print(?: it| the plan| this)?|what (?:stops|blocks) (?:the )?print(?:ing)?|(?:make|get) (?:it|this plan|the plan|my plan) ready (?:to print|for print(?:ing)?)|ready (?:to print|for print(?:ing)?)|print check)$/.test(t))
+  if (/^(?:is (?:it|the plan|this plan) ready (?:to print|for print(?:ing)?)|can i print(?: it| the plan| this)?|what (?:stops|blocks|marks) (?:the )?print(?:ing)?|(?:why is|what marks) (?:it|the plan|the print|the copy)(?: marked)?(?: as)? ["']?not finished["']?|(?:make|get) (?:it|this plan|the plan|my plan) ready (?:to print|for print(?:ing)?)|ready (?:to print|for print(?:ing)?)|print check)$/.test(t))
     return out([{ op: "answer", topic: "print", target: "" }]);
   // ---- Stage 365: after changes by hand, and the point or line picked on the sheet ----------------------------------------------------
   // What a short form means (stage 366): "what is WF". Only one of the usual codes is taken here; the answer reads this plan's own list.

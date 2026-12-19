@@ -101,7 +101,7 @@ Read-backs go the other way: digit by digit, "decimal" for the point, degrees, m
 - **The level** shown while listening is the microphone's real level, on computers only. Phones show the growing caption instead.
 - **Spoken replies** are opt-in and use local voices only, so plan text doesn't go to a network voice. They're never spoken over the microphone, and they're off on iOS 27.0 to 27.2. Where there's no voice for a language, the reply stays text and says so.
 - **First use:** before the first listen, the assistant says who turns speech into text in this browser and that Farbaek gets only the text.
-- **The message box** ([`message-box.tsx`](../../src/components/survey/assistant/message-box.tsx), stage 364), at the foot of the assistant's area and never over the drawing: the words, growing as they're written, then the ready messages (+), push to talk or live talk, the microphone, and one button that sends. While something is worked out and nothing new is written, that button stops it and gives the words back. Enter sends (a setting; Ctrl or Cmd with Enter always does). Where talking is off, it says "Type only here", and a press on the microphone says why.
+- **The message box** ([`message-box.tsx`](../../src/components/survey/assistant/message-box.tsx), stage 364), at the foot of the assistant's area and never over the drawing: the words, growing as they're written, then "Add a file" and "Ready messages", each said in words, push to talk or live talk, the microphone, and one button that sends. While something is worked out and nothing new is written, that button stops it and gives the words back. Enter sends (a setting; Ctrl or Cmd with Enter always does). Where talking is off, it says "Type only here", and a press on the microphone says why.
 - **The settings** (the sliders button at the head of the area, shown in the conversation's place; [`settings-panel.tsx`](../../src/components/survey/assistant/settings-panel.tsx)), kept on this device:
   - the language, with how this browser hears it (on the device, by which company, or type only);
   - spoken replies;
@@ -126,9 +126,28 @@ Read-backs go the other way: digit by digit, "decimal" for the point, degrees, m
 - **What went wrong is named** ([`claude-status.ts`](../../src/server/ai/claude-status.ts)): when Claude won't take a request until Farbaek changes something, the reply says that trying again won't help and that the ready messages still work, and Office Space's Health page says which it is.
 - **Common questions are read first by tested rules,** misspelt ones too ([`questions.ts`](../../src/core/survey/assistant/questions.ts)).
 
+## What it answers for itself (stage 369)
+
+[ADR 0378](../adr/0378-a-plan-prints-at-any-time-and-the-assistant-answers-for-itself.md), [`help.ts`](../../src/core/survey/assistant/help.ts). What is said to the assistant, and not about the plan, is answered by tested rules, at once, with the AI off too: a hello, thanks, "OK", goodbye, "what can you do", how to give it a file, and print or download.
+
+- **Whole messages of known words only.** One word the rules don't know, and the message goes to the plan's own rules and the model. So do words about what a file holds, or about a file given before. A new phrase needs a line that must match and one that must not (`help.test.ts`).
+- **"OK" applies nothing.** With something waiting, it says what to press or say. While a question is asked, "OK" is an answer to it.
+- **"Print it" presses Print,** and "download the PDF" presses Download, in the same press of Enter, since a browser opens a print window only then. Said aloud, the reply carries the button.
+- **The newest reply stays in sight.** Once a conversation has begun, what the assistant brings up by itself waits in one line above the message box, with Show.
+
+## Files given to it (stage 369)
+
+"Add a file", a drop on the panel, or a paste into the box takes any file.
+
+- **A survey file** (CSV, text, Excel, SDR, GSI, JobXML, LandXML, GeoJSON, DXF) is read on the device and counted against the plan's points: how many are new, which are here already, any that clash. "Update the plan" adds them. The same hook does it as "Add to this plan" above the sheet ([`use-add-files.ts`](../../src/components/survey/use-add-files.ts)).
+- **A photo or PDF** waits beside the message box as an old plan. "Field sketch" or "Deed" moves it to the files card, where it's read only with the consent line ticked. Words that say it is a sketch and nothing more ("this is my field sketch") do the same; "compare this with my sketch" doesn't.
+- **A plan with no points yet** is told its first survey file belongs on the Import step, where the grid and the columns are confirmed.
+- **While an update runs** the plan is held, so nothing drawn meanwhile is lost. A file given then waits in a message of its own, and a photo that couldn't be read stays to be sent again.
+- **The card waits** in the conversation like a change does: "apply" and "discard" reach it, a line above the box leads back to it, and what came of it is said there, with Undo.
+
 ## An old plan read in the chat (stage 366)
 
-A photo, scan or PDF of an old plan is added in the conversation (the paperclip, a drop on the panel, or a paste) and goes onto the plan that is open ([ADR 0374](../adr/0374-an-old-plan-read-in-the-chat-goes-onto-the-open-plan.md)).
+A photo, scan or PDF of an old plan is added in the conversation ("Add a file", a drop on the panel, or a paste) and goes onto the plan that is open ([ADR 0374](../adr/0374-an-old-plan-read-in-the-chat-goes-onto-the-open-plan.md)).
 
 - **What is sent, and when.** Nothing until Send, with a line over the box that says who reads it. The scans go to `POST /app/survey/<project>/old-plan` with the plan as it is on the screen. The route checks the person, the project, the scans and the day's share, then says each part of the read as it comes in. Stop ends it.
 - **The list.** Each piece of the old plan is one of five things: different on the two plans, not on your plan yet, needs a look, on your plan already, not for this plan ([`merge.ts`](../../src/core/survey/oldplan/merge.ts)). It says what the paper prints, what the plan has, which page and part, and why. New and clear is ticked; a difference is chosen one by one; what wasn't read clearly is never ticked. The sheet shows the plan with the ticked ones on, marked, before anything is put on.
@@ -147,7 +166,7 @@ A photo, scan or PDF of an old plan is added in the conversation (the paperclip,
 - **Today's date** is never written by the model. The browser gives the surveyor's own day; the server takes it only if it is a real date within two days of its clock (`todayFrom`); the check needs the surveyor's words to say today. A change the local rules make never reaches the server, so the page carries the server's day and the browser checks the device's against it (`dayIsNear`): out by more than two days, the date waits in a card that says so. It is never offered or filled in by itself on an old plan made again ([ADR 0369](../adr/0369-the-same-plan-made-again-or-a-new-survey.md)): that plan's dates are the paper's.
 - **Answers about the whole plan,** from the engine with no model:
   - **"Is everything from the old plan here?"** The lines the old plan's list still holds open, in the paper's own words, the counts, and the way to the list on the Draft step ([ADR 0368](../adr/0368-an-old-plans-writing-listed-whole-and-set-beside-the-new-plan.md)).
-  - **"Is it ready to print?" / "Make it ready for printing."** What stops printing with what to do, or that nothing does, how the sheet prints, and a Print press that uses the Plan step's own Print control ([ADR 0370](../adr/0370-a-plan-printed-in-one-press.md)).
+  - **"Is it ready to print?" / "Make it ready for printing."** What is still open with what to do, and that the plan prints marked "Not finished" until then, or how the sheet prints when nothing is, with a Print press either way that uses the Plan step's own Print control ([ADR 0370](../adr/0370-a-plan-printed-in-one-press.md)).
   - **"Check the points." / "Some points are wrong."** What the checks find about the points. It never moves one: a point is corrected on the Points step, with a record.
   - **"Correct the dimensions."** Where the dimensions come from: worked out from the points every time the sheet is drawn, never typed.
   - **"Check everything."** The checks, with what they can't know.
@@ -157,9 +176,9 @@ A photo, scan or PDF of an old plan is added in the conversation (the paperclip,
   - **"What's wrong with this point?" / "Check point 12."** Its coordinates, what uses it, and what the rules doubt about it with the reason for each. Nothing found isn't said to prove it right.
   - **"What are the dimensions of this boundary?"** Each side from its points, and which ends are drawn by hand.
   - It brings changes up by itself only when a check came up with them.
-- **What a change did** (`aftermath`): after a change, one sentence saying which checks that stop printing or approval it settled or raised, and what still stands.
-- **What it brings up** (`whatNext`): at most three things, each a fact from the plan with a press: no points, no lots, lines of the old plan not settled, checks that stop printing, things waiting before approval, an empty date. One put away comes back only when its count changes.
-- **What the model is told:** the plan as before, the last instructions with their outcomes (this visit's and, while this visit is young, the project's earlier ones: the surveyor's words and an outcome, never a reply), and three counts (lines of the old plan waiting, checks that stop printing, checks that stop approval). Never a finding's words or a line of the old plan.
+- **What a change did** (`aftermath`): after a change, one sentence saying which checks that mark a print or hold approval it settled or raised, and what still stands.
+- **What it brings up** (`whatNext`): at most three things, each a fact from the plan with a press: no points, no lots, lines of the old plan not settled, checks that mark a print, things waiting before approval, an empty date. One put away comes back only when its count changes.
+- **What the model is told:** the plan as before, the last instructions with their outcomes (this visit's and, while this visit is young, the project's earlier ones: the surveyor's words and an outcome, never a reply), and three counts (lines of the old plan waiting, checks that mark a print, checks that hold approval). Never a finding's words or a line of the old plan.
 
 ## Questions
 

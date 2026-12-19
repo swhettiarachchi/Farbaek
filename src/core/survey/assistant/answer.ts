@@ -15,6 +15,7 @@ import type { SurveyPoint } from "../parcel";
 import { autoDoubt, doubtContext } from "../exceptions";
 import { OPEN_STATES, STATE_WORDS, listGap, transferSentence, unlistedScans, type TransferReport } from "../oldplan/transfer";
 import type { Finding } from "../qc";
+import { printsAs } from "../sheet/print-ready";
 import { toArp } from "../units";
 import { drawnCount } from "../drawn";
 import { changesAnswer, pickedAnswer, type Before } from "./look";
@@ -62,6 +63,8 @@ const ABOUT_POINTS = /^(?:POINTS_|NO_POINTS|AXES_|CRS_|CORNER_|CONSTRUCTED_|FIEL
 export const aboutPoints = (f: Pick<Finding, "code" | "target">): boolean => f.target.kind === "point" || ABOUT_POINTS.test(f.code);
 
 const stops = (f: Finding, what: "export" | "approval") => f.blocks.includes(what);
+/** What an open check does: the plan still prints, with "Not finished" on every page, or only approval waits for it (ADR 0378). */
+const HOLDS = (f: Finding) => (stops(f, "export") ? "Marks the print" : "Holds approval");
 const things = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 const m2Text = (m2: number) => `${m2.toFixed(2)} m²`;
@@ -132,12 +135,12 @@ export function answer(op: Extract<PlanOp, { kind: "answer" }>, input: AnswerInp
       // What the checks can and can't say, so "is it accurate?" gets an honest answer: they compare the plan with itself.
       const limit = "The checks compare the plan with itself: each lot's shape, overlaps and gaps, and a stated extent against the computed one. Whether a measurement is right is for your field book.";
       const others = input.findings.length - blocking.length;
-      if (blocking.length === 0) return { title: "What the checks say", rows: others > 0 ? [["To look at", `${things(others, "note", "notes")} that ${others === 1 ? "stops" : "stop"} nothing`]] : [], note: `No check stops approval or export. ${limit}`, speak: "No check stops approval or export." };
+      if (blocking.length === 0) return { title: "What the checks say", rows: others > 0 ? [["To look at", `${things(others, "note", "notes")} that ${others === 1 ? "stops" : "stop"} nothing`]] : [], note: `No check holds approval or marks the print. ${limit}`, speak: "No check holds approval or marks the print." };
       return {
         title: "What the checks say",
-        rows: blocking.slice(0, 8).map((f): [string, string] => [f.blocks.includes("export") ? "Stops export" : "Stops approval", f.message]),
+        rows: blocking.slice(0, 8).map((f): [string, string] => [HOLDS(f), f.message]),
         note: `${blocking.length > 8 ? `And ${blocking.length - 8} more on the Check step.` : "Each is on the Check step with what to do."} ${limit}`,
-        speak: `${blocking.length} ${blocking.length === 1 ? "check stops" : "checks stop"} approval or export; they're on the screen.`,
+        speak: `${blocking.length} ${blocking.length === 1 ? "check is" : "checks are"} still open; ${blocking.length === 1 ? "it's" : "they're"} on the screen.`,
         // The press opens the list in every mode, Express included, whose bar doesn't show that step.
         go: { step: "check", label: "Open the checks" },
       };
@@ -151,9 +154,9 @@ export function answer(op: Extract<PlanOp, { kind: "answer" }>, input: AnswerInp
       const waiting = unreviewed(doc).filter((k) => doc.provenance[k]?.source !== "auto" || autoDoubt(doc, points, k, context) !== null).length;
       if (waiting) rows.push(["Waiting for your confirmation", `${waiting} ${waiting === 1 ? "item" : "items"}`]);
       if (doc.lots.length === 0) rows.push(["Lots", "None yet"]);
-      // Each check that stops approval or export, by what it says, so the surveyor knows what to do, not just how many.
+      // Each check that holds approval or marks the print, by what it says, so the surveyor knows what to do, not just how many.
       const blocking = input.findings.filter((f) => f.blocks.includes("approval") || f.blocks.includes("export"));
-      for (const f of blocking.slice(0, 6)) rows.push([f.blocks.includes("export") ? "Stops export" : "Stops approval", f.message]);
+      for (const f of blocking.slice(0, 6)) rows.push([HOLDS(f), f.message]);
       const more = blocking.length > 6 ? ` And ${blocking.length - 6} more checks on the Check step.` : "";
       // Said as everything, the checks past the six shown included.
       const n = rows.length + Math.max(0, blocking.length - 6);
@@ -214,20 +217,27 @@ export function answer(op: Extract<PlanOp, { kind: "answer" }>, input: AnswerInp
       const blocking = input.findings.filter((f) => stops(f, "export"));
       const waiting = input.findings.filter((f) => stops(f, "approval") && !stops(f, "export")).length;
       const sheet = input.prints?.trim() ?? "";
-      if (blocking.length > 0)
+      if (blocking.length > 0) {
+        // An open check marks the paper and never holds it back (ADR 0378); only a sheet with nothing on it can't print.
+        const nothing = printsAs(blocking) === "nothing";
+        const one = blocking.length === 1;
         return {
           title: "Ready to print?",
-          rows: blocking.slice(0, 8).map((f): [string, string] => ["Stops printing", `${f.message} ${f.action}`.trim()]),
-          note: `${things(blocking.length, "check stops", "checks stop")} printing.${blocking.length > 8 ? ` ${blocking.length - 8} more are on the list Print shows.` : ""} Fix ${blocking.length === 1 ? "it" : "them"}, then press Print.`,
-          speak: `${blocking.length === 1 ? "One check stops" : `${cardinalWords(Math.min(blocking.length, 999))} checks stop`} printing; ${blocking.length === 1 ? "it's" : "they're"} on the screen.`,
+          rows: blocking.slice(0, 8).map((f): [string, string] => [nothing ? "Needed first" : "Still open", `${f.message} ${f.action}`.trim()]),
+          note: nothing
+            ? "There is nothing on this plan to print yet."
+            : `It prints now, with "Not finished" on every page, because ${things(blocking.length, "check is", "checks are")} still open.${blocking.length > 8 ? ` ${blocking.length - 8} more are on the list Print shows.` : ""} Settle ${one ? "it" : "them"}, and it prints without the mark.`,
+          speak: nothing ? "There is nothing on this plan to print yet." : `It prints now, marked not finished: ${one ? "one check is" : `${cardinalWords(Math.min(blocking.length, 999))} checks are`} still open, and ${one ? "it's" : "they're"} on the screen.`,
           go: { step: "check", label: "Open the checks" },
+          ...(nothing ? {} : { act: "print" as const }),
         };
+      }
       const draft = input.approved ? "This is the approved version." : `It prints as a draft, marked so, until you approve it${waiting > 0 ? `: ${things(waiting, "thing waits", "things wait")} before approval` : ""}.`;
       return {
         title: "Ready to print?",
         rows: sheet ? [["The sheet", sheet.replace(/^Prints on /, "").replace(/\.$/, "")]] : [],
-        note: `Nothing stops printing. ${draft} Press Print, and print at 100% (actual size): fitting to the page changes the scale.`,
-        speak: "Nothing stops printing.",
+        note: `It's ready to print. ${draft} Press Print, and print at 100% (actual size): fitting to the page changes the scale.`,
+        speak: "It's ready to print.",
         act: "print",
       };
     }
@@ -241,7 +251,7 @@ export function answer(op: Extract<PlanOp, { kind: "answer" }>, input: AnswerInp
         ["Drawn through", String(onPlan)],
         ...(byHand > 0 ? [["Drawn by hand, not surveyed", String(byHand)] as [string, string]] : []),
       ];
-      for (const f of found.slice(0, 8)) rows.push([stops(f, "export") ? "Stops printing" : stops(f, "approval") ? "Stops approval" : "To look at", f.message]);
+      for (const f of found.slice(0, 8)) rows.push([stops(f, "export") || stops(f, "approval") ? HOLDS(f) : "To look at", f.message]);
       const more = found.length > 8 ? ` And ${found.length - 8} more on the Check step.` : "";
       return {
         title: "The points",

@@ -15,12 +15,12 @@ import { canChooseAs, planAs, planAsSentence } from "@/core/survey/oldplan/inven
 import { LINE_KIND_WORDS, type PlanAs } from "@/core/survey/oldplan/lines";
 import { OPEN_STATES, STATE_WORDS, applyDecisions, comparedByHand, listGap, printedScale, scansWithNoLine, transferSentence, unlistedScans, type Decision, type TransferLine, type TransferReport, type TransferState } from "@/core/survey/oldplan/transfer";
 import { whereOf } from "@/core/survey/oldplan/where";
-import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
 import { Card, CardTitle } from "@/components/app/primitives";
 import { buttonClasses } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { StatusBadge, type Status } from "@/components/ui/status-badge";
 import { ScanSpot, type KeptScanInfo } from "./old-plan-read";
+import { sendDrawing } from "./save-drawing";
 
 /** Nothing waiting is green: a line on the plan is a plain tick, and only the surveyor's approval says the plan is right. */
 const STATE_STATUS: Record<TransferState, Status> = { missing: "attention", differs: "attention", unclear: "unverified", changed: "info", carried: "done", left: "off" };
@@ -68,7 +68,7 @@ function Unlisted({ projectId, baseVersion, document: doc, off }: { projectId: s
     setError(null);
     startBusy(async () => {
       const note = yes ? "Compared the old plan's unlisted writing with the paper by hand" : "Took back that the old plan's unlisted writing was compared by hand";
-      const r = await saveSurveyDrawingAction({ projectId, baseVersion, document: comparedByHand(doc, yes), note }).catch(() => null);
+      const r = await sendDrawing(projectId, { baseVersion, document: comparedByHand(doc, yes), note });
       if (r === null) return setError("That didn't reach Farbaek, or its answer didn't come back. Try again in a minute.");
       if (r.status === "error") return setError(r.message);
       router.refresh();
@@ -166,7 +166,7 @@ export function OldPlanTransfer({ projectId, baseVersion, document: doc, report,
     startBusy(async () => {
       const made = applyDecisions(doc, picked);
       if (made.done === 0) return setError(`Nothing could be changed. ${made.undone.length > 0 ? "The plan's notes are full, or the line is too long for one: take a note off, or leave the line off." : ""}`.trim());
-      const r = await saveSurveyDrawingAction({ projectId, baseVersion, document: made.document, note: `Checked against the old plan: ${made.done} ${made.done === 1 ? "line" : "lines"} settled` }).catch(() => null);
+      const r = await sendDrawing(projectId, { baseVersion, document: made.document, note: `Checked against the old plan: ${made.done} ${made.done === 1 ? "line" : "lines"} settled` });
       if (r === null) return setError("Your decisions didn't reach Farbaek, or its answer didn't come back. They are still marked here: save them again in a minute.");
       if (r.status === "error") return setError(r.message);
       setPicked({});
@@ -181,7 +181,7 @@ export function OldPlanTransfer({ projectId, baseVersion, document: doc, report,
     setSaid(null);
     startBusy(async () => {
       const made = planAs(doc, as);
-      const r = await saveSurveyDrawingAction({ projectId, baseVersion, document: made.document, note: as === "same" ? "Made the same plan again, from its old plan" : "Made a new survey that cites its old plan" }).catch(() => null);
+      const r = await sendDrawing(projectId, { baseVersion, document: made.document, note: as === "same" ? "Made the same plan again, from its old plan" : "Made a new survey that cites its old plan" });
       if (r === null) return setError("The choice didn't reach Farbaek, or its answer didn't come back. Try again in a minute.");
       if (r.status === "error") return setError(r.message);
       setPicked({});

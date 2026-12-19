@@ -61,7 +61,6 @@ import { FieldPointsPanel } from "./field-points-panel";
 import type { PointCorrection } from "@/core/survey/corrections";
 import { placeOnSheets } from "@/core/survey/sheet/field-points";
 import { boxPoint, drawingView, pinchView, sameGround, scaleIn, sheetPoint, type Box, type View } from "@/core/survey/sheet/view-math";
-import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
 import { buttonClasses } from "@/components/ui/button";
 import { StatusGlyph } from "@/components/ui/status-badge";
 import { inputClasses } from "@/components/ui/field";
@@ -72,8 +71,9 @@ import { handoffKey } from "./assistant/handoff";
 import { CodesPanel, SheetFields, describeSelection, type SurveyorOption } from "./plan-panels";
 import { SheetSvg } from "./sheet-svg";
 import { alignTo, type Guides } from "./align-guides";
-import { setPlanUnsaved } from "./unsaved-plan";
+import { setPlanUnsaved, usePlanHeld } from "./unsaved-plan";
 import { PrintPlan, useSurveyMode } from "./print-plan";
+import { saveDrawing } from "./save-drawing";
 import { SelectionEditor } from "./selection-editor";
 import { DraftOverlay } from "./draw/draft-overlay";
 import { DrawBar } from "./draw/draw-bar";
@@ -136,7 +136,9 @@ export function PlanEditor(props: PlanEditorProps) {
   const router = useRouter();
   // Why nothing is saved here, and why the plan can't be changed here: on the Sample the tools can be tried, and nothing is kept.
   const cannotSave = props.readOnly;
-  const readOnly = props.tryHere ? null : cannotSave;
+  // Held while files are being added to it (stage 369): the version that makes takes this editor's place.
+  const held = usePlanHeld();
+  const readOnly = held ?? (props.tryHere ? null : cannotSave);
   const [history, setHistory] = useState<History>({ stack: [props.initialDocument], index: 0, saved: 0, savedDoc: props.initialDocument, coalesce: null });
   const doc = history.stack[history.index]!;
   // The plan as it stands now, for the assistant's changes, which can arrive after the render that sent them.
@@ -369,7 +371,7 @@ export function PlanEditor(props: PlanEditorProps) {
       // A scan taken back since the last save is named in what is sent, so the save lets its lines go, and no others (stage 366).
       const sent = saysTakenBack(history.savedDoc, doc, new Date().toISOString());
       const note = importNote(history.savedDoc, doc);
-      const r = await saveSurveyDrawingAction({ projectId: props.projectId, baseVersion, document: sent, ...(note ? { note } : {}) }).catch(() => ({ status: "error" as const, message: "The plan couldn't be saved: Farbaek couldn't be reached. Check the connection, then save again.", version: undefined }));
+      const r = await saveDrawing(props.projectId, { baseVersion, document: sent, ...(note ? { note } : {}) });
       if (r.status === "done" && r.version) {
         setBaseVersion(r.version);
         props.onSaved?.(r.version);
@@ -1004,7 +1006,13 @@ export function PlanEditor(props: PlanEditorProps) {
   }, [selected, viewport, doc.placedSymbols, pointsById, segments]);
 
   // What the drafting assistant can see and do: the plan as it stands, through the editor's own history and view.
-  const go = (step: StepId, hash?: string) => save(() => router.push(`/app/survey/${props.projectId}?step=${step}${hash && /^[a-z][a-z0-9-]*$/.test(hash) ? `#${hash}` : ""}`));
+  /** To another step, once the edits are saved. Refreshed as well, so coming back to this step never shows the version before. */
+  const leaveFor = (href: string) =>
+    save(() => {
+      router.push(href);
+      router.refresh();
+    });
+  const go = (step: StepId, hash?: string) => leaveFor(`/app/survey/${props.projectId}?step=${step}${hash && /^[a-z][a-z0-9-]*$/.test(hash) ? `#${hash}` : ""}`);
   const handOver = (value: unknown, step: StepId) => {
     try {
       window.sessionStorage.setItem(handoffKey(props.projectId), JSON.stringify(value));
@@ -1197,10 +1205,10 @@ export function PlanEditor(props: PlanEditorProps) {
     setTab("selection");
     window.requestAnimationFrame(() => panelsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
   };
-  const status = cannotSave ? null : saving ? "Saving…" : dirty ? "Unsaved changes" : `Version ${baseVersion}`;
+  const status = cannotSave ? null : held ? "Adding your files…" : saving ? "Saving…" : dirty ? "Unsaved changes" : `Version ${baseVersion}`;
 
-  // A plan printed in one press (stage 362, ADR 0370). What stops this plan's PDF, each with where it's fixed, from the plan as it
-  // stands on this screen: listed by a press of Print, and counted under the drawing.
+  // A plan printed in one press (stage 362, ADR 0370). What is still open on this plan, each with where it's fixed, from the plan as it
+  // stands on this screen: while there is one, the PDF is marked "Not finished" (stage 369), and a press of Print lists them.
   const surveyMode = useSurveyMode();
   const planBase = `/app/survey/${props.projectId}`;
   const printStops = useMemo(() => printBlockers(plan.findings, { base: planBase, mode: surveyMode }), [plan, planBase, surveyMode]);
@@ -1217,6 +1225,7 @@ export function PlanEditor(props: PlanEditorProps) {
       base={planBase}
       version={baseVersion}
       blockers={printStops}
+      canSettle={!cannotSave}
       unsaved={dirty && !cannotSave}
       wait={saving}
       // Unsaved edits are saved as a version first, with no question asked: the PDF is always made from a saved version.
@@ -1227,7 +1236,7 @@ export function PlanEditor(props: PlanEditorProps) {
       // A check fixed beside the drawing only turns to its tab; one fixed on another step is gone to once the edits are saved.
       // The Selected tab opens on the thing the check names, where it names one.
       onFix={(b) => {
-        if (b.step !== "plan" || !b.tab) return save(() => router.push(b.href));
+        if (b.step !== "plan" || !b.tab) return leaveFor(b.href);
         if (b.entity) setSelected(b.entity);
         showTab(b.tab);
       }}
@@ -1770,7 +1779,7 @@ export function PlanEditor(props: PlanEditorProps) {
           {placeBar}
           <p className={drawBar || pickBar || placeBar ? "sr-only" : "text-sm text-ink-3"}>
             {plan.sheet.scale ? `Scale 1:${fmt(plan.sheet.scale, 0)}${shown.settings.scale === null ? " (automatic)" : ""} on ${plan.sheet.paper} ${shown.settings.orientation}.` : "Set the lots to see the plan at scale."}{" "}
-            {printStops.length > 0 ? stopsWords(printStops.length) : "A label moves on paper only. A surveyed point never moves: a corner moved by hand is a new point, marked as drawn."}
+            {printStops.length > 0 ? stopsWords(printStops) : "A label moves on paper only. A surveyed point never moves: a corner moved by hand is a new point, marked as drawn."}
           </p>
         </div>
         {hasAssistant ? (

@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * Where the surveyor writes to the assistant, or talks to it (stage 364, ADR 0372): a box that grows with the words, the ready messages,
- * how they talk, the microphone, and one button that sends, or stops what is being worked out. It stays at the foot of the assistant
- * area and never over the drawing.
+ * Where the surveyor writes to the assistant, or talks to it (stage 364, ADR 0372): a box that grows with the words, a file to add, the
+ * ready messages, how they talk, the microphone, and one button that sends, or stops what is being worked out. It stays at the foot of
+ * the assistant area and never over the drawing. Adding a file says so in words (stage 369): a paperclip alone went unseen.
  */
 import { useLayoutEffect, type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { MicrophoneIcon, MicrophoneSlashIcon, PaperPlaneRightIcon, PaperclipIcon, PlusIcon, StopIcon, XIcon } from "@/components/icons";
@@ -17,6 +17,8 @@ const LONGEST = 2_000;
 const COUNT_FROM = 1_700;
 
 const ROUND = "inline-flex tap size-10 shrink-0 items-center justify-center rounded-full max-[18em]:!size-[44px] transition-[transform,background-color,color] duration-150 active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
+const LABELLED = "inline-flex tap min-h-10 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-label font-medium text-ink-2 max-[18em]:!min-h-[44px] transition-colors duration-150 hover:bg-canvas-2 hover:text-ink aria-expanded:bg-canvas-2 aria-expanded:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
 /** As tall as its words, up to a limit it then scrolls in. Measured, since field-sizing is newer than some surveyors' browsers. */
 function fitToWords(el: HTMLTextAreaElement | null) {
@@ -40,7 +42,7 @@ export interface MessageBoxProps {
   /** The line above the words: what it's hearing, what to do now, or why something can't be done. */
   hint: string | null;
   ready: { open: boolean; toggle(from: HTMLButtonElement): void };
-  /** An old plan's photos or scans to go with the words (stage 366), or null where none can be read. */
+  /** Files to give it (stages 366 and 369): an old plan's scans go with the words, and the rest are opened in the conversation. Null where none can be added. */
   attach: {
     /** The scans chosen, above the words: null when there are none. */
     shown: ReactNode;
@@ -77,7 +79,7 @@ export function MessageBox({ input, text, onText, onKey, onTouchWords, enterSend
     window.setTimeout(() => group.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus(), 0);
   };
   const empty = !text.trim() && !attach?.ready;
-  // A screenshot or a file copied from a folder comes in as a scan; words are pasted as words.
+  // A screenshot, or a file copied from a folder, comes in as a file; words are pasted as words.
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = [...e.clipboardData.files];
     if (!attach || files.length === 0) return;
@@ -112,7 +114,7 @@ export function MessageBox({ input, text, onText, onKey, onTouchWords, enterSend
               onPointerDown={onTouchWords}
               onPaste={onPaste}
               placeholder={attach?.ready ? "Say what to do with it, or just send it" : "Ask, or say what to change"}
-              className="block max-h-44 min-h-11 w-full resize-none bg-transparent px-3 py-2.5 text-base text-ink placeholder:text-ink-3 focus:outline-none lg:min-h-[4.5rem] lg:pointer-fine:text-sm"
+              className="block max-h-44 min-h-11 w-full resize-none bg-transparent px-3 py-2.5 text-base text-ink placeholder:text-ink-3 focus:outline-none lg:pointer-fine:text-sm"
             />
           </label>
         )}
@@ -121,22 +123,21 @@ export function MessageBox({ input, text, onText, onKey, onTouchWords, enterSend
             {text.length.toLocaleString("en")} of {LONGEST.toLocaleString("en")} letters
           </p>
         ) : null}
-        <div className="flex items-center gap-1 p-1 max-[18em]:flex-wrap max-[18em]:justify-end">
-          <button
-            type="button"
-            aria-expanded={ready.open}
-            aria-label="Ready messages"
-            title="Ready messages"
-            onClick={(e) => ready.toggle(e.currentTarget)}
-            className={`${ROUND} text-ink-2 hover:bg-canvas-2 hover:text-ink aria-expanded:bg-canvas-2 aria-expanded:text-ink`}
-          >
-            {ready.open ? <XIcon size={16} weight="bold" aria-hidden /> : <PlusIcon size={16} weight="bold" aria-hidden />}
-          </button>
-          {attach ? (
-            <button type="button" aria-label="Add an old plan: a photo, a scan or a PDF" title="Add an old plan" onClick={attach.choose} className={`${ROUND} text-ink-2 hover:bg-canvas-2 hover:text-ink`}>
-              <PaperclipIcon size={16} weight="bold" aria-hidden />
+        {/* What can be given to it stands in a row of its own where the box is narrow, so each button has room for its name. */}
+        <div className="flex flex-wrap items-center gap-x-1 p-1">
+          <div className="flex grow flex-wrap items-center gap-1">
+            {attach ? (
+              <button type="button" title="A survey file, an old plan, a field sketch or the deed" onClick={attach.choose} className={LABELLED}>
+                <PaperclipIcon size={16} weight="bold" aria-hidden />
+                Add a file
+              </button>
+            ) : null}
+            <button type="button" aria-expanded={ready.open} onClick={(e) => ready.toggle(e.currentTarget)} className={LABELLED}>
+              {ready.open ? <XIcon size={16} weight="bold" aria-hidden /> : <PlusIcon size={16} weight="bold" aria-hidden />}
+              Ready messages
             </button>
-          ) : null}
+          </div>
+          <div className="flex grow items-center gap-1 max-[18em]:flex-wrap max-[18em]:justify-end">
           {off ? (
             <span className="min-w-0 flex-1 px-2 text-xs text-ink-3">Type only here</span>
           ) : (
@@ -192,6 +193,7 @@ export function MessageBox({ input, text, onText, onKey, onTouchWords, enterSend
               <PaperPlaneRightIcon size={16} weight="fill" aria-hidden />
             </button>
           )}
+          </div>
         </div>
       </div>
     </div>

@@ -121,7 +121,7 @@ describe.skipIf(!DIR || !existsSync(join(DIR, "job.json")))("a real job, end to 
     mkdirSync(join(DIR, "out"), { recursive: true });
     writeFileSync(join(DIR, "out", "evaluation.md"), out.join("\n"));
     // The sheet as drawn, page by page, to look at beside the surveyor's plan.
-    const colour = { ink: "#111", muted: "#555", faint: "#999", red: "#c00", paper: "#fff" } as const;
+    const colour = { ink: "#111", muted: "#555", faint: "#999", red: "#c00", paper: "#fff", wash: "#ecc" } as const;
     const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
     view.sheet.pages.forEach((page, k) => {
       const items = page.items.map((it) =>

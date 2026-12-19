@@ -50,7 +50,7 @@ describe("what was changed by hand", () => {
     const a = changes(now, before);
     expect(rowsOf(a.rows)).toContain("Lot A's corners changed from 1 2 3 4 to 1 2 D1 4.");
     // A lot with a corner nobody surveyed waits for the surveyor's word before approval.
-    expect(rowsOf(a.rows)).toMatch(/Now stops approval: Lot A has a corner drawn by hand, not surveyed: D1\./);
+    expect(rowsOf(a.rows)).toMatch(/Now holds approval: Lot A has a corner drawn by hand, not surveyed: D1\./);
     expect(a.go).toEqual({ step: "check", label: "Open the checks" });
     expect(a.note).toContain("The survey's own points haven't moved.");
     // No figure is said aloud but a count of things.

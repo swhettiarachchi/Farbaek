@@ -6,9 +6,10 @@
  */
 import type { LayerId } from "../document";
 
-export type SceneColor = "ink" | "muted" | "faint" | "red" | "paper";
+/** `wash` is the mark that lies under an unfinished copy (stage 369): pale enough to read the plan through, dark enough for a black printer. */
+export type SceneColor = "ink" | "muted" | "faint" | "red" | "paper" | "wash";
 /** The sheet's colours on paper: what the PDF and the SVG print (stage 359). The screen draws the same scene in the app's own tokens. */
-export const PRINT_COLORS: Record<SceneColor, string> = { ink: "#000000", muted: "#4a4a4a", faint: "#8a8a8a", red: "#b3261e", paper: "#ffffff" };
+export const PRINT_COLORS: Record<SceneColor, string> = { ink: "#000000", muted: "#4a4a4a", faint: "#8a8a8a", red: "#b3261e", paper: "#ffffff", wash: "#f0cdc9" };
 /**
  * The plan's layers, the sheet's own parts, the field points drawn for checking (stage 344): their X marks and their labels, and the
  * symbols the surveyor placed (stage 346), which are drawn on their own layer, never one of the plan document's.

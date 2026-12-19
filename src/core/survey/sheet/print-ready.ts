@@ -1,7 +1,10 @@
 /**
- * A plan printed in one press (stage 362, ADR 0370): everything the Print control decides that isn't the browser's to do. What stops a
- * plan from printing, each with what to do and where it's fixed; the paper choice it shares with the Sheet tab; how a press goes (the
- * app's own hidden frame, or a new tab); and every sentence the control says.
+ * A plan printed in one press (stage 362, ADR 0370): everything the Print control decides that isn't the browser's to do. What is still
+ * open on a plan, each with what to do and where it's fixed; the paper choice it shares with the Sheet tab; how a press goes (the app's
+ * own hidden frame, or a new tab); and every sentence the control says.
+ *
+ * An open check never holds the paper back (stage 369, ADR 0378): the plan prints and downloads at once, with "Not finished" across every
+ * page (marked-copy.ts), and the press says what is open. Only a sheet with nothing on it doesn't print.
  *
  * Where a check is fixed is `stepFor`'s answer (exceptions.ts), the one the "needs you" list uses, so both lead the same way. A link
  * always opens the step it names: a step opened by its link is shown in every mode (modes.ts). What changes with the mode is only the
@@ -12,11 +15,12 @@ import { stepFor, type ExceptionStep } from "../exceptions";
 import { stepsFor, type SurveyMode } from "../modes";
 import type { Finding } from "../qc";
 import type { ComposedSheet } from "./compose";
+import { copyPrints } from "./marked-copy";
 import { printGuide } from "./print";
 
-// ---- What stops the print, and where each is fixed --------------------------------------------------------------------------------
+// ---- What is still open, and where each is fixed ----------------------------------------------------------------------------------
 
-/** The tabs beside the drawing where a check that stops the print is fixed. */
+/** The tabs beside the drawing where an open check is fixed. */
 export type FixTab = "sheet" | "selection";
 
 export interface PrintBlocker {
@@ -36,6 +40,17 @@ export interface PrintBlocker {
   link: string;
   /** What to select on the sheet when the Selected tab is opened for it: null where the check names nothing drawn. */
   entity: string | null;
+  /**
+   * The surveyor's own word that settles it, where one press can: a lot Farbaek drew from the sketch and doubts. It carries why Farbaek
+   * doubts it, which is said before the press, never after.
+   */
+  confirm: { key: string; label: string; done: string; why: string } | null;
+}
+
+/** A lot Farbaek doubts is settled by the surveyor confirming it as drawn (confirmSurveyItemAction), the same press as on its card. */
+function confirmOf(f: Finding): PrintBlocker["confirm"] {
+  if (f.code !== "LOT_DOUBTED" || !f.target.id) return null;
+  return { key: `lot:${f.target.id}`, label: "It's right as drawn", done: "The lot is confirmed as drawn.", why: f.detail ?? "" };
 }
 
 /** What a check is about, as the sheet names it for a selection (`lot:<id>`, `pt:<id>`): null where it names nothing drawn. */
@@ -80,8 +95,8 @@ function shownIn(mode: SurveyMode, step: ExceptionStep): boolean {
 }
 
 /**
- * The checks that stop the plan's PDF, each as the Print control and the Export step say it: what's wrong, what to do, and a link to
- * where it's fixed. `base` is the project's own address (/app/survey/<id>).
+ * The checks that keep the plan's PDF marked "Not finished", each as the Print control and the Export step say it: what's wrong, what to
+ * do, and a link to where it's fixed. `base` is the project's own address (/app/survey/<id>).
  */
 export function printBlockers(findings: readonly Finding[], opts: { base: string; mode: SurveyMode }): PrintBlocker[] {
   return findings
@@ -89,18 +104,31 @@ export function printBlockers(findings: readonly Finding[], opts: { base: string
     .map((f, n) => {
       const { step, tab } = fixPlace(f);
       const link = step === "plan" ? (tab === "sheet" ? "Open the Sheet tab" : "Open the Selected tab") : shownIn(opts.mode, step) ? `Fix it on the ${STEP_NAMES[step]} step` : PLAIN_LINKS[step];
-      return { id: `${f.code}:${f.target.id ?? ""}:${n}`, code: f.code, message: f.message, action: f.action, step, tab, href: `${opts.base}?step=${step}${tab ? `&tab=${tab}` : ""}`, link, entity: step === "plan" && tab === "selection" ? entityOf(f.target) : null };
+      return { id: `${f.code}:${f.target.id ?? ""}:${n}`, code: f.code, message: f.message, action: f.action, step, tab, href: `${opts.base}?step=${step}${tab ? `&tab=${tab}` : ""}`, link, entity: step === "plan" && tab === "selection" ? entityOf(f.target) : null, confirm: confirmOf(f) };
     });
 }
 
-/** The line that leads the list. */
-export function blockedWords(count: number): string {
-  return count === 1 ? "This plan can't be printed yet. One thing to fix first:" : `This plan can't be printed yet. ${count} things to fix first:`;
+/** How a plan with these open prints: as it is, as a marked copy, or not at all because nothing is on it. */
+export type PrintAs = "clean" | "marked" | "nothing";
+export const printsAs = (open: readonly Pick<PrintBlocker, "code">[]): PrintAs => (open.length === 0 ? "clean" : copyPrints(open) ? "marked" : "nothing");
+
+/** The line that leads the list, where it stands beside the buttons. */
+export function openWords(open: readonly Pick<PrintBlocker, "code">[]): string {
+  const n = open.length;
+  if (printsAs(open) === "nothing") return "There is nothing on this plan to print yet.";
+  return `It prints now, marked "Not finished" on every page. ${n === 1 ? "One check is" : `${n} checks are`} still open:`;
 }
 
-/** Under the drawing, in place of "see the Check step" (which Express doesn't show): the count, and where the list is. */
-export function stopsWords(count: number): string {
-  return `${count} ${count === 1 ? "check stops" : "checks stop"} printing: press Print to see ${count === 1 ? "it" : "each"} and where it's fixed.`;
+/** The line over the list once a marked copy has gone to print or to the downloads. */
+export function copyWords(count: number): string {
+  return `Every page is marked "Not finished", because ${count === 1 ? "one check is" : `${count} checks are`} still open. Settle ${count === 1 ? "it" : "them"}, and the plan prints without the mark:`;
+}
+
+/** Under the drawing: how many are open, and that it prints all the same. */
+export function stopsWords(open: readonly Pick<PrintBlocker, "code">[]): string {
+  const n = open.length;
+  if (printsAs(open) === "nothing") return "There is nothing on this plan to print yet: press Print to see what it needs.";
+  return `${n === 1 ? "1 check is" : `${n} checks are`} still open, so it prints marked "Not finished". Press Print to print it now and see ${n === 1 ? "it" : "them"}.`;
 }
 
 /** The tab a link asked for (`?tab=sheet`), or null: only a tab a check is fixed on is ever taken from an address. */
@@ -161,9 +189,12 @@ export const FRAME_WAIT_MS = 8000;
 /** How long a press waits for the plan's unsaved edits to be saved before it gives up and says so: a save that never answers must not hold Print for good. */
 export const PREPARE_WAIT_MS = 60_000;
 
-/** The plan's PDF: shown in the browser (to print) or sent as a file to keep. */
-export function pdfHref(base: string, version: number, inline: boolean): string {
-  return `${base}/export/pdf?version=${version}${inline ? "&inline=1" : ""}`;
+/**
+ * The plan's PDF: shown in the browser (to print) or sent as a file to keep. `marked` asks for a plan with checks still open to be made as
+ * a marked copy; the server marks it only while it finds one open itself, and refuses an unfinished plan that didn't ask.
+ */
+export function pdfHref(base: string, version: number, inline: boolean, marked = false): string {
+  return `${base}/export/pdf?version=${version}${inline ? "&inline=1" : ""}${marked ? "&unfinished=1" : ""}`;
 }
 
 /**
@@ -219,7 +250,12 @@ export const PRINT_WORDS = {
   downloaded: "The PDF is in your downloads.",
   unreachable: "Farbaek couldn't be reached. Check the connection, then try again.",
   refused: "This plan couldn't be made into a PDF:",
-  /** Print pressed on the Export step's card while checks stop it: the list is already on the card. */
-  blockedAbove: "This plan can't be printed yet. What stops it is listed above.",
+  /** Print pressed on the Export step's card while there is nothing to print: what it needs is already on the card. */
+  blockedAbove: "There is nothing on this plan to print yet. What it needs is listed above.",
+  confirming: "Saving your answer…",
+  /** After the surveyor settled the last check from the list. */
+  settled: "Nothing holds the plan's print back now: it prints without the mark.",
+  /** A marked copy went from the Export step's card, where the list is already shown. */
+  markedAbove: "Every page is marked \"Not finished\": what is still open is listed above.",
   openPdf: "Open the PDF",
 } as const;

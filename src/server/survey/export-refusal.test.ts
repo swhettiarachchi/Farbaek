@@ -20,6 +20,7 @@ const blocker = (over: Partial<PrintBlocker> = {}): PrintBlocker => ({
   href: "/app/survey/p-1?step=plan&tab=sheet",
   link: "Open the Sheet tab",
   entity: null,
+  confirm: null,
   ...over,
 });
 
@@ -53,6 +54,14 @@ describe("the refusal page", () => {
     const two = refusalPage(409, "x", { blockers: [blocker(), blocker({ id: "b", message: "No lots are set." })] });
     expect(two).toContain("<p>2 things to fix first:</p>");
     expect(two.match(/<li>/g)).toHaveLength(2);
+  });
+
+  it("offers the copy marked not finished where one can be made, and only inside the app", () => {
+    const html = refusalPage(409, "x", { blockers: [blocker()], copy: "/app/survey/p-1/export/pdf?version=3&inline=1&unfinished=1" });
+    expect(html).toContain('<a href="/app/survey/p-1/export/pdf?version=3&amp;inline=1&amp;unfinished=1">Open it now, marked &quot;Not finished&quot; on every page</a>');
+    expect(refusalPage(409, "x", { blockers: [blocker()] })).not.toContain("Not finished");
+    expect(refusalPage(409, "x", { copy: "/app/survey/p-1/export/pdf" })).not.toContain("Not finished");
+    expect(refusalPage(409, "x", { blockers: [blocker()], copy: "https://evil.example/x" })).not.toContain("evil.example");
   });
 
   it("has a heading, what to do and a way back for every kind of refusal", () => {

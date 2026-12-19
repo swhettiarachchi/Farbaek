@@ -13,7 +13,7 @@ import { SURVEY_ENGINE_VERSION } from "@/core/survey/version";
  *
  * - whose it is: the workspace and the project. The route reads the project as the signed-in person first, through row level security,
  *   on every request; a kept file is looked for only after that read succeeds, and the workspace is in its key as well;
- * - what was asked: the kind of file and its options (the page of an SVG, the division of a block-out plan);
+ * - what was asked: the kind of file and its options (the page of an SVG, the division of a block-out plan, a copy of an unfinished plan);
  * - which drawing: the version, its whole document, whether it could be read, and when it was saved (the PDF's own date);
  * - what it's drawn from: every point as it is now (a correction to a point changes the key), the corrections themselves, the
  *   coordinate system and who confirmed it, the surveyor's details, the approval (by whom and when, or none), whether the points came
@@ -45,6 +45,8 @@ export interface ExportKeyParts {
   page: number;
   /** A block-out plan's division as it was asked, else null. */
   division: string | null;
+  /** A plan with checks still open was asked for as a marked copy (stage 369). */
+  unfinished: boolean;
   version: number;
   readable: boolean;
   createdAt: string;

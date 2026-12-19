@@ -22,6 +22,7 @@ export function exportName(x: Pick<SurveyExport, "kind" | "options">): string {
     const page = x.options["name"];
     return typeof page === "string" && page !== "Plan" && /^(?:Sheet|Schedule)(?: \d+)?$/.test(page) ? `Plan, ${page.toLowerCase()} (SVG)` : "Plan (SVG)";
   }
+  if (content === "unfinished") return "Plan marked not finished (PDF)";
   if (x.kind === "pdf") return "Plan (PDF)";
   if (x.kind === "dxf") return "Drawing (DXF)";
   if (x.kind === "csv") return "Points (CSV)";

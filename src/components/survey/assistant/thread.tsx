@@ -206,7 +206,9 @@ export function Thread({
   waitingCard,
   importId,
   importCard,
-  oldPlan,
+  filesId,
+  filesCard,
+  more,
   readOnly,
   sending,
   readingPlan,
@@ -227,8 +229,11 @@ export function Thread({
   /** The old plan's list while it waits, under the words it came from (stage 366). It waits beside a change, never in its place. */
   importId: string | null;
   importCard: ReactNode;
-  /** What else a turn about an old plan shows: the last look, or the way to add a scan. */
-  oldPlan(t: Turn): ReactNode;
+  /** The files given to the plan while they wait to be added, under the message they came with (stage 369). */
+  filesId: string | null;
+  filesCard: ReactNode;
+  /** What else a turn shows: the last look at an old plan, the way to add a scan, what the assistant can do, or what came of files. */
+  more(t: Turn): ReactNode;
   readOnly: boolean;
   sending: Sending | null;
   /** An old plan being read now, and the way to stop it. */
@@ -275,14 +280,14 @@ export function Thread({
         </section>
       ) : null}
       {turns.map((t) => {
-        const card = waitingId === t.id ? waitingCard : importId === t.id ? importCard : null;
+        const card = waitingId === t.id ? waitingCard : importId === t.id ? importCard : filesId === t.id ? filesCard : null;
         const outcome = OUTCOME[t.outcome];
         const takeBack = (t.outcome === "applied" || t.outcome === "done") && (t.patch || t.imported) && !readOnly;
         return (
           <div key={t.id} data-turn={t.id} className="grid gap-1.5">
             <Said words={t.words} spoken={t.inputMethod === "voice"} at={new Date(t.at).toISOString()} scans={t.scans} options={optionsOf(`said:${t.id}`)} />
             {card ? (
-              <div data-waiting={waitingId === t.id ? "" : undefined} data-import={importId === t.id ? "" : undefined} className="grid gap-1.5">
+              <div data-waiting={waitingId === t.id ? "" : undefined} data-import={importId === t.id ? "" : undefined} data-files={filesId === t.id ? "" : undefined} className="grid gap-1.5">
                 {t.say && importId === t.id ? <p className="break-words text-sm text-ink-2">{t.say}</p> : null}
                 <Answered t={t} onGo={onGo} onAct={onAct} />
                 {card}
@@ -329,7 +334,7 @@ export function Thread({
                     )}
                   />
                 ) : null}
-                {oldPlan(t)}
+                {more(t)}
                 <div className="-ml-2.5 flex flex-wrap items-center gap-1">
                   {takeBack ? (
                     <button type="button" onClick={() => onTakeBack(t)} className={SMALL}>

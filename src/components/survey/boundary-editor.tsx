@@ -13,12 +13,12 @@ import { withoutOrphanStrips } from "@/core/survey/strips";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { roadWidth } from "@/core/survey/roads";
 import { fmt, toArp } from "@/core/survey/units";
-import { saveSurveyDrawingAction } from "@/app/app/survey/actions";
 import { buttonClasses } from "@/components/ui/button";
 import { LABEL_CLASSES, inputClasses } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { PAGE_STACK } from "@/components/ui/surfaces";
 import { remapRuns } from "@/core/survey/lotcurves";
+import { saveDrawing } from "./save-drawing";
 
 const FEATURE_LABELS: Record<(typeof FEATURE_LAYERS)[number], string> = { BUILDINGS: "Building", WALLS: "Wall", FENCES: "Fence", DRAINS: "Drain", ROADS: "Road edge", UTILITIES: "Utility" };
 
@@ -149,7 +149,7 @@ export function LotsEditor({
     start(async () => {
       if (unknownAll.length > 0) return setMessage({ tone: "error", text: `These point numbers aren't in the project: ${[...new Set(unknownAll)].join(", ")}.` });
       if (shortRoads.length > 0) return setMessage({ tone: "error", text: `${shortRoads.join(", ")} needs at least two points along its first edge. Add them, or remove the road.` });
-      const r = await saveSurveyDrawingAction({ projectId, baseVersion, document: next, note: "Lots, roads and features" });
+      const r = await saveDrawing(projectId, { baseVersion, document: next, note: "Lots, roads and features" });
       if (r.status === "done") {
         setMessage({ tone: "done", text: r.message });
         router.refresh();

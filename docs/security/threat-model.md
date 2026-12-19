@@ -494,3 +494,16 @@ Print loads a plan's PDF in a frame of the app's own, and finished files are kep
 | The export record | Exports no longer recorded, so the page can't say an approved version was exported | Recorded the first time a file with that version, kind and fingerprint is made for the project, and once more after an approval | `route.pdf.test.ts` |
 
 Not covered: a server restart empties the files kept, and the next press makes them again; the browser's own print window, which Farbaek can't see or check.
+
+## A plan that prints while it's unfinished, and a save at its own address (2026-12-19, ADR 0378)
+
+| Boundary | Threats | Enforcement (built) | Tested by |
+| --- | --- | --- | --- |
+| A copy passed off as the plan | A print of a plan with open checks given out, or a clean PDF got by leaving a word out of the address | The server decides from the plan's own checks. While one is open, a PDF is made only when a marked copy is asked for, and every page carries the mark in its own drawing, with a red line that says not to sign it. Left out, the request is refused; with no check open, the mark is never drawn. The file's name ends `-not-finished`, and the record keeps the open checks' codes | `route.pdf.test.ts`, `marked-copy.test.ts` |
+| A marked copy and a clean one mixed up in memory | The kept file of one served for the other | `unfinished` is part of the file's key | `export-cache.test.ts` |
+| The mark taken off | A DXF, SVG or GeoJSON with its mark deleted | None is made while its checks are open, marked or not | `route.pdf.test.ts` |
+| The address the plan is saved to | Another site making a signed-in person's browser save a plan; a very large body; a save around the action's rules | Only a request from Farbaek's own pages, with a JSON body; the body is read up to a limit and no further; a signed-out person is refused before the body is read. It then calls the same action, which checks the person, the role, the document, its points and the version it was drawn from | `drawing/route.test.ts` |
+| Files given to the assistant | Survey data or a photo sent anywhere without being asked for | Survey files are read in the browser. Nothing is sent until "Update the plan" or Send, and a photo of a sketch or deed also needs the consent line, checked again on the server for every read | `read-title.test.ts`, `old-plan-chat.test.ts` |
+| Words that press a button | "Print it" in an old plan or a file read as an instruction | The rules read only what the surveyor typed or said in the message box. They press Print or Download and nothing else; nothing that changes the plan is done by them | `help.test.ts` |
+
+Not covered: a marked copy printed and the mark cut off or drawn over on paper.
