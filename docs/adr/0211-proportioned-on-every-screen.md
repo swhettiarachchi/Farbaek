@@ -75,7 +75,7 @@ The owner found Farbaek oversized and uncomfortable on phones, across the platfo
    - **Toolbar:** it stays in reach.
    - **Side panel:** it splits off by a container query when the editor has room.
    - **Leaving:** following a link with unsaved edits asks first.
-   - **Assistant:** it steps aside while another field is typed in (`[data-hide-for-keyboard]:not(:focus-within)`).
+   - **Assistant:** it steps aside while another field is typed in (`[data-hide-for-keyboard]:not(:focus-within)`). Since ADR 0372 it isn't over the sheet, so there's nothing to step aside.
 
 6. **The audits measure proportion.** `scripts/qa/responsive-audit.mjs` adds:
    - landscape phones and touch iPads;

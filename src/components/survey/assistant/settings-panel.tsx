@@ -90,13 +90,19 @@ export function SettingsPanel({
   return (
     <div
       ref={panelRef}
-      role="dialog"
+      role="group"
       aria-label="Assistant settings"
       onKeyDown={onKey}
-      className="pointer-events-auto w-full max-w-3xl rounded-md bg-surface p-4 shadow-e2 ring-1 ring-line lg:ml-auto lg:max-w-[26rem] motion-safe:animate-[usage-in_220ms_cubic-bezier(0.16,1,0.3,1)_both]"
+      className="w-full rounded-md bg-surface p-4 ring-1 ring-line motion-safe:animate-[usage-in_220ms_cubic-bezier(0.16,1,0.3,1)_both]"
     >
       <h3 className="text-sm font-medium text-ink">How the assistant listens and replies</h3>
       <div className="mt-2 divide-y divide-line">
+        <SwitchRow
+          label="Enter sends the message"
+          help={settings.enterSends ? "Shift with Enter starts a new line." : "Enter starts a new line. Ctrl or Cmd with Enter sends, and so does the Send button."}
+          on={settings.enterSends}
+          onChange={(on) => setSettings({ enterSends: on })}
+        />
         <SwitchRow
           label="Spoken replies"
           help={speakUnavailable ?? "Short replies in this device's own voice, never while the microphone is open."}
@@ -106,7 +112,7 @@ export function SettingsPanel({
         />
         <SwitchRow
           label="Check my words before sending"
-          help="What you say waits in the line for you to check, change and send. Numbers that could be read two ways are always held."
+          help="What you say waits in the message box for you to check, change and send. Numbers that could be read two ways are always held."
           on={settings.review}
           onChange={(on) => setSettings({ review: on })}
         />

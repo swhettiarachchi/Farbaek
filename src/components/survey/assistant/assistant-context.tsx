@@ -12,6 +12,7 @@ import type { Answer } from "@/core/survey/assistant/answer";
 import type { Patch } from "@/core/survey/assistant/apply";
 import type { AssistLanguage } from "@/core/survey/assistant/languages";
 import type { AssistQuestion, EarlierTurn, PlanOp } from "@/core/survey/assistant/ops";
+import { readKept } from "@/core/survey/assistant/messages";
 import { initialSession, sessionReducer, type SessionEvent, type SessionState, type VoiceMode } from "@/core/survey/assistant/session";
 
 export type Outcome = "suggested" | "applied" | "discarded" | "answered" | "asked" | "handed_off" | "failed" | "done" | "reverted";
@@ -44,6 +45,8 @@ export interface Turn {
   after?: string;
   /** Each change that was made, as the card said it, for the conversation's record of what was done. */
   changed?: string[];
+  /** Put away by "New conversation": not shown, and not told to the model. Its record stays with the project. */
+  away?: boolean;
   /** Today's date waits here because this device's day couldn't be checked against the server's: the card says so. */
   todayUnsure?: true;
 }
@@ -59,11 +62,20 @@ export interface AssistantSettings {
   pauseMs: number;
   /** The English tag Chrome hears on this computer, when the surveyor chose that; null hears through the browser's service. */
   onDeviceTag: string | null;
-  /** What the column beside the sheet shows where there is room for one (stage 363): the conversation, or the plan's tools. */
+  /** What the assistant area shows, beside the sheet or under it (stage 364): the conversation, or the plan's tools. */
   side: "assistant" | "tools";
+  /** Whether Enter sends the message; when it doesn't, Enter starts a new line and Ctrl or Cmd with Enter sends. */
+  enterSends: boolean;
+  /** The surveyor's own ready messages, newest first. */
+  kept: string[];
+  /** By project, when a new conversation was last started: what was said before it is put away. */
+  since: Record<string, string>;
 }
 
-const DEFAULTS: AssistantSettings = { mode: "push", lang: "en", speak: false, review: false, privacyNoted: false, pauseMs: 1200, onDeviceTag: null, side: "assistant" };
+/** How many projects' new conversations are remembered on this device. */
+const SINCE_MOST = 30;
+
+const DEFAULTS: AssistantSettings = { mode: "push", lang: "en", speak: false, review: false, privacyNoted: false, pauseMs: 1200, onDeviceTag: null, side: "assistant", enterSends: true, kept: [], since: {} };
 const KEY = "farbaek.survey.assistant";
 
 // A tiny store over localStorage, so the settings read the same in every component and never mismatch the server's render.
@@ -93,6 +105,9 @@ function readSettings(): AssistantSettings {
         pauseMs: typeof v.pauseMs === "number" && v.pauseMs >= 600 && v.pauseMs <= 4000 ? v.pauseMs : DEFAULTS.pauseMs,
         onDeviceTag: typeof v.onDeviceTag === "string" && /^en-(?:IN|GB|US)$/.test(v.onDeviceTag) ? v.onDeviceTag : null,
         side: v.side === "tools" ? "tools" : "assistant",
+        enterSends: v.enterSends !== false,
+        kept: readKept(v.kept),
+        since: Object.fromEntries(Object.entries(v.since && typeof v.since === "object" ? v.since : {}).filter(([, at]) => typeof at === "string" && !Number.isNaN(Date.parse(at))).slice(-SINCE_MOST)),
       };
     } catch {
       cached = DEFAULTS;
@@ -127,6 +142,10 @@ interface AssistantValue {
   turns: Turn[];
   addTurn(t: Turn): void;
   updateTurn(id: string, change: Partial<Turn>): void;
+  /** Starts a new conversation for a project: what was said is put away, and a change or a question still waiting stays. */
+  startNew(projectId: string): void;
+  /** Shows what a new conversation put away again. */
+  showAway(projectId: string): void;
   /** Questions the assistant brought up that the surveyor put away this visit, by id: each comes back only when its state changes. */
   dismissed: readonly string[];
   dismiss(id: string): void;
@@ -135,6 +154,9 @@ interface AssistantValue {
 const Ctx = createContext<AssistantValue | null>(null);
 
 const NONE: readonly EarlierTurn[] = [];
+
+/** The other projects' new conversations, as this device has them. */
+const sinceElsewhere = (projectId: string) => Object.entries(readSettings().since).filter(([id]) => id !== projectId);
 
 export function AssistantProvider({ children, earlier = NONE, serverDay }: { children: ReactNode; earlier?: readonly EarlierTurn[]; serverDay?: string }) {
   const settings = useSyncExternalStore(subscribe, readSettings, () => DEFAULTS);
@@ -145,9 +167,18 @@ export function AssistantProvider({ children, earlier = NONE, serverDay }: { chi
   // question still waiting for the surveyor stays open.
   const addTurn = useCallback((t: Turn) => setTurns((all) => [...all.slice(-49).map((x) => (x.open && x.outcome !== "suggested" && x.outcome !== "asked" ? { ...x, open: false } : x)), t]), []);
   const updateTurn = useCallback((id: string, change: Partial<Turn>) => setTurns((all) => all.map((t) => (t.id === id ? { ...t, ...change } : t))), []);
+  const startNew = useCallback((projectId: string) => {
+    setTurns((all) => all.map((t) => (t.open && (t.outcome === "suggested" || t.outcome === "asked") ? t : { ...t, away: true })));
+    const others = sinceElsewhere(projectId).slice(-(SINCE_MOST - 1));
+    writeSettings({ ...readSettings(), since: { ...Object.fromEntries(others), [projectId]: new Date().toISOString() } });
+  }, []);
+  const showAway = useCallback((projectId: string) => {
+    setTurns((all) => all.map((t) => (t.away ? { ...t, away: false } : t)));
+    writeSettings({ ...readSettings(), since: Object.fromEntries(sinceElsewhere(projectId)) });
+  }, []);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const dismiss = useCallback((id: string) => setDismissed((all) => (all.includes(id) ? all : [...all.slice(-49), id])), []);
-  const value = useMemo(() => ({ earlier, serverDay, settings, setSettings, session, dispatch, turns, addTurn, updateTurn, dismissed, dismiss }), [earlier, serverDay, settings, setSettings, session, turns, addTurn, updateTurn, dismissed, dismiss]);
+  const value = useMemo(() => ({ earlier, serverDay, settings, setSettings, session, dispatch, turns, addTurn, updateTurn, startNew, showAway, dismissed, dismiss }), [earlier, serverDay, settings, setSettings, session, turns, addTurn, updateTurn, startNew, showAway, dismissed, dismiss]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

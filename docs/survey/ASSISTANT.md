@@ -99,14 +99,31 @@ Read-backs go the other way: digit by digit, "decimal" for the point, degrees, m
 - **Chrome on Android** hears one phrase at a time, so recognition restarts and the words carry on.
 - **The level** shown while listening is the microphone's real level, on computers only. Phones show the growing caption instead.
 - **Spoken replies** are opt-in and use local voices only, so plan text doesn't go to a network voice. They're never spoken over the microphone, and they're off on iOS 27.0 to 27.2. Where there's no voice for a language, the reply stays text and says so.
-- **First use:** before the first listen, the bar says who turns speech into text in this browser and that Farbaek gets only the text.
-- **The bar:** one command row (the mark, the words, Send once there are words to send, and the microphone) over a quiet row. The quiet row shows the voice mode as two text tabs, or what's happening while something is (listening, working, what was done, a reason), then Undo, the settings and earlier instructions. A notice clears after seven seconds; a failure's reason shows once, in its card. A refusal or answer said with an instant change ("approve it and hide the walls") is shown with it.
-- **The settings** (the sliders button on the bar; [`settings-panel.tsx`](../../src/components/survey/assistant/settings-panel.tsx)), kept on this device:
+- **First use:** before the first listen, the assistant says who turns speech into text in this browser and that Farbaek gets only the text.
+- **The message box** ([`message-box.tsx`](../../src/components/survey/assistant/message-box.tsx), stage 364), at the foot of the assistant's area and never over the drawing: the words, growing as they're written, then the ready messages (+), push to talk or live talk, the microphone, and one button that sends. While something is worked out and nothing new is written, that button stops it and gives the words back. Enter sends (a setting; Ctrl or Cmd with Enter always does). Where talking is off, it says "Type only here", and a press on the microphone says why.
+- **The settings** (the sliders button at the head of the area, shown in the conversation's place; [`settings-panel.tsx`](../../src/components/survey/assistant/settings-panel.tsx)), kept on this device:
   - the language, with how this browser hears it (on the device, by which company, or type only);
   - spoken replies;
-  - "Check my words before sending": what's heard waits in the line to be checked, changed and sent (numbers that read two ways are always held);
+  - "Check my words before sending": what's heard waits in the message box to be checked, changed and sent (numbers that read two ways are always held);
   - live talk's pause;
   - English on this computer, where offered.
+
+## Its place on the Plan step (stage 364)
+
+[ADR 0372](../adr/0372-the-assistants-own-area-and-a-form-claude-accepts.md). The assistant has an area of its own, and nothing of it is drawn over the plan.
+
+- **Wide** (56rem of editor and more): the column beside the sheet, as tall as the sheet, with the message box always in view. **Narrow:** under the sheet; the toolbar's Assistant button goes there. **Full screen:** put away until asked for, then beside the sheet in landscape and under it in portrait. It is one component moved between those places, so nothing in flight ends.
+- **"Assistant, Plan tools"** above it changes what the area holds. When the conversation is out of sight and waits for the surveyor, or is listening, the switch and the toolbar button say so.
+- **Each message's options** ([`thread.tsx`](../../src/components/survey/assistant/thread.tsx)): copy, edit, send again, keep as a ready message. Each reply's: copy, read aloud, take back, and "See it on the sheet" where the sheet is out of view. A turn that failed offers Send again and Change the words.
+- **Ready messages** ([`messages.ts`](../../src/core/survey/assistant/messages.ts), [`ready-messages.tsx`](../../src/components/survey/assistant/ready-messages.tsx)): asking about the plan, how the sheet looks, filling in or changing the plan, finishing. Those that send at once are read by the local rules, each with its test, so they work with the AI off. Those that need a value go to the box to be finished. Up to twelve of the surveyor's own come first, kept in this browser.
+- **New conversation** puts this visit's messages away, and the model is told only what's shown. "Show earlier messages" brings them back. The project's record is unchanged.
+- **While a change waits,** a question can be asked: the answer comes below it, the change stays with its preview, and a line above the box leads back to it. A new change replaces it, and the words of a message set aside are kept in the box.
+
+## When Claude can't be asked (stage 364)
+
+- **The form of the answer** is built by [`answer-format.ts`](../../src/server/ai/answer-format.ts) and is flat ([`wire.ts`](../../src/core/survey/assistant/wire.ts)): every operation is a kind and a few named parts, turned into the typed operation by code. Claude refuses a form that compiles too large, before it reads the request, which is why the AI answered nothing when the owner asked it on 2026-12-19. A new operation is a new kind there, never a new branch. Send a form that grew to Claude by hand before it ships.
+- **What went wrong is named** ([`claude-status.ts`](../../src/server/ai/claude-status.ts)): when Claude won't take a request until Farbaek changes something, the reply says that trying again won't help and that the ready messages still work, and Office Space's Health page says which it is.
+- **Common questions are read first by tested rules,** misspelt ones too ([`questions.ts`](../../src/core/survey/assistant/questions.ts)).
 
 ## Beside the sheet (stage 363)
 
@@ -138,7 +155,7 @@ Shift, Ctrl or Cmd plus a tap, or "Select several" on phones, picks items in ord
 - **The record:** every turn that reaches the model is recorded in `survey_assistant_turns` (migration v96; [DATA_MODEL.md](DATA_MODEL.md)) with the words, the reply, the operations as checked, what was left out, the outcome and, when applied, the SHA-256 of what was applied.
   - Changes the local rules read and the surveyor applied are recorded too, as model `local` (`recordLocalAssistTurnAction`), so the record has every change the assistant made. A change the model's turn made at once (stage 363) is marked applied on its own record, with the hash of what was applied.
   - Views and answers change nothing and aren't recorded.
-- **The drawer:** "Earlier on this project", the latest 20 instructions from the record, anyone's in the workspace, with what came of them ("No change made" for answers, questions and changes never applied) and "Use again". Then this visit's, with "Use again" and "Take back". It opens at the newest.
+- **Earlier instructions:** the project's record opens the conversation, anyone's in the workspace, with what came of them ("No change made" for answers, questions and changes never applied). Then this visit's. It opens at the newest.
 - **The record of a local change** is read again on the server from the words, by the same local rules: the browser sends only the words and the hash of what was applied, never operations, so the record holds only what the words ask for. 20 a minute per person.
 - **Marks:** what the assistant adds is marked `ai_assist` (checked: the surveyor applied it after seeing it). History's compare names it: "added or changed with the drafting assistant, each applied after you saw it".
 - **Divisions stay on the Lots step:** a division is handed to the divide panel there, after the plan is saved, so nothing is lost. The panel needs that step's room, with the lots editor and the block-out plan beside it, so it isn't repeated on the Plan step. The Import and Lots steps say the assistant is on the Plan step.
@@ -159,6 +176,8 @@ Shift, Ctrl or Cmd plus a tap, or "Select several" on phones, picks items in ord
 - [`fieldwork.test.ts`](../../src/core/survey/assistant/fieldwork.test.ts): the assistant used as a surveyor uses it, from the title block to dictated field books, typed or as recognisers write speech.
 - [`fieldreview.test.ts`](../../src/core/survey/assistant/fieldreview.test.ts): what the field test's review found: values said without commas, notes on lots, refusals that caught too much, legs, layers and scales.
 - [`proactive.test.ts`](../../src/core/survey/assistant/proactive.test.ts): today's date, what is done at once, what a change replaces, the owner's example requests read without AI, the answers about the whole plan, what a change did to the checks, what the assistant brings up, and what the model is told.
+- [`messages.test.ts`](../../src/core/survey/assistant/messages.test.ts): every ready message read by the local rules, those to finish, and the kept ones. [`questions.test.ts`](../../src/core/survey/assistant/questions.test.ts): common questions, misspelt too. [`wire.test.ts`](../../src/core/survey/assistant/wire.test.ts): the flat answer turned into each operation.
+- [`answer-format.test.ts`](../../src/server/ai/answer-format.test.ts): the size of every form Survey Studio sends, and what a form may not have.
 - [`assistant.test.ts`](../../src/server/survey/assistant.test.ts) (server): metering, refunds, roles and what the model is sent, with a labelled fake model; the browser's day taken only when it is near the server's.
 - [`survey-studio.test.ts`](../../tests/db/survey-studio.test.ts): v96's constraint, grants, roles, decisions, retention and cascade, and a local change recorded as `local`.
 - [`compare.test.ts`](../../src/core/survey/compare.test.ts): History naming the assistant's changes.

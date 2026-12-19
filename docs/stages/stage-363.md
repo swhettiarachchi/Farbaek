@@ -1,5 +1,7 @@
 # Stage 363: the assistant as a conversation beside the sheet, that acts
 
+> Changed by stage 364 ([ADR 0372](../adr/0372-the-assistants-own-area-and-a-form-claude-accepts.md)): there is no bar over the sheet any more, `assistant-dock.tsx` is now `assistant-panel.tsx`, and the AI answered nothing on production on 2026-12-19, because Claude refused the form of its answers.
+
 The owner (2026-12-18): "I specifically want a dedicated AI chat panel on the side of the survey plan generation interface... The AI must understand the request, analyse the current plan, resolve problems, and make the requested changes directly." And: "never invent measurements, coordinates, boundaries, or other legal survey information. When information is unclear or cannot be verified, ask the surveyor for confirmation." The decision is ADR 0371, which changes two lines of ADR 0210.
 
 ## What was already there
