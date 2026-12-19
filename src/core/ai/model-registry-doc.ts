@@ -12,7 +12,7 @@ const usd = (n: number) => `$${n}`;
 
 function row(m: ModelEntry): string {
   const rate = RATE_CARD[m.id];
-  return `| ${m.name} | \`${m.id}\` | ${m.makes} | ${m.roles.map((r) => ROLE_NAMES[r]).join(", ")} | ${m.tiers.length ? m.tiers.join(", ") : "none"} | ${usd(rate.input)} | ${usd(rate.output)} | ${m.priceReadOn ?? "not recorded"} |`;
+  return `| ${m.name} | \`${m.id}\` | ${m.makes} | ${m.roles.map((r) => ROLE_NAMES[r]).join(", ") || (m.note ?? "Not used now")} | ${m.tiers.length ? m.tiers.join(", ") : "none"} | ${usd(rate.input)} | ${usd(rate.output)} | ${m.priceReadOn ?? "not recorded"} |`;
 }
 
 export function registryDocument(): string {

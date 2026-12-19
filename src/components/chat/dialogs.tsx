@@ -324,7 +324,7 @@ export function SettingsDialog({ open, onClose, theme, level, availability, plan
         </section>
 
         <p className="text-xs leading-relaxed text-ink-3">
-          Your chats are private to you in this workspace. Farbaek AI answers with models made by Anthropic and OpenAI, chosen for each question; Farbaek sends them your messages only to answer you. Your account&apos;s data export includes every chat.
+          Your chats are private to you in this workspace. Farbaek AI answers with Claude, made by Anthropic, or with a model you pick. If Claude isn&apos;t answering, one made by OpenAI can take the question. Farbaek sends them your messages only to answer you. Your account&apos;s data export includes every chat.
         </p>
       </div>
     </Dialog>

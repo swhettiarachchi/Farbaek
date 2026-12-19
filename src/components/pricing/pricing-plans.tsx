@@ -103,7 +103,7 @@ export function PricingPlans() {
               <li className="tabular">
                 {l.seats === 1 ? "1 seat" : `${l.seats} seats`}, {l.workspaces === 1 ? "1 project" : `${number.format(l.workspaces ?? 0)} projects`}
               </li>
-              <li>{plan.features.includes("usage_rollover") ? "Unused usage carries over a month" : "Fast models only"}</li>
+              <li>{plan.features.includes("usage_rollover") ? "Unused usage carries over a month" : "Claude Sonnet, as on every plan"}</li>
             </ul>
 
             <ul className="mt-5 grid gap-2 text-sm">

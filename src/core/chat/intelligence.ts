@@ -1,24 +1,24 @@
 /**
- * Farbaek AI's intelligence layer for chat (stage 201, ADR 0215; stage 203, ADR 0220). People talk to one assistant, Farbaek AI;
- * behind it, each question goes to a model that can answer it well, with a model from the other provider standing by. Pure: the
- * server supplies what's connected, the plan, which providers are failing right now and what happened earlier in the conversation.
+ * Farbaek AI's intelligence layer for chat (stage 201, ADR 0215; stage 203, ADR 0220; stage 368, ADR 0377). People talk to one
+ * assistant, Farbaek AI, and Claude Sonnet 5.5 answers every question, on every plan, unless they pick another model. What the
+ * question decides is how hard it thinks and how much it may read. Pure: the server supplies what's connected, the plan, which
+ * providers are failing right now and what happened earlier in the conversation.
  *
  * The rules, in order:
  * 1. A model the person picked by hand answers, when the plan's tier includes it. An answer that's continued keeps its model.
  * 2. Otherwise Auto reads the question for free (no model call): what it's about, and how hard it looks.
- * 3. The tier: Quick and Balanced start at fast (GPT-6 Luna, the default), Thorough at standard. A hard question steps up; on paid
- *    plans so do asking again for an answer and a thumbs-down on the last one, and a short follow-up keeps the tier of the answer
- *    before it. The plan's ceiling caps it. Free reaches the standard tier only for a question that reads as hard, inside its own
- *    AI allowance.
- * 4. The provider: the lead for that tier and kind (ladder.ts). Above the fast tier, the one that answered last keeps answering
- *    while the tier holds, so a conversation doesn't flip between providers; at the fast tier GPT-6 Luna always leads. Asking again
- *    goes to the other provider than the answer it replaces: a real second opinion. A provider failing right now is routed around.
- * 5. Up to three candidates, tried in order only when one fails before writing a word: the first choice, the other provider at the
- *    same tier, then a fast model as the last resort. A workspace on its own Claude key never leaves Claude (ADR 0125).
+ * 3. The thinking: the answer style asked for, a little more for a question that isn't simple, and a step more when the person asks
+ *    for an answer again or marked the last one down.
+ * 4. The tier, which for Auto is how much of the web an answer may read: Quick and Balanced start at fast, Thorough at standard, a
+ *    hard question steps up, and so on paid plans do asking again, a thumbs-down and a short follow-up to a deeper answer. It stops
+ *    at the standard tier, so Auto never reaches Opus, Fable or Astra.
+ * 5. Up to three candidates, tried in order only when one fails before writing a word: the first choice, Claude Sonnet when that
+ *    wasn't it, then OpenAI at the same tier. While Claude is failing for everyone, OpenAI goes first and the answer says so. A
+ *    workspace on its own Claude key never leaves Claude (ADR 0125).
  */
 import { maxTier, TIERS, type Tier } from "@/core/agent/routing";
 import { modelName } from "@/core/billing/model-names";
-import { chatModel, leadAt, modelAt, type ChatProvider, type QuestionKind } from "./ladder";
+import { AUTO_PROVIDER, CHAT_AUTO_CEILING, chatModel, modelAt, type ChatProvider, type QuestionKind } from "./ladder";
 import { chatModelOptions, type ChatSetup } from "./models";
 import type { ChatEffort } from "./protocol";
 
@@ -93,12 +93,10 @@ export interface ProviderHealth {
 
 /** What happened earlier in the conversation, as far as the route needs it. */
 export interface RouteSignals {
-  /** The answer just before this question, when there is one. Its provider is left out when a fallback wrote it. */
-  previous?: { model: string | null; provider?: ChatProvider; tier?: Tier; rating: -1 | 1 | null } | null;
+  /** The answer just before this question, when there is one. */
+  previous?: { model: string | null; tier?: Tier; rating: -1 | 1 | null } | null;
   /** The person asked for this question to be answered again. */
   again?: boolean;
-  /** The answer being replaced when asked again: the second opinion comes from the other provider. */
-  replaced?: { model: string | null; provider?: ChatProvider } | null;
   /** An answer being continued: its model carries on, with its own reason, when the plan still allows it. */
   keep?: { model: string | null; reason?: string; tier?: Tier } | null;
 }
@@ -142,98 +140,85 @@ const HARD_REASON: Record<QuestionKind, string> = {
   everyday: "a question that needed more depth",
 };
 
+/** Why an answer came from its model when the person picked it. Kept with the answer, so a pick can be told from Auto's choice later. */
+const CHOSEN = "the model you chose";
+
 const rank = (t: Tier) => TIERS.indexOf(t);
 const up = (t: Tier): Tier => TIERS[Math.min(rank(t) + 1, TIERS.length - 1)]!;
 const lower = (a: Tier, b: Tier): Tier => (rank(a) <= rank(b) ? a : b);
 const other = (p: ChatProvider): ChatProvider => (p === "anthropic" ? "openai" : "anthropic");
 
-/** Thinking effort: the style asked for; at Balanced, a little more for anything that isn't simple. */
-function thinkingFor(effort: ChatEffort, difficulty: Difficulty): ChatCandidate["thinking"] {
-  if (effort === "quick") return "low";
-  if (effort === "thorough") return "high";
-  return difficulty === "simple" ? "low" : "medium";
+/** Thinking effort: the style asked for; at Balanced, a little more for anything that isn't simple; a step more when the last try missed. */
+function thinkingFor(effort: ChatEffort, difficulty: Difficulty, harder: boolean): ChatCandidate["thinking"] {
+  const asked = effort === "quick" ? "low" : effort === "thorough" ? "high" : difficulty === "simple" ? "low" : "medium";
+  return !harder ? asked : asked === "low" ? "medium" : "high";
 }
 
 /** The route for one question, or null when no AI is connected for this plan. Never a model above what the plan allows. */
 export function planChatRoute(setup: RouteSetup, wanted: string, effort: ChatEffort, question: QuestionRead, health: ProviderHealth, signals: RouteSignals = {}): ChatRoute | null {
   const { kind, difficulty, pictures } = question;
-  const thinking = thinkingFor(effort, difficulty);
+  const previous = signals.previous ?? null;
+  const again = signals.again === true;
+  const missed = !again && previous?.rating === -1;
+  const thinking = thinkingFor(effort, difficulty, again || missed);
+  /** Whether the last try missing really makes this one think harder: at Thorough it already thinks its hardest. */
+  const harder = thinking !== thinkingFor(effort, difficulty, false);
   const can: Record<ChatProvider, boolean> = { anthropic: setup.claude, openai: setup.openai && !setup.claudeOwnKey };
   if (!can.anthropic && !can.openai) return null;
   const free = setup.plan.planId === "free" || maxTier(setup.plan) === "fast";
   const ceiling = maxTier(setup.plan);
   const at = (provider: ChatProvider, tier: Tier): ChatCandidate => ({ model: modelAt(provider, tier, kind, pictures, setup.overrides), provider, tier, thinking });
-  /** The same tier from the other provider, then a fast model as the last resort: none twice, none from a provider that can't answer. */
+  /** Whether Claude is asked before OpenAI: always, unless it is failing for everyone and OpenAI is answering. */
+  const claudeFirst = can[AUTO_PROVIDER] && (health[AUTO_PROVIDER] || !can[other(AUTO_PROVIDER)] || !health[other(AUTO_PROVIDER)]);
+  /**
+   * Who takes over: Auto's own model, then OpenAI's at the same tier. None twice, none from a provider that can't answer, and none
+   * above Auto's ceiling: a person's pick of Opus or Astra that fails is never answered by another model that only a person may pick.
+   */
   const standingBy = (first: ChatCandidate): ChatCandidate[] => {
     const out: ChatCandidate[] = [first];
-    const add = (c: ChatCandidate | null) => {
-      if (c && can[c.provider] && !out.some((o) => o.model === c.model)) out.push(c);
+    const add = (c: ChatCandidate) => {
+      if (can[c.provider] && !out.some((o) => o.model === c.model)) out.push(c);
     };
-    add(at(other(first.provider), first.tier));
-    if (first.tier !== "fast") {
-      // The first provider's fast model, unless that provider is failing and the other can answer instead.
-      const p = can[first.provider] && (health[first.provider] || !can[other(first.provider)]) ? first.provider : other(first.provider);
-      add({ ...at(p, "fast"), thinking: "low" });
-    }
+    const tier = lower(first.tier, CHAT_AUTO_CEILING);
+    for (const p of claudeFirst ? [AUTO_PROVIDER, other(AUTO_PROVIDER)] : [other(AUTO_PROVIDER), AUTO_PROVIDER]) add(at(p, tier));
+    // Where only OpenAI answers, its fast model is the last resort.
+    if (!can[AUTO_PROVIDER]) add({ ...at(other(AUTO_PROVIDER), "fast"), thinking: "low" });
     return out.slice(0, 3);
   };
 
   // 1. An answer being continued keeps its model and its reason, when the plan still allows that model (on Free, the standard tier
-  //    it was stepped up to). Nothing is said about it: the person didn't choose anything.
+  //    it was stepped up to). Nothing is said about it: the person didn't choose anything. An answer Auto gave to Opus, Fable or
+  //    Astra before ADR 0377 is finished by Auto's own model: those answer only when a person picked them.
   const kept = signals.keep?.model ? chatModel(signals.keep.model, setup.overrides) : null;
-  if (kept && can[kept.provider] && rank(kept.tier) <= rank(free ? "standard" : ceiling)) {
+  const keptTop = signals.keep?.reason === CHOSEN ? ceiling : lower(ceiling, CHAT_AUTO_CEILING);
+  if (kept && can[kept.provider] && rank(kept.tier) <= rank(free ? "standard" : keptTop)) {
     return { candidates: standingBy({ model: kept.id, provider: kept.provider, tier: kept.tier, thinking }), kind, difficulty, reason: signals.keep?.reason ?? REASON[kind], note: null };
   }
 
-  // Picked by hand.
-  const options = chatModelOptions(setup);
-  const picked = options.find((o) => o.id === wanted && o.id !== "auto");
-  const spec = picked ? chatModel(picked.id, setup.overrides) : null;
-  if (picked && picked.unavailable === null && spec && can[spec.provider]) {
-    return { candidates: standingBy({ model: spec.id, provider: spec.provider, tier: spec.tier, thinking }), kind, difficulty, reason: "the model you chose", note: null };
-  }
-  const note = picked ? `${picked.name} isn't available here (${(picked.unavailable ?? "it isn't connected").replace(/\.$/, "").toLowerCase()}), so Farbaek AI chose for you.` : null;
-
-  // 2 and 3. The tier.
-  const previous = signals.previous ?? null;
-  const prevSpec = previous?.model ? chatModel(previous.model, setup.overrides) : null;
-  const prevTier = previous?.tier ?? prevSpec?.tier ?? null;
-  const prevProvider = previous?.provider ?? null;
-  const again = signals.again === true;
-  const missed = !again && previous?.rating === -1;
+  // 2 and 4. The tier.
+  const prevTier = previous?.tier ?? (previous?.model ? chatModel(previous.model, setup.overrides)?.tier : null) ?? null;
   const start: Tier = effort === "thorough" ? "standard" : "fast";
   let tier = difficulty === "hard" ? up(start) : start;
   if (!free && (again || missed)) tier = up(tier);
   const followUp = !again && !free && question.short && prevTier !== null && rank(prevTier) > rank(tier);
   if (followUp) tier = prevTier!;
   // Free reaches the standard tier only for a question that reads as hard; Farbaek's cost stays inside Free's own allowance.
-  tier = lower(tier, free ? (difficulty === "hard" ? "standard" : "fast") : ceiling);
+  tier = lower(lower(tier, free ? (difficulty === "hard" ? "standard" : "fast") : ceiling), CHAT_AUTO_CEILING);
 
-  // 4. The provider.
-  let lead: ChatProvider = tier !== "fast" && prevProvider && prevTier === tier && can[prevProvider] ? prevProvider : leadAt(tier, kind);
-  if (again) {
-    // The second opinion comes from the other provider than the answer it replaces; when that isn't known, than the one that
-    // leads without the step up.
-    const replaced = signals.replaced?.provider ?? (signals.replaced?.model ? chatModel(signals.replaced.model, setup.overrides)?.provider : undefined);
-    lead = other(replaced ?? leadAt(lower(difficulty === "hard" ? up(start) : start, free ? (difficulty === "hard" ? "standard" : "fast") : ceiling), kind));
+  // Picked by hand. Claude Sonnet picked by name is the model Auto uses, so the question still decides how much it may read.
+  const options = chatModelOptions(setup);
+  const picked = options.find((o) => o.id === wanted && o.id !== "auto");
+  const spec = picked ? chatModel(picked.id, setup.overrides) : null;
+  if (picked && picked.unavailable === null && spec && can[spec.provider]) {
+    const own = at(spec.provider, tier);
+    return { candidates: standingBy(own.model === spec.id ? own : { model: spec.id, provider: spec.provider, tier: spec.tier, thinking }), kind, difficulty, reason: CHOSEN, note: null };
   }
-  if (!can[lead]) lead = other(lead);
-  let reason = again
-    ? "a second opinion from another model"
-    : missed && !free
-      ? "a stronger model, after the last answer missed"
-      : followUp
-        ? "a follow-up, on the same model"
-        : difficulty === "hard"
-          ? HARD_REASON[kind]
-          : REASON[kind];
-  if (!health[lead] && can[other(lead)] && health[other(lead)]) {
-    reason = `${reason}, while ${modelName(at(lead, tier).model)} is busy`;
-    lead = other(lead);
-  }
+  const note = picked ? `${picked.name} isn't available here (${(picked.unavailable ?? "it isn't connected").replace(/\.$/, "").toLowerCase()}), so Farbaek AI chose for you.` : null;
 
-  // 5. Who stands by.
-  return { candidates: standingBy(at(lead, tier)), kind, difficulty, reason, note };
+  // 5. Who answers, and who stands by.
+  let reason = again ? (harder ? "another try, with more thinking" : "another try") : missed && harder ? "more thinking, after the last answer missed" : followUp ? "a follow-up to the last answer" : difficulty === "hard" ? HARD_REASON[kind] : REASON[kind];
+  if (can[AUTO_PROVIDER] && !claudeFirst) reason = `${reason}, while ${modelName(at(AUTO_PROVIDER, tier).model)} is busy`;
+  return { candidates: standingBy(at(claudeFirst ? AUTO_PROVIDER : other(AUTO_PROVIDER), tier)), kind, difficulty, reason, note };
 }
 
 /** Whether a failed answer may be handed to the next candidate: the provider failed, and nothing has been shown yet. */

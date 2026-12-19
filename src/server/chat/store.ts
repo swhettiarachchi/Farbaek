@@ -112,15 +112,11 @@ function readWhy(route: unknown): string | undefined {
   return typeof why === "string" && why.length <= 120 ? why : undefined;
 }
 
-/** The tier and provider a route recorded (stage 203), so the next question can keep to them. Anything else is ignored. */
-function readRouteFacts(route: unknown): { tier?: "fast" | "standard" | "strong" | "frontier"; provider?: "anthropic" | "openai" } {
+/** The tier a route recorded (stage 203), so a short follow-up reads as much as the answer before it. Anything else is ignored. */
+function readRouteFacts(route: unknown): { tier?: "fast" | "standard" | "strong" | "frontier" } {
   if (!route || typeof route !== "object") return {};
-  const r = route as { tier?: unknown; provider?: unknown; fallback?: unknown };
-  return {
-    ...(r.tier === "fast" || r.tier === "standard" || r.tier === "strong" || r.tier === "frontier" ? { tier: r.tier } : {}),
-    // An answer a fallback wrote says nothing about which provider the conversation prefers: the next question doesn't keep to it.
-    ...((r.provider === "anthropic" || r.provider === "openai") && r.fallback !== true ? { provider: r.provider } : {}),
-  };
+  const { tier } = route as { tier?: unknown };
+  return tier === "fast" || tier === "standard" || tier === "strong" || tier === "frontier" ? { tier } : {};
 }
 
 function readSearch(value: unknown): { search?: SearchMeta } {

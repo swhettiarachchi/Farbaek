@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { TIERS, TIER_MODELS } from "@/core/agent/routing";
+import { AUTO_CEILING, TIERS, TIER_MODELS } from "@/core/agent/routing";
 import { MODEL_NAMES, type ModelId } from "@/core/billing/model-names";
 import { RATE_CARD } from "@/core/billing/rate-card";
 import { chatModels } from "@/core/chat/ladder";
@@ -29,7 +29,8 @@ describe("the model registry", () => {
     for (const family of ["anthropic", "gemini"] as const) {
       for (const tier of TIERS) {
         const entry = registeredModel(TIER_MODELS[family][tier]);
-        expect(entry?.roles, `${family} ${tier}`).toContain("build");
+        // Above Auto's ceiling a model answers only when a person picks it, in Chat (ADR 0377).
+        expect(entry?.roles.includes("build"), `${family} ${tier}`).toBe(TIERS.indexOf(tier) <= TIERS.indexOf(AUTO_CEILING[family]));
         expect(entry?.tiers, `${family} ${tier}`).toContain(tier);
         expect(entry?.provider).toBe(family);
       }
@@ -47,7 +48,9 @@ describe("the model registry", () => {
 
   it("keeps picture and video models off the text ladder, and every text model on it", () => {
     for (const m of MODEL_REGISTRY) {
-      if (m.makes === "text") expect(m.tiers.length, m.id).toBeGreaterThan(0);
+      // Haiku is kept for the name and price of what it did before, and Sonnet 5 for what Anthropic hands it: on no tier (ADR 0377).
+      if (m.id === "claude-haiku-5-5" || m.id === "claude-sonnet-5") expect([m.tiers, m.roles]).toEqual([[], []]);
+      else if (m.makes === "text") expect(m.tiers.length, m.id).toBeGreaterThan(0);
       else expect(m.tiers, m.id).toEqual([]);
     }
     expect(modelsWith({ makes: "image" }).map((m) => m.id).sort()).toEqual(["gemini-3.1-flash-lite-image", "gpt-image-2.5-sunburst"]);

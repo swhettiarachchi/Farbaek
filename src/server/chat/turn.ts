@@ -17,7 +17,7 @@ import { mayFallBack, planChatRoute, readQuestion, type ChatCandidate, type Prov
 import { CHAT_LIMITS, cleanTitle, titleFrom, type ChatFile, type ChatMessage, type TurnEvent, type TurnRequest } from "@/core/chat/protocol";
 import { sniffImage } from "@/core/workspace/images";
 import type { ProviderUsage } from "@/server/ai/contract-drafter";
-import { CHAT_SYSTEM_PROMPT, type ChatInputMessage, type ChatModel, type ChatOutcome, type ChatPart } from "@/server/ai/chat-model";
+import { CHAT_SYSTEM_PROMPT, TITLE_OUTPUT_TOKENS, type ChatInputMessage, type ChatModel, type ChatOutcome, type ChatPart } from "@/server/ai/chat-model";
 import { languageNote, planLanguage } from "@/core/chat/language-plan";
 import { modelAt } from "@/core/chat/ladder";
 import { computerNote, readAction } from "@/core/chat/intent";
@@ -30,10 +30,11 @@ import { oneLine, sourceOf, webFailureNote, webNotNeededNote, webOffNote, type W
 import { readSearchNeed, soundsLikeRoundup, type NeedReading } from "@/core/web/intent";
 import { GAP_PROMPT, PLANNER_PROMPT, plansLocally, searchSkip } from "@/core/web/plan";
 import { fitSearchMeta, type SearchMeta } from "@/core/web/sources";
+import { GAP_OUTPUT_TOKENS, PLANNER_OUTPUT_TOKENS } from "@/server/web/planner";
 import type { ResearchInput, ResearchResult } from "@/server/web/research";
 import { IMAGE_OUTPUT_TOKENS, type AspectRatio, type ImageGenerator } from "@/server/ai/gemini-image";
 import { log } from "@/server/observability/log";
-import { refundUsage, reserveUsage, resolvePlan, settleUsage, type AiUsageDeps, type ResolvedPlan, type UsageContext } from "@/server/workspace/ai-usage";
+import { refundUsage, reserveRoom, reserveUsage, resolvePlan, settleUsage, type AiUsageDeps, type ResolvedPlan, type UsageContext } from "@/server/workspace/ai-usage";
 import { MESSAGES, codeFromDatabaseError } from "@/server/workspace/use-cases";
 import type { ChatWrites, StoredFile } from "./store";
 
@@ -86,7 +87,14 @@ export interface PreparedTurn {
 }
 
 const MANUAL = "Earlier answers in your chats stay readable.";
-const MAX_OUTPUT = { quick: 4_096, balanced: 16_000, thorough: 32_000 } as const;
+/** The most an answer may write, thinking included: Claude Sonnet always thinks a little first, so Quick has room for that too. */
+const MAX_OUTPUT = { quick: 6_000, balanced: 16_000, thorough: 32_000 } as const;
+/**
+ * What an answer reserves for when its full length doesn't fit in what's left, longest first (ADR 0377). On Free a full Balanced
+ * answer reserves about a third of the month at Claude Sonnet's price, and almost never writes it. An answer that reaches its limit
+ * says so and can be continued. One given less room also thinks little, so that its thinking leaves room for the answer.
+ */
+const SHORTER_ANSWERS = [8_000, 4_096] as const;
 /** A roundup is eight stories with their specifics and a reading of the day: more than a quick answer's room, in any script. */
 const ROUNDUP_OUTPUT = 9_000;
 /** The most a turn waits to read its chat's project (stage 282): after that the answer starts without the brief. */
@@ -107,20 +115,18 @@ const CONTEXT_MESSAGES = 80;
 /** User messages back whose files the model still reads; older files are named only. */
 const FILE_TURNS = 3;
 const SAVE_EVERY_MS = 3_000;
-/** Web text an answer may read, by tier (stage 205): a little for the fast models, more where an answer is worth more. */
+/** Web text an answer may read, by tier (stage 205): a little for an everyday question, more where an answer is worth more. */
 const WEB_TOKENS = { fast: 3_000, standard: 6_000, strong: 8_000, frontier: 8_000 } as const;
 /** A deep task reads more, on every tier (stage 206): up to twelve sources in two rounds. */
 const DEEP_WEB_TOKENS = 12_000;
 /** The web block's own lines beyond the page text: markers, header, up to ten numbered sources, and how a roundup is written (stage 278). */
 const WEB_FRAME_TOKENS = 1_000;
-/** The planner's instructions and the conversation it reads, at most; and its reply, with room for a short think. */
+/** The planner's instructions and the conversation it reads, at most. What it and a deep task's second call may write is the planner's own. */
 const PLANNER_INPUT_TOKENS = 1_500;
-const PLANNER_OUTPUT_TOKENS = 800;
-/** A deep task's second small call: the task, the searches run and the titles found; and its reply. */
+/** A deep task's second small call: the task, the searches run and the titles found. */
 const GAP_INPUT_TOKENS = 1_200;
-const GAP_OUTPUT_TOKENS = 500;
-/** A summary of a long conversation's earlier part (stage 207): at most about 350 words, with room for a short think. */
-const SUMMARY_OUTPUT_TOKENS = 1_000;
+/** A summary of a long conversation's earlier part (stage 207): at most about 350 words, with room to think first, which counts. */
+const SUMMARY_OUTPUT_TOKENS = 2_500;
 
 /** What a turn answers when its conversation can't take another message. A run with no person there to start a new chat reads it. */
 export const CONVERSATION_FULL = "This conversation is as long as a conversation can be. Start a new chat to carry on.";
@@ -149,6 +155,7 @@ const refused = (status: number, message: string): TurnFailure => ({ ok: false, 
 const FAILED_TEXT: Record<string, string> = {
   REFUSED: "The AI declined to answer that, so it wasn't counted.",
   INCOMPLETE: "The answer didn't finish, so it wasn't counted. If you attached a file, try again without it.",
+  NO_ROOM: "The answer used all its room before it began, so it wasn't counted. Try again with Quick, or ask for less at once.",
   PROVIDER_BUSY: "The AI is busy right now, so this wasn't counted. Try again in a minute.",
   PROVIDER_ERROR: "The answer didn't finish, so it wasn't counted. Try again.",
 };
@@ -434,8 +441,8 @@ export async function prepareTurn(deps: TurnDeps, input: { orgId: string; userId
   // room. It is one only when the message is going to the web: "Proofread this: good news, the updates are ready" has the words
   // and is the person's own text to work on, and with the web off there is nothing to round up.
   const roundupAsked = need !== null && !notNeeded && request.action !== "continue" && plainRead.kind !== "code" && soundsLikeRoundup(asking);
-  // On a paid plan it is read as analysis that is hard, and goes one step up the ladder. On Free it keeps the plan's own model:
-  // a stronger one would spend a fifth of the month's allowance on one answer, and a roundup is what people ask for daily.
+  // On a paid plan it is read as analysis that is hard, so it thinks and reads a little more. On Free it doesn't: a roundup is what
+  // people ask for daily, and its allowance is small.
   const stepsUp = roundupAsked && plan.value.plan.planId !== "free";
   const read: typeof plainRead = stepsUp ? { ...plainRead, kind: "analysis", difficulty: "hard" } : plainRead;
   // The conversation the search planner may read: the turns before this question.
@@ -443,16 +450,10 @@ export async function prepareTurn(deps: TurnDeps, input: { orgId: string; userId
   if (questionText === null && earlierTurns.at(-1)?.role === "user") earlierTurns.pop();
   // What the route needs from earlier (stage 203): the answer before this question, and whether this question is being asked again.
   const before = [...base].reverse().find((m) => m.role === "assistant" && m.kind === "text");
-  const previous = before ? { model: modelIdForName(before.modelName), tier: before.meta.tier, provider: before.meta.provider, rating: before.rating } : null;
-  // Asked again: the answer it replaces, read back only when it really is an answer to this question in this conversation.
-  let replaced: { model: string | null; provider?: "anthropic" | "openai" } | null = null;
-  if (request.action === "regenerate" && request.replacing && existingQuestion) {
-    const found = (await deps.reads.path(conversationId!, request.replacing, 1))?.at(-1);
-    if (found && found.id === request.replacing && found.role === "assistant" && found.parentId === existingQuestion.id) replaced = { model: modelIdForName(found.modelName), provider: found.meta.provider };
-  }
+  const previous = before ? { model: modelIdForName(before.modelName), tier: before.meta.tier, rating: before.rating } : null;
   // An answer that's continued keeps the model that started it and its reason, when the plan still allows that model.
   const keep = continuing ? { model: modelIdForName(continuing.modelName), reason: continuing.meta.why, tier: continuing.meta.tier } : null;
-  const routed = planChatRoute(setup, request.model, request.effort, read, deps.health?.() ?? { anthropic: true, openai: true }, { previous, again: request.action === "regenerate", replaced, keep });
+  const routed = planChatRoute(setup, request.model, request.effort, read, deps.health?.() ?? { anthropic: true, openai: true }, { previous, again: request.action === "regenerate", keep });
   if (!routed) return refused(503, "AI isn't connected on this server yet. Earlier answers in your chats stay readable.");
   const choice = { ...routed.candidates[0]!, note: routed.note };
   const modelFor = (c: ChatCandidate) => (c.provider === "anthropic" ? deps.claude! : deps.openai!);
@@ -481,17 +482,30 @@ export async function prepareTurn(deps: TurnDeps, input: { orgId: string; userId
   const dropped = base.length >= CONTEXT_MESSAGES || context.kept.length < contextMessages.length;
   const summaryHead = summaryText && dropped ? summaryContext(summaryText) : null;
   const summaryTokens = summaryHead ? summaryRoom : 0;
-  const maxOutput = Math.max(MAX_OUTPUT[request.effort], roundupAsked ? ROUNDUP_OUTPUT : 0);
+  const fullOutput = Math.max(MAX_OUTPUT[request.effort], roundupAsked ? ROUNDUP_OUTPUT : 0);
   // The AI names a chat with its first answer that finishes: a first answer that failed leaves it to the next.
   const needsTitle = !conversationId || (!conversationTitled && !base.some((m) => m.role === "assistant" && m.status === "complete"));
+  const readTokens = context.tokens + webTokens + summaryTokens + memoryTokens + approxTokens(CHAT_SYSTEM_PROMPT) + approxTokens(guidance ?? "") + approxTokens(serverNote ?? "") + approxTokens(serverData ?? "") + (needsTitle ? 1_400 : 200);
   // Enough for whichever candidate answers: the one standing by may cost more per word.
-  const units = Math.max(...routed.candidates.map((c) => reserveUnits(c.model, context.tokens + webTokens + summaryTokens + memoryTokens + approxTokens(CHAT_SYSTEM_PROMPT) + approxTokens(guidance ?? "") + approxTokens(serverNote ?? "") + approxTokens(serverData ?? "") + (needsTitle ? 1_400 : 200), maxOutput + (needsTitle ? 600 : 0))));
-
-  const reserved = await reserveUsage(meter, { orgId, userId, taskId: null, operation: "chat", units, manual: MANUAL, billing: plan.value });
+  const unitsFor = (among: readonly ChatCandidate[]) => (outputTokens: number) => Math.max(...among.map((c) => reserveUnits(c.model, readTokens, outputTokens + (needsTitle ? TITLE_OUTPUT_TOKENS : 0))));
+  const rooms = [fullOutput, ...SHORTER_ANSWERS.filter((tokens) => tokens < fullOutput)];
+  const reserveFor = (among: readonly ChatCandidate[], tried: readonly number[]) => reserveRoom(meter, { orgId, userId, taskId: null, operation: "chat", units: unitsFor(among), manual: MANUAL, billing: plan.value }, tried);
+  let candidates: readonly ChatCandidate[] = routed.candidates;
+  // Someone who picked a model that costs less than the one standing by for it keeps its full answer when only that fits: the one
+  // standing by is dropped before the answer is shortened.
+  const alone = candidates.slice(0, 1);
+  const cheaperAlone = unitsFor(alone)(fullOutput) < unitsFor(candidates)(fullOutput);
+  let reserved = await reserveFor(candidates, cheaperAlone ? [fullOutput] : rooms);
+  if (!reserved.ok && cheaperAlone && (reserved.code === "QUOTA_EXCEEDED" || reserved.code === "TRIAL_CAP_REACHED")) {
+    candidates = alone;
+    reserved = await reserveFor(candidates, rooms);
+  }
   if (!reserved.ok) return refused(reserved.code === "QUOTA_EXCEEDED" || reserved.code === "TRIAL_CAP_REACHED" ? 402 : reserved.code === "PLATFORM_DAILY_LIMIT" ? 429 : 503, reserved.message);
-  const refund = (reason: "failed" | "stopped", usage: ProviderUsage | null = null) => refundUsage(meter, { orgId, entryId: reserved.value.entryId, usage, reason });
+  const { entryId: answerEntry, outputTokens: maxOutput } = reserved.value;
+  if (maxOutput < fullOutput) candidates = candidates.map((c) => ({ ...c, thinking: "low" as const }));
+  const refund = (reason: "failed" | "stopped", usage: ProviderUsage | null = null) => refundUsage(meter, { orgId, entryId: answerEntry, usage, reason });
 
-  // The search planner: the answering provider's fast model decides whether the web is needed and writes the searches, on its
+  // The search planner: the answering provider's everyday model decides whether the web is needed and writes the searches, on its
   // own small reservation (with room for a deep task's second small call). If that can't be reserved, the plan is made locally.
   let planner: { model: string; entryId: string } | null = null;
   if (wantsPlanner) {
@@ -570,7 +584,7 @@ export async function prepareTurn(deps: TurnDeps, input: { orgId: string; userId
       let thoughtChars = 0;
       let lastSave = deps.now();
       let saving: Promise<unknown> = Promise.resolve();
-      let answering: ChatCandidate = routed.candidates[0]!;
+      let answering: ChatCandidate = candidates[0]!;
       let fellBack = false;
       const save = (status: "streaming" | "complete" | "stopped" | "failed", error: string | null, meta: Record<string, unknown> | null) =>
         deps.writes.writeReply({ orgId, actor, messageId: answerId, content: text, status, model: fellBack ? answering.model : null, error, thinkingMs, meta });
@@ -612,7 +626,7 @@ export async function prepareTurn(deps: TurnDeps, input: { orgId: string; userId
       };
       const ask = async (messages: ChatInputMessage[]): Promise<ChatOutcome> => {
         let result = await askOnce(messages);
-        for (const next of routed.candidates.slice(routed.candidates.indexOf(answering) + 1)) {
+        for (const next of candidates.slice(candidates.indexOf(answering) + 1)) {
           if (result.ok || !mayFallBack(result.failure, result.aborted, added.length > 0)) break;
           record(answering.provider, false);
           answering = next;
@@ -623,7 +637,7 @@ export async function prepareTurn(deps: TurnDeps, input: { orgId: string; userId
             emit({
             type: "route",
             modelName: modelName(next.model),
-            note: next.tier === "fast" && routed.candidates[0]!.tier !== "fast" ? "The stronger models didn't answer, so a faster one did." : "That model didn't answer, so Farbaek AI asked another.",
+            note: "That model didn't answer, so Farbaek AI asked another.",
           });
           } catch {
             // Gone.
@@ -719,6 +733,12 @@ export async function prepareTurn(deps: TurnDeps, input: { orgId: string; userId
         stop = outcome.stop === "end" ? null : outcome.stop;
         status = outcome.stop === "refusal" && !added.trim() ? "failed" : "complete";
         if (status === "failed") error = FAILED_TEXT.REFUSED!;
+        // Thinking counts toward an answer's limit. One that used it all and wrote nothing isn't an answer, and isn't charged.
+        if (outcome.stop === "length" && !added.trim()) {
+          status = "failed";
+          error = FAILED_TEXT.NO_ROOM!;
+          stop = null;
+        }
       } else if (outcome.aborted) {
         status = "stopped";
       } else {
@@ -776,7 +796,7 @@ export async function prepareTurn(deps: TurnDeps, input: { orgId: string; userId
       // Settling: what was answered is paid for, a failure isn't, and a stopped answer pays for what it read, thought and wrote. A
       // provider reports little for a stopped call, so thinking is counted from its summary and how long it lasted.
       if (status === "complete") {
-        if (usage) await settleUsage(meter, { orgId, entryId: reserved.value.entryId, usage });
+        if (usage) await settleUsage(meter, { orgId, entryId: answerEntry, usage });
         else await refund("failed");
       } else if (status === "stopped") {
         const thought = thinkingAt === null ? 0 : Math.min(maxOutput, Math.max(thoughtChars, Math.round(((thinkingMs ?? 0) / 1_000) * 30)));
@@ -786,7 +806,7 @@ export async function prepareTurn(deps: TurnDeps, input: { orgId: string; userId
           const spent: ProviderUsage = reported
             ? { ...reported, outputTokens: Math.max(reported.outputTokens, wrote) }
             : { model: usage?.model ?? answering.model, inputTokens: context.tokens + summaryTokens + memoryTokens + approxTokens(CHAT_SYSTEM_PROMPT) + approxTokens(guidance ?? "") + approxTokens(memoryContext ?? "") + approxTokens(webContext ?? ""), outputTokens: Math.max(usage?.outputTokens ?? 0, wrote), cacheWriteTokens: 0, cacheReadTokens: 0 };
-          await settleUsage(meter, { orgId, entryId: reserved.value.entryId, usage: spent });
+          await settleUsage(meter, { orgId, entryId: answerEntry, usage: spent });
         } else await refund("stopped", usage);
       } else await refund("failed", usage);
 

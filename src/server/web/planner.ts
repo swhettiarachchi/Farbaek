@@ -1,7 +1,7 @@
 /**
  * Planning a turn's web research (stage 205, ADR 0222; stage 206, ADR 0223). A short, self-contained English question that
- * plainly needs the web is planned here with no model call (core/web/plan.ts). Otherwise the fast model of the provider that
- * will answer decides whether the web is needed at all and writes the searches, in at most four seconds, reading only the
+ * plainly needs the web is planned here with no model call (core/web/plan.ts). Otherwise the everyday model of the provider that
+ * will answer decides whether the web is needed at all and writes the searches, in at most six seconds, reading only the
  * question and the last few turns (never page text or files). Whatever it returns is checked:
  *
  * - it may say "none" only when the message's own words didn't already ask for the web ("latest", "today", "search for");
@@ -15,6 +15,15 @@ import { FRESHNESS, freshnessOf, GAP_PROMPT, localPlan, parseGap, parsePlan, PLA
 import { soundsLikeNews, soundsLikeRoundup } from "@/core/web/intent";
 import type { ProviderUsage } from "@/server/ai/contract-drafter";
 import type { ChatModel } from "@/server/ai/chat-model";
+
+/**
+ * The most the planner's two small calls may write. The searches themselves are short; the rest is for Claude Sonnet, which thinks
+ * before it answers and whose thinking counts here (ADR 0377). A plan cut off part-way can't be read, and the local one is used.
+ */
+export const PLANNER_OUTPUT_TOKENS = 2_000;
+export const GAP_OUTPUT_TOKENS = 1_500;
+/** How long an answer waits for either of them. */
+export const PLANNER_WAIT_MS = 6_000;
 
 export interface PlannerInput {
   question: string;
@@ -55,9 +64,9 @@ export async function planSearch(input: PlannerInput): Promise<PlannerResult> {
   const fallback = localPlan(input.question, year);
   const wanted = input.need.need === "search" || input.need.need === "deep";
   if (input.local || !input.model?.complete || !input.modelId) return { plan: fallback, usage: null, via: "local" };
-  const timeout = AbortSignal.timeout(input.timeoutMs ?? 4_000);
+  const timeout = AbortSignal.timeout(input.timeoutMs ?? PLANNER_WAIT_MS);
   const reply = await input.model.complete(
-    { model: input.modelId, system: PLANNER_PROMPT, input: plannerInput(input.question, input.earlier, input.now, input.known), maxOutputTokens: 800 },
+    { model: input.modelId, system: PLANNER_PROMPT, input: plannerInput(input.question, input.earlier, input.now, input.known), maxOutputTokens: PLANNER_OUTPUT_TOKENS },
     AbortSignal.any([input.signal, timeout]),
   );
   if (!reply.text) return { plan: fallback, usage: reply.usage, via: "fallback", miss: timeout.aborted ? "late" : "no-answer" };
@@ -101,7 +110,7 @@ export async function planGap(input: GapInput): Promise<{ queries: string[]; usa
     `Searches already run:\n${input.queries.map((q) => `- ${q}`).join("\n")}`,
     `Pages found (titles only):\n${input.titles.slice(0, 12).map((t) => `- ${t.replace(/\s+/g, " ").slice(0, 160)}`).join("\n")}`,
   ].join("\n\n");
-  const reply = await input.model.complete({ model: input.modelId, system: GAP_PROMPT, input: text, maxOutputTokens: 500 }, AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs ?? 4_000)]));
+  const reply = await input.model.complete({ model: input.modelId, system: GAP_PROMPT, input: text, maxOutputTokens: GAP_OUTPUT_TOKENS }, AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs ?? PLANNER_WAIT_MS)]));
   return { queries: reply.text ? parseGap(reply.text, input.queries) : [], usage: reply.usage };
 }
 

@@ -15,9 +15,9 @@ enum Effort: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .fast: return "The quickest models. Stretches your usage furthest."
-        case .balanced: return "Farbaek picks the model for each step. Recommended."
-        case .deep: return "The strongest model your plan includes, for hard problems. Uses your usage faster."
+        case .fast: return "The least thinking, for small changes. Stretches your usage furthest."
+        case .balanced: return "Thinks as much as most work needs. Recommended."
+        case .deep: return "Thinks hardest, for hard problems. Uses your usage faster."
         }
     }
 }

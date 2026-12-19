@@ -10,10 +10,11 @@ Every AI model Farbaek uses, written from the code by `src/core/ai/model-registr
 
 | Model | Id | Makes | Used for | Tiers | Input | Output | Price read on |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude Haiku 5.5 | `claude-haiku-5-5` | text | Chat, Build and drafting | fast | $0.1 | $0.5 | not recorded |
-| Claude Sonnet 5.5 | `claude-sonnet-5-5` | text | Chat, Build and drafting | standard | $2 | $10 | not recorded |
-| Claude Opus 5.5 | `claude-opus-5-5` | text | Chat, Build and drafting | strong | $4 | $20 | not recorded |
-| Claude Fable 5.1 | `claude-fable-5-1` | text | Chat, Build and drafting | frontier | $10 | $50 | not recorded |
+| Claude Haiku 5.5 | `claude-haiku-5-5` | text | Not used now | none | $0.1 | $0.5 | not recorded |
+| Claude Sonnet 5.5 | `claude-sonnet-5-5` | text | Chat, Build and drafting | fast, standard | $2 | $10 | not recorded |
+| Claude Sonnet 5 | `claude-sonnet-5` | text | Only when Anthropic hands it a question Sonnet 5.5 declined | none | $2 | $10 | 2026-12-19 |
+| Claude Opus 5.5 | `claude-opus-5-5` | text | Chat | strong | $4 | $20 | not recorded |
+| Claude Fable 5.1 | `claude-fable-5-1` | text | Chat | frontier | $10 | $50 | not recorded |
 
 ## OpenAI
 

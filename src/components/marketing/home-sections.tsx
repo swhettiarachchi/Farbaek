@@ -94,7 +94,7 @@ export function PricingBand() {
             <h2 id="pricing-band-title" className="text-[1.625rem] font-medium leading-tight tracking-[-0.03em] sm:text-[2rem]">
               Plans and pricing
             </h2>
-            <p className="mt-2 max-w-[38rem] text-body leading-relaxed text-ink-2">Start free, no card. Paid plans add more AI usage, stronger models and more people in your workspace.</p>
+            <p className="mt-2 max-w-[38rem] text-body leading-relaxed text-ink-2">Start free, no card. Paid plans add more AI usage, more projects and more people in your workspace.</p>
           </div>
           <Link href="/pricing" className="group inline-flex h-11 shrink-0 items-center gap-1.5 self-start rounded-full bg-primary px-5 text-sm font-medium text-on-primary transition-colors duration-200 hover:bg-primary-hover sm:self-auto">
             See the plans

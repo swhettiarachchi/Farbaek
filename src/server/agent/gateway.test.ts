@@ -142,14 +142,30 @@ describe("one model step through the gateway", () => {
     expect(calls[1]!.input).toMatchObject({ status: "settled", units: 220, refundReason: null, usage: { cacheWriteTokens: 2_000, cacheReadTokens: 40_000 } });
   });
 
-  it("uses Deep effort to reach Opus on Pro, and ignores a model the plan doesn't include", async () => {
+  it("thinks harder on Deep with the same Sonnet, and ignores a model the plan doesn't include (ADR 0377)", async () => {
     const deep = fakeModel(reply());
     await callModel(fakeDeps().deps, deep, agent, body({ effort: "deep" }));
-    expect(deep.requests[0]).toMatchObject({ model: "claude-opus-5-5", thinking: "high" });
+    expect(deep.requests[0]).toMatchObject({ model: "claude-sonnet-5-5", thinking: "high" });
     const pinned = fakeModel(reply());
     const r = await callModel(fakeDeps().deps, pinned, agent, body({ pinned: "claude-fable-5-1" }));
     expect(pinned.requests[0]!.model).toBe("claude-sonnet-5-5");
     expect(r).toMatchObject({ ok: true, value: { note: expect.stringMatching(/isn't included/) } });
+  });
+
+  it("takes a shorter step when a full one doesn't fit in what's left, and limits the reply to what it reserved (ADR 0377)", async () => {
+    const { deps } = fakeDeps({ billing: { state: "free" } });
+    const tried: number[] = [];
+    const left = 1_000;
+    const low: GatewayDeps = { ...deps, reserveUsage: async (input) => (tried.push(input.units), input.units <= left ? { ok: true, value: "entry-1" } : { ok: false, error: "QUOTA_EXCEEDED" }) };
+    const model = fakeModel(reply());
+    expect(await callModel(low, model, agent, body())).toMatchObject({ ok: true });
+    expect(tried).toHaveLength(2);
+    expect(tried[1]!).toBeLessThanOrEqual(left);
+    expect(model.requests[0]!.maxTokens).toBe(8_000);
+    // With too little left for even a short step, nothing is asked.
+    const none = fakeModel(reply());
+    expect(await callModel({ ...low, reserveUsage: async () => ({ ok: false, error: "QUOTA_EXCEEDED" }) }, none, agent, body())).toMatchObject({ ok: false, code: "QUOTA_EXCEEDED" });
+    expect(none.requests).toEqual([]);
   });
 
   it("prices later steps mostly as cache reads", () => {
@@ -221,15 +237,14 @@ describe("Tool Definition Pinning (ADR 0133)", () => {
     expect(model.requests).toEqual([]);
   });
 
-  it("writes a first build with Sonnet on Free for Farbaek's own runs only (ADR 0158)", async () => {
+  it("writes with Sonnet on Free, a first build or not, for Farbaek's own runs and paired agents alike (ADR 0158, ADR 0377)", async () => {
     const free = { billing: { state: "free" } as BillingSnapshot };
     const own = fakeModel(reply());
     await callModel(fakeDeps(free).deps, own, { ...agent, agentId: "run:r1" }, body({ design: true }));
     expect(own.requests[0]!.model).toBe("claude-sonnet-5-5");
-    // A paired agent asking for it gets the plan's usual model.
     const paired = fakeModel(reply());
     await callModel(fakeDeps(free).deps, paired, agent, body({ design: true }));
-    expect(paired.requests[0]!.model).toBe("claude-haiku-5-5");
+    expect(paired.requests[0]!.model).toBe("claude-sonnet-5-5");
   });
 
   it("doesn't pin Farbaek's own cloud runs, which bring Farbaek's tools", async () => {

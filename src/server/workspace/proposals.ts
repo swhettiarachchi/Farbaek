@@ -40,7 +40,7 @@ import type { ChangeProposer, ProposalBrief } from "@/server/ai/change-proposer"
 import { proposalPromptTokens } from "@/server/ai/prompts";
 import { type Effort } from "@/core/agent/routing";
 import { routeModel } from "@/server/ai/routing";
-import { refundAndFail, reserveUsage, settleUsage, type AiUsageDeps, type ModelSource } from "./ai-usage";
+import { draftRooms, refundAndFail, reserveRoom, settleUsage, type AiUsageDeps, type ModelSource } from "./ai-usage";
 import { MESSAGES, codeFromDatabaseError, fail, planSteps, requireContributor, requirePermission, type RpcResult, type TransitionStep, type WriteDeps, type WriteResult } from "./use-cases";
 
 export const MAX_CONTEXT_FILES = 20;
@@ -189,16 +189,17 @@ export async function proposeChange(
 ` : ""}${input.notes.slice(0, 4_000)}`,
   };
   if (!snapshot || !plan) return fail("ENTITLEMENT_UNAVAILABLE");
-  // Writing code: Auto routing uses the standard model, stronger on Deep where the plan includes it.
+  // Writing code: Auto's one Claude model, thinking as hard as the effort asks (ADR 0377).
   const proposer = models.create(routeModel({ plan, family: models.family, step: "write", effort: input.effort ?? "balanced" }));
-  const units = reserveUnits(proposer.model, proposalPromptTokens(brief), proposer.maxOutputTokens);
-  const reserved = await reserveUsage(deps, { orgId: input.orgId, userId: input.userId, taskId: task.id, operation: "change_proposal", units, manual: MANUAL_FILES, billing: { snapshot, plan } });
+  const promptTokens = proposalPromptTokens(brief);
+  const units = (outputTokens: number) => reserveUnits(proposer.model, promptTokens, outputTokens);
+  const reserved = await reserveRoom(deps, { orgId: input.orgId, userId: input.userId, taskId: task.id, operation: "change_proposal", units, manual: MANUAL_FILES, billing: { snapshot, plan } }, draftRooms(proposer.maxOutputTokens));
   if (!reserved.ok) return reserved;
-  const { entryId } = reserved.value;
+  const { entryId, outputTokens } = reserved.value;
 
   let outcome;
   try {
-    outcome = await proposer.propose(brief);
+    outcome = await proposer.propose(brief, undefined, outputTokens);
   } catch {
     outcome = { ok: false as const, failure: "PROVIDER_ERROR" as const, usage: null };
   }

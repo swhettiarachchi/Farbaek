@@ -7,7 +7,7 @@
  * against a schema, and findings may name only files that were sent.
  */
 import { z } from "zod";
-import { allowedModels, route, type ModelFamily, type TierOverrides } from "@/core/agent/routing";
+import { autoModels, route, type ModelFamily, type TierOverrides } from "@/core/agent/routing";
 import type { EffectivePlan } from "@/core/billing/trial";
 import type { ProposedChange, Violation } from "@/core/realityloop/change-proposal";
 import type { IntentContract } from "@/core/realityloop/contract";
@@ -130,13 +130,15 @@ export function acceptSecondCheck(request: SecondCheckRequest, output: SecondChe
 
 /**
  * The model that checks: a different one from the model that wrote the change
- * whenever the plan includes another, preferring the one review would use.
+ * whenever Auto has another, preferring the one review would use. On Claude
+ * Auto has one model (ADR 0377), so a change Sonnet wrote is read again by
+ * Sonnet and said so; with OpenAI connected its model checks instead.
  */
 export function checkerModel(plan: EffectivePlan, family: ModelFamily, authorModel: string | null, overrides?: TierOverrides): { model: string; independent: boolean } {
   const preferred = route({ plan, family, step: "review", effort: "balanced", overrides }).model;
   if (preferred !== authorModel) return { model: preferred, independent: true };
-  const others = allowedModels(plan, family, overrides).filter((m) => m !== authorModel);
-  // The strongest other model the plan includes.
+  const others = autoModels(plan, family, overrides).filter((m) => m !== authorModel);
+  // The strongest other model Auto may use: never one only a person may pick.
   const other = others.at(-1);
   return other ? { model: other, independent: true } : { model: preferred, independent: false };
 }

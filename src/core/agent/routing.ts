@@ -1,14 +1,17 @@
 /**
- * Auto routing (ADR 0021): Farbaek picks the model for each step, so people
- * get strong results without choosing models or paying frontier prices for
- * reading files.
+ * Auto routing (ADR 0021, changed by ADR 0377): Farbaek picks the model for
+ * each step, so people get strong results without choosing models.
  *
- * - Reading, searching, planning and summaries go to the fast model.
- * - Writing code and drafting go to the standard model.
- * - Deep effort, or two failures in a row, step up to the strong model on
- *   plans that include it (Pro and up), and Deep goes to the frontier model
- *   on Max 2x and up.
- * - Free uses the fast model only.
+ * On Claude, Auto is one model for everything, on every plan: Claude Sonnet
+ * 5.5 (the owner's choice of 2026-12-19). What changes with the step is how
+ * hard it thinks: less at Fast, more at Deep. A caller that says two tries in
+ * a row failed gets harder thinking too, though nothing in Build says so yet.
+ * Auto never goes above the standard tier there (AUTO_CEILING), so Opus and
+ * Fable run only when a person picks them on a plan that includes them.
+ *
+ * The tiers stay, because Gemini still has a model for each, because a plan's
+ * tier still says which models its people may pick, and because Office Space
+ * can switch a tier to another model (ADR 0090).
  *
  * People choose an effort (Fast, Balanced, Deep). Pro and up may pin a
  * model they're entitled to. Every choice is re-checked on the server, so a
@@ -32,10 +35,14 @@ export const TIERS = ["fast", "standard", "strong", "frontier"] as const;
 export type Tier = (typeof TIERS)[number];
 
 export const TIER_MODELS: Record<ModelFamily, Record<Tier, ModelId>> = {
-  anthropic: { fast: "claude-haiku-5-5", standard: "claude-sonnet-5-5", strong: "claude-opus-5-5", frontier: "claude-fable-5-1" },
+  // One model for the fast and the standard tier (ADR 0377): Haiku is no longer used.
+  anthropic: { fast: "claude-sonnet-5-5", standard: "claude-sonnet-5-5", strong: "claude-opus-5-5", frontier: "claude-fable-5-1" },
   // Gemini has no frontier tier above Argon.
   gemini: { fast: "gemini-3.5-flash-lite", standard: "gemini-3.8-flash", strong: "gemini-4-argon", frontier: "gemini-4-argon" },
 };
+
+/** The highest tier Auto chooses by itself. Above it, a model answers only when a person picked it (ADR 0377). */
+export const AUTO_CEILING: Record<ModelFamily, Tier> = { anthropic: "standard", gemini: "frontier" };
 
 /** A tier switched to another priced model at runtime (ADR 0090). Applies to Anthropic only. */
 export type TierOverrides = Partial<Record<Tier, ModelId>>;
@@ -56,11 +63,19 @@ export function maxTier(plan: EffectivePlan): Tier {
 const rank = (t: Tier) => TIERS.indexOf(t);
 const cap = (t: Tier, max: Tier): Tier => (rank(t) > rank(max) ? max : t);
 
-/** The models a plan may use, cheapest first, without duplicates. */
-export function allowedModels(plan: EffectivePlan, family: ModelFamily, overrides?: TierOverrides): ModelId[] {
-  const max = maxTier(plan);
+const modelsUpTo = (max: Tier, family: ModelFamily, overrides?: TierOverrides): ModelId[] => {
   const models = tierModels(family, overrides);
   return [...new Set(TIERS.filter((t) => rank(t) <= rank(max)).map((t) => models[t]))];
+};
+
+/** The models a plan may use, cheapest first, without duplicates. Those above Auto's own answer only when picked. */
+export function allowedModels(plan: EffectivePlan, family: ModelFamily, overrides?: TierOverrides): ModelId[] {
+  return modelsUpTo(maxTier(plan), family, overrides);
+}
+
+/** The models Farbaek may choose by itself on a plan, cheapest first. */
+export function autoModels(plan: EffectivePlan, family: ModelFamily, overrides?: TierOverrides): ModelId[] {
+  return modelsUpTo(cap(maxTier(plan), AUTO_CEILING[family]), family, overrides);
 }
 
 /** The tier a step needs at an effort, before the plan's cap. */
@@ -86,7 +101,7 @@ export interface RouteInput {
   /**
    * A site's first build or a design upgrade (ADR 0158): on a plan capped at fast models, writing at
    * Balanced or Deep uses the standard model, so a free workspace's first impression is its best work.
-   * Farbaek sets it on the server for its own cloud runs only.
+   * Farbaek sets it on the server for its own cloud runs only. On Claude both tiers are the same model.
    */
   designPass?: boolean;
 }
@@ -102,7 +117,12 @@ export interface RouteChoice {
 
 export function route(input: RouteInput): RouteChoice {
   const max = maxTier(input.plan);
-  const thinking = input.effort === "fast" ? "low" : input.effort === "deep" ? "high" : "medium";
+  const auto = cap(max, AUTO_CEILING[input.family]);
+  const failures = input.failures ?? 0;
+  const wanted = wantedTier(input.step, input.effort, failures);
+  // Where two failures can't step up to a stronger model, the same one thinks harder instead.
+  const thinkHarder = failures >= 2 && rank(wanted) > rank(auto);
+  const thinking = input.effort === "deep" || thinkHarder ? "high" : input.effort === "fast" ? "low" : "medium";
   const allowed = allowedModels(input.plan, input.family, input.overrides);
   const models = tierModels(input.family, input.overrides);
 
@@ -112,14 +132,15 @@ export function route(input: RouteInput): RouteChoice {
     if (pinTier && canPin && allowed.includes(models[pinTier])) {
       return { model: models[pinTier], tier: pinTier, thinking, note: null };
     }
-    const tier = cap(wantedTier(input.step, input.effort, input.failures ?? 0), max);
+    const tier = cap(wanted, auto);
     const why = canPin ? "isn't included in this plan" : "can be chosen from the Pro plan up";
     return { model: models[tier], tier, thinking, note: `That model ${why}, so Farbaek chose one for you.` };
   }
 
-  const wanted = wantedTier(input.step, input.effort, input.failures ?? 0);
   const design = input.designPass === true && max === "fast" && input.step === "write" && input.effort !== "fast";
-  const tier = design ? "standard" : cap(wanted, max);
-  const note = design ? null : max === "fast" && rank(wanted) > rank(max) ? "Free uses fast models. Paid plans use stronger ones for writing code." : null;
+  const tier = design ? "standard" : cap(wanted, auto);
+  // Said only where a paid plan really would have used another model.
+  const paid = models[cap(wanted, AUTO_CEILING[input.family])];
+  const note = !design && max === "fast" && rank(wanted) > rank(max) && paid !== models[tier] ? "Free uses fast models. Paid plans use stronger ones for writing code." : null;
   return { model: models[tier], tier, thinking, note };
 }

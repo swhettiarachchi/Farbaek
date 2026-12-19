@@ -24,5 +24,6 @@ export interface ChangeProposer {
   readonly model: string;
   /** The most a proposal can write, thinking included: usage is reserved for it before the call. */
   readonly maxOutputTokens: number;
-  propose(brief: ProposalBrief, signal?: AbortSignal): Promise<ProposalOutcome>;
+  /** `room` is the limit that was reserved, when less than the most fitted (ADR 0377). */
+  propose(brief: ProposalBrief, signal?: AbortSignal, room?: number): Promise<ProposalOutcome>;
 }
