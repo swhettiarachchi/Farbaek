@@ -15,6 +15,7 @@ import type { AssistOutput, PlanOp } from "@/core/survey/assistant/ops";
 import type { SurveyDocument } from "@/core/survey/document";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { SURVEY_FREE_BOOST, surveyFreeBoosted } from "@/server/ai/config";
+import { failureCode, type ClaudeFailure } from "@/server/ai/claude-status";
 import { routeModel } from "@/server/ai/routing";
 import { SURVEY_ASSIST_PROMPT, surveyAssistMessage, type SurveyAssistOutcome, type SurveyAssistant } from "@/server/ai/survey-assistant";
 import { refundUsage, reserveMetered, resolveMetering, settleUsage, type AiUsageDeps, type FreeUsageDeps, type ModelSource } from "@/server/workspace/ai-usage";
@@ -44,7 +45,10 @@ const FAILURES = {
   INCOMPLETE: "The answer came back incomplete, so it wasn't counted. Try again, or say it more simply.",
   PROVIDER_BUSY: "The AI provider is busy, so it wasn't counted. Try again in a minute.",
   PROVIDER_ERROR: "The assistant didn't finish, so it wasn't counted. Try again.",
-} as const;
+  // Turned away because of the account, not the words (stage 364): trying again can't help, so it isn't suggested.
+  PROVIDER_OFF: "Farbaek's AI is off right now. The cause is on Farbaek's side, not in your words, and nothing was counted.",
+  OWN_KEY_OFF: "Claude didn't accept this workspace's own AI key, so nothing was read or counted. An owner or admin can check the key, and its credit, in Settings.",
+} as const satisfies Record<ClaudeFailure, string>;
 
 /**
  * The operations as kept in the turn's record, inside the table's 64 KB check: each quote shortened, and when they're still too large
@@ -118,7 +122,7 @@ export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssista
   }
   if (!outcome.ok) {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
-    return fail(outcome.failure === "PROVIDER_BUSY" ? "AI_BUSY" : outcome.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", FAILURES[outcome.failure]);
+    return fail(failureCode(outcome.failure), FAILURES[outcome.failure]);
   }
 
   // The same checks the browser runs: what survives is what the surveyor will see.

@@ -7,7 +7,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { SketchReadSchema, type SketchReadOutput } from "@/core/survey/autosurvey/sketch";
-import type { DraftFailure, ProviderUsage } from "./contract-drafter";
+import { claudeFault, noteClaudeAnswered, type ClaudeFailure } from "./claude-status";
+import type { ProviderUsage } from "./contract-drafter";
 
 export const SKETCH_READ_PROMPT = `You read photos of a licensed land surveyor's own field sketches from a survey in Sri Lanka, so Farbaek can check what is written on them against the instrument's data. You get one to six images, and JSON naming each image's file.
 
@@ -58,7 +59,7 @@ export interface SketchImage {
   data: Buffer;
 }
 
-export type SketchReadOutcome = { ok: true; output: SketchReadOutput; usage: ProviderUsage } | { ok: false; failure: DraftFailure; usage: ProviderUsage | null };
+export type SketchReadOutcome = { ok: true; output: SketchReadOutput; usage: ProviderUsage } | { ok: false; failure: ClaudeFailure; usage: ProviderUsage | null };
 
 export interface SketchReader {
   readonly model: string;
@@ -102,15 +103,14 @@ export function createAnthropicSketchReader(options: { model: string; client?: A
           { signal },
         );
         const message = await stream.finalMessage();
+        if (!options.client) noteClaudeAnswered("sketch_read");
         const u = message.usage;
         const usage: ProviderUsage = { model: message.model, inputTokens: u.input_tokens, outputTokens: u.output_tokens, cacheWriteTokens: u.cache_creation_input_tokens ?? 0, cacheReadTokens: u.cache_read_input_tokens ?? 0 };
         if (message.stop_reason === "refusal") return { ok: false, failure: "REFUSED", usage };
         if (message.stop_reason === "max_tokens" || !message.parsed_output) return { ok: false, failure: "INCOMPLETE", usage };
         return { ok: true, output: message.parsed_output, usage };
       } catch (error) {
-        if (error instanceof Anthropic.RateLimitError || error instanceof Anthropic.InternalServerError || error instanceof Anthropic.APIConnectionTimeoutError) return { ok: false, failure: "PROVIDER_BUSY", usage: null };
-        if (error instanceof Anthropic.APIError || error instanceof Anthropic.APIUserAbortError) return { ok: false, failure: "PROVIDER_ERROR", usage: null };
-        return { ok: false, failure: "INCOMPLETE", usage: null };
+        return { ok: false, failure: claudeFault("sketch_read", options.model, error, !options.client), usage: null };
       }
     },
   };

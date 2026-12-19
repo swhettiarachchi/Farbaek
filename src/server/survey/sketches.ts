@@ -17,6 +17,7 @@ import type { CloseUp } from "./close-ups";
 import { PHOTO_MAX } from "@/core/survey/sketchintel/check-record";
 import { imageSize } from "@/core/chat/files";
 import type { SurveyPoint } from "@/core/survey/parcel";
+import { failureCode, type ClaudeFailure } from "@/server/ai/claude-status";
 import type { ProviderUsage } from "@/server/ai/contract-drafter";
 import { TIERS, tierModels } from "@/core/agent/routing";
 import { routeModel } from "@/server/ai/routing";
@@ -49,7 +50,9 @@ const FAILURES = {
   INCOMPLETE: "The sketches couldn't be read completely, so it wasn't counted. Try again.",
   PROVIDER_BUSY: "The AI provider is busy, so it wasn't counted. Try again in a minute.",
   PROVIDER_ERROR: "Reading the sketches didn't finish, so it wasn't counted. Try again.",
-} as const;
+  PROVIDER_OFF: "Farbaek's AI is off right now, so the sketches weren't read and nothing was counted. The cause is on Farbaek's side: trying again won't help until it's put right.",
+  OWN_KEY_OFF: "Claude didn't accept this workspace's own AI key, so the sketches weren't read and nothing was counted. An owner or admin can check the key, and its credit, in Settings.",
+} as const satisfies Record<ClaudeFailure, string>;
 
 type Deps = WriteDeps & AiUsageDeps & FreeUsageDeps & SurveyDraftDeps;
 
@@ -88,7 +91,7 @@ export async function readFieldSketches(
   if (worked.length === 0) {
     const first = outcomes[0] as Extract<SketchReadOutcome, { ok: false }>;
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage, reason: "failed" });
-    return fail(first.failure === "PROVIDER_BUSY" ? "AI_BUSY" : first.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", FAILURES[first.failure]);
+    return fail(failureCode(first.failure), FAILURES[first.failure]);
   }
   // Each read's numbers settled by where they're written (stage 312, ADR 0316), before the reads are merged; then the numbers the reads
   // gave differently at one place. Each photo is fitted once, from every read's numbers (stage 317, ADR 0321), so a number one read got
@@ -143,7 +146,9 @@ const CHECK_FAILURES = {
   INCOMPLETE: "The check against the sketch didn't finish, so it wasn't counted.",
   PROVIDER_BUSY: "The AI provider is busy, so the check against the sketch wasn't counted. Try it again in a minute.",
   PROVIDER_ERROR: "The check against the sketch didn't finish, so it wasn't counted.",
-} as const;
+  PROVIDER_OFF: "Farbaek's AI is off right now, so the plan wasn't checked against the sketch and nothing was counted. The cause is on Farbaek's side.",
+  OWN_KEY_OFF: "Claude didn't accept this workspace's own AI key, so the plan wasn't checked against the sketch and nothing was counted. An owner or admin can check the key in Settings.",
+} as const satisfies Record<ClaudeFailure, string>;
 
 /**
  * An independent check of the plan against the sketch's photos (stage 263, ADR 0271), metered as a sketch read (survey_read): one call,
@@ -176,7 +181,7 @@ export async function checkPlanAgainstSketch(
   const outcome = await checker.check(images, items, undefined, places, closeUps).catch((): SketchCheckOutcome => ({ ok: false, failure: "PROVIDER_ERROR", usage: null }));
   if (!outcome.ok) {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
-    return fail(outcome.failure === "PROVIDER_BUSY" ? "AI_BUSY" : outcome.failure === "REFUSED" ? "AI_REFUSED" : "AI_INCOMPLETE", CHECK_FAILURES[outcome.failure]);
+    return fail(failureCode(outcome.failure), CHECK_FAILURES[outcome.failure]);
   }
   let check: SketchCheck;
   try {
