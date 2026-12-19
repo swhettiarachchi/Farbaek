@@ -34,6 +34,8 @@ A fresh agent read the change before the pull request. Each of these was real, a
 ## Verified
 
 - The whole test suite: 7,145 passed, 20 skipped, none failed. Types and lint are clean.
+- A production build passes, and all 16 browser journeys pass against it (`pnpm qa:journeys`, 53 steps).
+- Looked at in that build at 1280 wide: the prices page names Sonnet on every plan, and Chat's list has Sonnet first after Auto and no Haiku.
 - New and changed tests: Auto is Sonnet on every plan, answer style and question; asking again and the next question stay on it; Build's steps are Sonnet on every plan and effort; OpenAI stands by and is named when it answers; a shorter reply when usage is low, for an answer, a build's step, a plan draft and any reservation; an answer that came back empty isn't charged; Sonnet 5's price.
 
 ## Not verified
