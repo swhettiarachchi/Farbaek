@@ -18,6 +18,7 @@ import { sketchRecordSchema } from "./autosurvey/sketch";
 import { codeEntrySchema, commonCodes, type CodeEntry } from "./codes";
 import { CLITCHES_MAX, clitchSchema, onWell, type Clitch } from "./clitch";
 import { GRAMMARS } from "./grammar";
+import { letteringSchema } from "./lettering/style";
 import { CLARITY, PAGE_PARTS, SOURCES_MAX, figuresRecordSchema } from "./oldplan/figures";
 import { LINES_MAX, PLAN_AS, SETTLED, ownFactsSchema, readLineSchema } from "./oldplan/lines";
 
@@ -480,6 +481,12 @@ export const surveyDocumentSchema = z.object({
         .refine((l) => new Set(l).size === l.length, "Each hidden point once."),
     })
     .optional(),
+  /**
+   * The plan's lettering (stage 371, ADR 0379): how each kind of words looks, what is different about single pieces, and words put on the
+   * paper by hand. Presentation only: no figure, code or place is kept here, and none is changed by it. Absent until the surveyor sets
+   * a style, so earlier plans and approvals are composed exactly as they were.
+   */
+  lettering: letteringSchema.optional(),
   /**
    * Symbols the surveyor places on the plan from the symbol library (stage 346, ADR 0348): at a surveyed point, which they follow, or at
    * grid coordinates; turned, sized on paper, with words beside them, each hidden or shown, and all of them shown or not. What's drawn

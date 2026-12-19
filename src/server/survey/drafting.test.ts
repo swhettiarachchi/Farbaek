@@ -9,11 +9,11 @@ import { SAMPLE_POINTS } from "@/core/survey/fixtures";
 import { createHash } from "node:crypto";
 import type { FiguresOutput } from "@/core/survey/oldplan/figures";
 import type { InventoryOutput } from "@/core/survey/oldplan/lines";
-import type { DraftRequest, FiguresRequest, SurveyDraftOutcome, SurveyDrafter, SurveyFiguresOutcome, SurveyInventoryOutcome } from "@/server/ai/survey-drafter";
+import type { DraftRequest, FiguresRequest, SurveyDraftOutcome, SurveyDrafter, SurveyFiguresOutcome, SurveyInventoryOutcome, SurveyLetteringOutcome } from "@/server/ai/survey-drafter";
 import type { AiUsageDeps, FreeUsageDeps } from "@/server/workspace/ai-usage";
 import type { OrgRole } from "@/server/workspace/types";
 import type { WriteDeps } from "@/server/workspace/use-cases";
-import { draftSurveyPlan, imageTypeOf, namedPoints, pdfPages, readSurveyPhotos, scanName, scanTypeOf, type SurveyDraftDeps } from "./drafting";
+import { draftSurveyPlan, findLettering, imageTypeOf, namedPoints, pdfPages, readSurveyPhotos, scanName, scanTypeOf, type SurveyDraftDeps } from "./drafting";
 
 const usage = { model: "claude-sonnet-5-5", inputTokens: 1_200, outputTokens: 400, cacheWriteTokens: 0, cacheReadTokens: 0 };
 const BRIEF = "Lot A is points 1 2 4 6, called Sample Watta.";
@@ -30,7 +30,7 @@ const OUTPUT: DraftOutput = {
 };
 
 /** A labelled fake drafter: it never calls a model. */
-function fakeDrafter(result: SurveyDraftOutcome, copies: (SurveyFiguresOutcome | "throws")[] = [], list: SurveyInventoryOutcome | "throws" = { ok: false, failure: "PROVIDER_ERROR", usage: null }) {
+function fakeDrafter(result: SurveyDraftOutcome, copies: (SurveyFiguresOutcome | "throws")[] = [], list: SurveyInventoryOutcome | "throws" = { ok: false, failure: "PROVIDER_ERROR", usage: null }, letters: SurveyLetteringOutcome | "throws" = "throws") {
   const d = {
     model: "claude-sonnet-5-5",
     maxOutputTokens: 12_000,
@@ -47,6 +47,11 @@ function fakeDrafter(result: SurveyDraftOutcome, copies: (SurveyFiguresOutcome |
       const copy = copies[r.pass - 1] ?? { ok: false, failure: "PROVIDER_ERROR", usage: null };
       if (copy === "throws") throw new Error("fake failure");
       return copy;
+    },
+    async lettering(r: unknown): Promise<SurveyLetteringOutcome> {
+      d.requests.push(r);
+      if (letters === "throws") throw new Error("fake failure");
+      return letters;
     },
     async draft(r: DraftRequest) {
       d.requests.push(r);
@@ -411,5 +416,45 @@ describe("figures that are not read again (stage 360)", () => {
     expect(drafter.passes).toEqual([]);
     expect(r.value.figures).toMatchObject({ reads: 0, missed: expect.stringMatching(/^This plan has been read from 24 scans already/) });
     expect(r.value.document.detailsRead?.figures).toBeUndefined();
+  });
+});
+
+describe("finding where an old plan's words stand, to measure their lettering", () => {
+  const image = { mediaType: "image/jpeg" as const, data: Buffer.from([0xff, 0xd8, 0xff, 1]), name: "my old plan.jpg" };
+  const line = { kind: "title" as const, words: "of an allotment of land", x: 100, y: 100, w: 300, h: 10, underlined: false };
+  const output = { turn: "none" as const, frame: { x: 50, y: 40, w: 900, h: 920 }, lines: [line, { ...line, words: "-" }] };
+  const who = { orgId: "o1", userId: "u1", projectId: "p1", image };
+  const make = (letters: SurveyLetteringOutcome | "throws") => fakeDrafter({ ok: false, failure: "PROVIDER_ERROR", usage: null }, [], "throws", letters);
+
+  it("sends the picture and nothing of the plan, counts it as a read, and records counts only", async () => {
+    const f = fakeDeps();
+    const drafter = make({ ok: true, output, usage });
+    const r = await findLettering(f.deps, { family: "anthropic", create: () => drafter }, who);
+    expect(r).toMatchObject({ ok: true, value: { turn: 0, lines: [{ role: "title", words: "of an allotment of land" }] } });
+    expect(drafter.requests).toEqual([{ images: [image] }]);
+    expect(f.calls.map((c) => c.name)).toEqual(["reserve", "settle", "record"]);
+    expect(f.calls[0]!.input).toMatchObject({ operation: "survey_read" });
+    expect(f.calls[2]!.input).toEqual({ orgId: "o1", actor: "u1", projectId: "p1", operation: "survey_read", model: "claude-sonnet-5-5", accepted: 1, dropped: 1, questions: 0 });
+  });
+
+  it("gives back a read that failed, or that found no words it could use", async () => {
+    const failed: (SurveyLetteringOutcome | "throws")[] = ["throws", { ok: false, failure: "PROVIDER_BUSY", usage: null }, { ok: true, output: { ...output, lines: [{ ...line, w: 0 }] }, usage }];
+    for (const letters of failed) {
+      const f = fakeDeps();
+      const r = await findLettering(f.deps, { family: "anthropic", create: () => make(letters) }, who);
+      expect(r.ok).toBe(false);
+      expect(f.calls.map((c) => c.name)).toEqual(["reserve", "settle"]);
+      expect(f.calls[1]!.input).toMatchObject({ status: "refunded" });
+    }
+  });
+
+  it("spends nothing for a viewer, a PDF or a picture that's too large", async () => {
+    const create = () => make({ ok: true, output, usage });
+    const viewer = fakeDeps("viewer");
+    expect(await findLettering(viewer.deps, { family: "anthropic", create }, who)).toMatchObject({ ok: false, code: "FORBIDDEN" });
+    const f = fakeDeps();
+    expect(await findLettering(f.deps, { family: "anthropic", create }, { ...who, image: { ...image, mediaType: "application/pdf" } })).toMatchObject({ ok: false, code: "INVALID_REQUEST" });
+    expect(await findLettering(f.deps, { family: "anthropic", create }, { ...who, image: { ...image, data: Buffer.alloc(2_000_000) } })).toMatchObject({ ok: false, code: "INVALID_REQUEST" });
+    expect([...viewer.calls, ...f.calls]).toEqual([]);
   });
 });

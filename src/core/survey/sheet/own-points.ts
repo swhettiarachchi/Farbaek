@@ -3,7 +3,7 @@
  * a line or a lot runs through is drawn as that line's point is, not twice. It isn't a mark: nothing was found there, so it has no circle
  * and no code.
  */
-import { atPage, moved, pointsOnLines, text, textQuad, visible, type DrawCtx } from "./draw";
+import { atPage, dressOf, moved, pointsOnLines, text, textQuad, visible, type DrawCtx } from "./draw";
 import { textWidth } from "./scene";
 
 /** Half the cross's arm on paper, mm. */
@@ -30,13 +30,15 @@ export function drawOwnPoints(ctx: DrawCtx): void {
       ctx.placer.add([[x - a, y - a], [x + a, y - a], [x + a, y + a], [x - a, y + a]]);
     }
     if (!visible(doc, "POINT_NUMBERS")) continue;
-    const size = ctx.sizes.small;
-    const r = a + 0.6 + textWidth(p.pointId, size) / 2;
+    const d = dressOf(ctx, entity);
+    if (d.hidden) continue;
+    const size = ctx.sizes.small * d.k;
+    const r = a + 0.6 + textWidth(p.pointId, size, "sans", d.look) / 2;
     const tries = [-45, 45, 135, -135, 0, 180, -90, 90].map((deg) => {
       const t = (deg * Math.PI) / 180;
       return { x: x + Math.cos(t) * r, y: y + Math.sin(t) * (a + 0.4 + size * 0.5) + size * 0.35 };
     });
-    const quad = (t: { x: number; y: number }) => textQuad({ kind: "text", x: t.x, y: t.y, text: p.pointId, size, rotate: 0, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "POINT_NUMBERS", entity });
+    const quad = (t: { x: number; y: number }) => textQuad({ kind: "text", x: t.x, y: t.y, text: p.pointId, size, rotate: 0, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "POINT_NUMBERS", entity, ...d.put });
     const m = moved(ctx, [entity]);
     const k = ctx.placer.choose(`own:${id}`, tries.map((t) => [quad(t)]), { pinned: m.pinned, slot: m.slot, ...(m.shift ? { shift: m.shift } : {}) });
     text(ctx, "POINT_NUMBERS", entity, tries[k]!.x, tries[k]!.y, p.pointId, size, { slot: k });

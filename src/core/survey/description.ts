@@ -17,17 +17,21 @@ export interface Run {
   style: "plain" | "name" | "sup";
   /** The field these words show, by its provenance key, so the sheet can change it where it's printed (stage 351). */
   field?: string;
+  /** The parts of the words that identify a lot or a plan, from and to: their letters stay as written however the title is lettered (stage 371). */
+  exact?: [number, number][];
 }
 
 const BLANK = "..........";
 const plain = (text: string, field?: string): Run => ({ text, style: "plain", ...(field ? { field } : {}) });
+/** Words that identify something: a lot's letter, an earlier plan's number. */
+const exactly = (run: Run): Run => ({ ...run, exact: [[0, run.text.length]] });
 const name = (text: string, field?: string): Run => ({ text: text.trim() ? text.trim().toUpperCase() : BLANK, style: "name", ...(field ? { field } : {}) });
 const orBlank = (s: string) => (s.trim() ? s.trim() : BLANK);
 
 /** "B¹" as runs: the label, then its raised part. */
 export function lotRuns(lot: Pick<Lot, "label" | "sup" | "note">, withNote = true): Run[] {
-  const runs: Run[] = [plain(lot.label.trim() || BLANK)];
-  if (lot.sup) runs.push({ text: lot.sup, style: "sup" });
+  const runs: Run[] = [exactly(plain(lot.label.trim() || BLANK))];
+  if (lot.sup) runs.push(exactly({ text: lot.sup, style: "sup" }));
   if (withNote && lot.note.trim()) runs.push(plain(`(${lot.note.trim()})`));
   return runs;
 }
@@ -60,7 +64,7 @@ function opening(lots: readonly Lot[], extract: Lot | null): Run[] {
 function depicted(s: SheetFields, depictedIn: boolean): Run[] {
   const p = s.previousPlan;
   if (!p.number.trim()) return [];
-  const out = [plain(` ${depictedIn ? "depicted in" : "in"} ${p.mine ? "my " : ""}Plan No.`), plain(p.number.trim(), "sheet.previousPlan.number")];
+  const out = [plain(` ${depictedIn ? "depicted in" : "in"} ${p.mine ? "my " : ""}Plan No.`), exactly(plain(p.number.trim(), "sheet.previousPlan.number"))];
   if (p.date.trim()) out.push(plain(" dated "), plain(dotDate(p.date), "sheet.previousPlan.date"));
   if (!p.mine) out.push(plain(" made by "), plain(orBlank(p.by), "sheet.previousPlan.by"), plain(", "), plain(p.byDesignation.trim() || "Licensed Surveyor", "sheet.previousPlan.byDesignation"));
   if (p.filing.trim()) out.push(plain(" (Filed of record in "), plain(p.filing.trim(), "sheet.previousPlan.filing"), plain(")"));
@@ -73,9 +77,9 @@ function operationClause(s: SheetFields, depictedIn: boolean): Run[] {
   const parent = s.parentLots.trim();
   const lotWord = /[,&]|\band\b/.test(parent) ? "lots" : "lot";
   const where = depicted(s, depictedIn);
-  if (s.operation === "subdivision") return [plain(`resurvey of the existing boundaries & sub division of ${lotWord} `), plain(orBlank(parent), "sheet.parentLots"), ...where];
-  if (s.operation === "amalgamation") return [plain(`resurvey of the existing boundaries & amalgamation of ${lotWord} `), plain(orBlank(parent), "sheet.parentLots"), ...where];
-  return [plain("resurvey of the existing boundaries"), ...(parent ? [plain(` of ${lotWord} `), plain(parent, "sheet.parentLots")] : []), ...where];
+  if (s.operation === "subdivision") return [plain(`resurvey of the existing boundaries & sub division of ${lotWord} `), exactly(plain(orBlank(parent), "sheet.parentLots")), ...where];
+  if (s.operation === "amalgamation") return [plain(`resurvey of the existing boundaries & amalgamation of ${lotWord} `), exactly(plain(orBlank(parent), "sheet.parentLots")), ...where];
+  return [plain("resurvey of the existing boundaries"), ...(parent ? [plain(` of ${lotWord} `), exactly(plain(parent, "sheet.parentLots"))] : []), ...where];
 }
 
 /** "situated at <village> Village in <pattu> of <korale>", leaving out what isn't filled. */
@@ -113,8 +117,11 @@ function merge(runs: Run[]): Run[] {
   const out: Run[] = [];
   for (const r of runs) {
     const last = out[out.length - 1];
-    if (last && last.style === r.style && r.style !== "sup" && last.field === r.field) last.text += r.text;
-    else out.push({ ...r });
+    if (last && last.style === r.style && r.style !== "sup" && last.field === r.field) {
+      const at = last.text.length;
+      if (r.exact) last.exact = [...(last.exact ?? []), ...r.exact.map(([from, to]): [number, number] => [from + at, to + at])];
+      last.text += r.text;
+    } else out.push({ ...r });
   }
   return out;
 }

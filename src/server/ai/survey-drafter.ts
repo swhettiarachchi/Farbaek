@@ -18,12 +18,18 @@
  * code in src/core/survey/oldplan/transfer.ts sets beside the new plan's own
  * sheet. The reader only copies; whether a line is on the new plan is never
  * its word.
+ *
+ * Where each kind of words stands on an old plan (stage 371, ADR 0381) is a
+ * call of its own: a few printed lines of each kind with their places. How the
+ * words are lettered is never asked: code measures it from the scan's pixels.
  */
 import Anthropic from "@anthropic-ai/sdk";
 import type { z } from "zod";
 import { BriefAnswerSchema, DRAFT_FIELDS, fromReadAnswer, ReadAnswerSchema, type DraftOutput } from "@/core/survey/ai-draft";
 import { FiguresOutputSchema, type FiguresOutput } from "@/core/survey/oldplan/figures";
 import { InventoryOutputSchema, LINES_MAX, type InventoryOutput } from "@/core/survey/oldplan/lines";
+import { LEARN_ROLES, LetteringReadSchema, type LetteringRead } from "@/core/survey/lettering/learn";
+import { LETTER_ROLES } from "@/core/survey/lettering/style";
 import { answerFormat } from "./answer-format";
 import { claudeFault, noteClaudeAnswered, type ClaudeFailure } from "./claude-status";
 import type { ProviderUsage } from "./contract-drafter";
@@ -121,6 +127,52 @@ What goes in "lines", each piece of writing once, in the order a person reads th
 
 ${DATA_RULE}`;
 
+/** What each kind of words is, said so the reader tells them apart on a Sri Lankan plan. */
+const LETTERING_KINDS: Readonly<Partial<Record<(typeof LEARN_ROLES)[number], string>>> = {
+  "surveyor-name": "the surveyor's own name at the top of the sheet, above the address",
+  surveyor: "the surveyor's designation, address and telephone under that name",
+  "plan-number": "the plan's number at the top, such as \"Plan No. 1234\"",
+  heading: "the one word PLAN, standing alone as a heading",
+  subheading: "small headings over a list or a block, such as \"REFERENCE\" or \"Entire land bounded as follows\"",
+  title: "the sentence that describes the land: of an allotment of land marked lot ... called ... situated at ...",
+  region: "the district and the province, on lines of their own",
+  bounded: "the lines of what bounds the land: North by ..., East by ...",
+  extent: "the extent: Containing in extent ...",
+  dates: "dates: Surveyed on ..., Partitioned on ...",
+  statement: "how the boundaries were found: The boundaries were surveyed as pointed out by ...",
+  signature: "the printed name and designation under the signature",
+  reference: "the rows of the Reference: codes and their meanings",
+  notes: "notes printed outside the drawing",
+  scale: "the scale: Scale 1:500",
+  points: "point numbers on the drawing",
+  codes: "short codes on the drawing, such as MW or BW",
+  bearings: "bearings and distances along the lots' sides",
+  dimensions: "measurements on dimension lines",
+  lots: "lot letters, numbers and their extents inside the lots",
+  adjoining: "who claims the land beside a boundary: Land claimed by ...",
+  roads: "road names and where a road leads, on or beside a road",
+  words: "other words on the drawing, such as a drain, a gate or a well",
+};
+
+export const SURVEY_LETTERING_PROMPT = `You help a licensed land surveyor in Sri Lanka by finding where each kind of words stands on one photo or scan of an earlier survey plan. Tested software then measures those words from the picture's own pixels, so a new plan can be lettered the same way.
+
+You only find and copy. You never say how the words look: no font, no size, no style.
+
+- turn: how the picture has to be turned for the plan's words to read from left to right: none, right (a quarter turn clockwise), over (upside down) or left (a quarter turn anticlockwise). When it isn't none, give the turn, the frame as all 0 and no lines: the picture is turned and sent again.
+- frame: the drawn line round the whole sheet, the outermost rectangle that everything stands inside. All 0 when the picture doesn't show all four of its sides. The edge of the paper is not the frame.
+- lines: for each kind of words below that the plan shows, two or three separate printed lines of it, or one when there is only one. Each is one single line of print, or an unbroken part of it, never two lines together.
+  - Choose lines that stand level, are sharp, and are plain of other marks: no boundary, stamp, signature or handwriting across them. Leave out words written along a sloping boundary or a road that isn't level.
+  - Choose longer ones where there are any: between 8 and 60 characters measures best. A code, a lot's letter or a point's number is short, and that's fine from two characters up.
+  - words: exactly the characters inside the place you give, as printed: the same capitals, figures, spaces and punctuation, spelling mistakes too. The software lays letters over the picture from these words, so a word too many or too few spoils the measure. Leave a line out when you can't read every character.
+  - x, y, w, h: the place of exactly those words, close round their ink: the left edge, the top edge, the width and the height, each in thousandths of the whole picture's width (x and w) or height (y and h), measured from the picture's top left corner. Look again at each place before you give it: the first letter begins at x and the last one ends at x + w.
+  - underlined: whether a line is drawn under the words.
+- The kinds, by the name to give:
+${LEARN_ROLES.map((r) => `  - ${r}: ${LETTERING_KINDS[r] ?? LETTER_ROLES.find((x) => x.id === r)!.name}`).join("\n")}
+
+Only printed or typed words count as these kinds. Words written by hand on a printed plan are left out, unless the whole plan is drawn and lettered by hand: then its lettering is what is wanted.
+
+${DATA_RULE}`;
+
 export interface DraftRequest {
   brief: string;
   points: { number: string; code: string | null }[];
@@ -142,6 +194,7 @@ type Outcome<T> = { ok: true; output: T; usage: ProviderUsage } | { ok: false; f
 export type SurveyDraftOutcome = Outcome<DraftOutput>;
 export type SurveyFiguresOutcome = Outcome<FiguresOutput>;
 export type SurveyInventoryOutcome = Outcome<InventoryOutput>;
+export type SurveyLetteringOutcome = Outcome<LetteringRead>;
 
 export interface SurveyDrafter {
   readonly model: string;
@@ -152,6 +205,8 @@ export interface SurveyDrafter {
   figures(request: FiguresRequest, signal?: AbortSignal): Promise<SurveyFiguresOutcome>;
   /** Every piece of writing on an old plan or deed, line by line and word for word (stage 361). */
   inventory(request: ReadRequest, signal?: AbortSignal): Promise<SurveyInventoryOutcome>;
+  /** Where each kind of words stands on one picture of an old plan (stage 371). */
+  lettering(request: ReadRequest, signal?: AbortSignal): Promise<SurveyLetteringOutcome>;
 }
 
 /** One answer's limit, the model's thinking counted in it: a full sheet's writing or figures can run long (ADR 0376). */
@@ -162,6 +217,7 @@ export const SURVEY_READ_TOKENS_PER_IMAGE = 1_700;
 export const surveyDraftMessage = (request: DraftRequest): string => JSON.stringify(request);
 export const surveyReadMessage = (): string => JSON.stringify({ fields: DRAFT_FIELDS });
 export const surveyInventoryMessage = (): string => JSON.stringify({ task: "List every piece of writing on the paper, word for word." });
+export const surveyLetteringMessage = (): string => JSON.stringify({ task: "Find where each kind of words stands, and copy those words." });
 export const surveyFiguresMessage = (pass: 1 | 2): string =>
   JSON.stringify({
     task: "Copy the printed figures.",
@@ -221,6 +277,7 @@ export function createAnthropicSurveyDrafter(options: { model: string; client?: 
       return read.ok ? { ...read, output: fromReadAnswer(read.output) } : read;
     },
     figures: (request, signal) => call("survey_figures", FiguresOutputSchema, SURVEY_FIGURES_PROMPT, [...scanBlocks(request.images), { type: "text", text: surveyFiguresMessage(request.pass) }], signal),
+    lettering: (request, signal) => call("survey_lettering", LetteringReadSchema, SURVEY_LETTERING_PROMPT, [...scanBlocks(request.images), { type: "text", text: surveyLetteringMessage() }], signal),
     inventory: (request, signal) => call("survey_inventory", InventoryOutputSchema, SURVEY_INVENTORY_PROMPT, [...scanBlocks(request.images), { type: "text", text: surveyInventoryMessage() }], signal),
   };
 }

@@ -30,6 +30,8 @@ import { clearOfLines, landAt } from "../sheet/number-place";
 import { fmt, formatArp, roundTo, toArp } from "../units";
 import { SURVEY_ENGINE_VERSION } from "../version";
 import { ownPointIds } from "../sheet/own-points";
+import { dress, roleOfKey } from "../lettering/dress";
+import { FACE_INFO, isBuiltInFace } from "../lettering/face";
 import { placedAt, placedWords, shownPlaced } from "../sheet/placed";
 import { glyphParts, librarySymbol, UNKNOWN_PARTS } from "../symbols/library";
 
@@ -183,6 +185,9 @@ class Writer {
   pair(code: number, value: string | number): void {
     this.out.push(String(code), typeof value === "number" ? String(value) : value);
   }
+  add(other: Writer): void {
+    for (const line of other.out) this.out.push(line);
+  }
   toString(): string {
     return `${this.out.join("\r\n")}\r\n`;
   }
@@ -202,13 +207,13 @@ export function writeDxf(input: DxfInput): string {
     const way = kept === null ? null : clearOfLines(kept, landAt(p, lotOutlines(input.lots), TOUCH_TOLERANCE_M).lines, Math.PI / 6);
     const s = way === null ? null : { e: Math.cos(way), n: Math.sin(way) };
     if (!s) {
-      text("POINT_NUMBERS", p.e + h(2), p.n + h(2), p.pointId, h(2.2), 0, false);
+      text("POINT_NUMBERS", p.e + h(2), p.n + h(2), p.pointId, h(2.2), 0, false, false, `pt:${p.id}`);
       return false;
     }
     const [ce, cn] = [p.e + s.e * h(4), p.n + s.n * h(4)];
     // Two lines, each centred: the number above (baseline 0.4 mm over the middle), the code under it (its top 0.4 mm under the middle).
-    text("POINT_NUMBERS", ce, code ? cn + h(0.4) : cn - h(2.2) * lettering * 0.35, p.pointId, h(2.2));
-    if (code) text("BOUNDARY_MARKS", ce, cn - h(0.4) - h(1.9) * lettering * 0.7, code, h(1.9));
+    text("POINT_NUMBERS", ce, code ? cn + h(0.4) : cn - h(2.2) * lettering * 0.35, p.pointId, h(2.2), 0, true, false, `pt:${p.id}`);
+    if (code) text("BOUNDARY_MARKS", ce, cn - h(0.4) - h(1.9) * lettering * 0.7, code, h(1.9), 0, true, false, `mark:${p.id}`);
     return Boolean(code);
   };
   const entities: ((w: Writer) => void)[] = [];
@@ -248,8 +253,30 @@ export function writeDxf(input: DxfInput): string {
   // what places one word against another, or a word clear of its line, is measured from that height. Symbols, the lines and the
   // notes under the drawing (`plain`) keep their sizes.
   const lettering = doc.settings.textScale ?? 1;
-  const text = (layer: LayerId, x: number, y: number, s: string, paperHeight: number, rotation = 0, centred = true, plain = false) => {
-    const height = plain ? paperHeight : paperHeight * lettering;
+  // How each piece is lettered (stage 371, ADR 0379), by the key the sheet keeps its style under: the AutoCAD font its letters are drawn
+  // from, how wide they are and how far they lean, as CAD keeps them. A piece left off the sheet is left off the drawing too.
+  const worn = (key: string | null) => {
+    const role = key ? roleOfKey(key) : null;
+    return role && doc.lettering ? dress(doc.lettering, role, key!) : null;
+  };
+  const styles = new Map<string, string>();
+  const wornPairs = (w: Writer, d: ReturnType<typeof worn>) => {
+    const face = d?.look?.face;
+    if (face && isBuiltInFace(face.id)) {
+      const name = `FB_${face.id.toUpperCase().replace("-", "_")}`;
+      styles.set(name, FACE_INFO[face.id].shx);
+      w.pair(7, name);
+    }
+    if (d?.look?.wide !== undefined) w.pair(41, num(d.look.wide, 4));
+    if (d?.put.slant) w.pair(51, num(d.put.slant, 4));
+  };
+  const text = (layer: LayerId, x: number, y: number, s: string, paperHeight: number, rotation = 0, centred = true, plain = false, key: string | null = null) => {
+    const d = worn(key);
+    if (d?.hidden) return;
+    const height = (plain ? paperHeight : paperHeight * lettering) * (d?.k ?? 1);
+    // A piece the surveyor turned: clockwise on the sheet, the other way in a DXF.
+    const turn = key ? doc.lettering?.items?.[key]?.turn : undefined;
+    const angle = turn === undefined ? rotation : -turn;
     entities.push((w) => {
       w.pair(0, "TEXT");
       w.pair(8, layer);
@@ -257,8 +284,9 @@ export function writeDxf(input: DxfInput): string {
       w.pair(20, num(y));
       w.pair(30, "0.0");
       w.pair(40, num(height, 3));
-      w.pair(1, dxfText(s));
-      if (rotation) w.pair(50, num(rotation, 4));
+      w.pair(1, dxfText(d?.say(s) ?? s));
+      wornPairs(w, d);
+      if (angle) w.pair(50, num(angle, 4));
       if (centred) {
         w.pair(72, 1);
         w.pair(11, num(x));
@@ -320,7 +348,7 @@ export function writeDxf(input: DxfInput): string {
       const end = curves ? drawnLine.findIndex((q) => q.e === pts[1]!.e && q.n === pts[1]!.n) : 1;
       const mid = drawnLine[Math.max(0, Math.floor((end > 0 ? end : 1) / 2))]!;
       const at = curves && end > 1 ? mid : { e: (pts[0]!.e + pts[1]!.e) / 2, n: (pts[0]!.n + pts[1]!.n) / 2 };
-      text(f.layer, at.e, at.n, f.code.trim(), h(2.2));
+      text(f.layer, at.e, at.n, f.code.trim(), h(2.2), 0, true, false, `feature:${f.id}`);
     }
   }
 
@@ -353,7 +381,7 @@ export function writeDxf(input: DxfInput): string {
       if (dot) dotAt(p, 0.55);
       const label = dot ? null : mark && mark !== codeOf(p.code) ? mark : p.code && p.code.trim() ? p.code.trim() : null;
       const coded = numberAt(p, label);
-      if (!coded && label) text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), label, h(1.9), 0, false);
+      if (!coded && label) text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), label, h(1.9), 0, false, false, `mark:${p.id}`);
     }
     parcel.legs.forEach((leg0, i) => {
       // A curve (ADR 0276) is labelled once, along its chord: the chord's bearing and distance, its radius and its length along the arc.
@@ -377,16 +405,16 @@ export function writeDxf(input: DxfInput): string {
       const clear = h(1.8) + (h(2.2) * (lettering - 1)) / 2;
       const ox = ((leg.to.n - leg.from.n) / len) * clear * inward;
       const oy = (-(leg.to.e - leg.from.e) / len) * clear * inward;
-      text("DIMENSIONS", (leg.from.e + leg.to.e) / 2 + ox, (leg.from.n + leg.to.n) / 2 + oy, label, h(2.2), angle);
+      text("DIMENSIONS", (leg.from.e + leg.to.e) / 2 + ox, (leg.from.n + leg.to.n) / 2 + oy, label, h(2.2), angle, true, false, `leg:${r.lot.id}:${i}`);
     });
     // The lot letters left off the drawing (stage 259) are left off the DXF too, as the sheet shows it.
     if (parcel.vertices.length >= 3 && parcel.crossings.length === 0 && r.lot.label.trim() && doc.settings.noLotLetters !== true) {
       const { label, sup } = r.lot;
       // The lot's name over its extent, and the raised letter after the name: each placed from the heights as lettered.
       const [up, tall] = [h(2) * lettering, h(3.2) * lettering];
-      text("LOT_TEXT", parcel.labelAt.e, parcel.labelAt.n + up, `Lot ${label}`, h(3.2));
-      if (sup) text("LOT_TEXT", parcel.labelAt.e + tall * 0.62 * (`Lot ${label}`.length / 2 + 0.6), parcel.labelAt.n + up + tall * 0.42, sup, h(2), 0, false);
-      text("LOT_TEXT", parcel.labelAt.e, parcel.labelAt.n - up, formatArp(toArp(parcel.areaM2, doc.settings.perchDecimals)), h(2.4));
+      text("LOT_TEXT", parcel.labelAt.e, parcel.labelAt.n + up, `Lot ${label}`, h(3.2), 0, true, false, `lot:${r.lot.id}`);
+      if (sup) text("LOT_TEXT", parcel.labelAt.e + tall * 0.62 * (`Lot ${label}`.length / 2 + 0.6), parcel.labelAt.n + up + tall * 0.42, sup, h(2), 0, false, false, `lot:${r.lot.id}`);
+      text("LOT_TEXT", parcel.labelAt.e, parcel.labelAt.n - up, formatArp(toArp(parcel.areaM2, doc.settings.perchDecimals)), h(2.4), 0, true, false, `lot-extent:${r.lot.id}`);
     }
   }
 
@@ -421,7 +449,7 @@ export function writeDxf(input: DxfInput): string {
     });
     all.push(p);
     if (dotAlone(entry)) dotAt(p, 0.5);
-    else text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), entry.kind === "symbol" ? entry.meaning : entry.code, h(1.9), 0, false);
+    else text("BOUNDARY_MARKS", p.e + h(2), p.n - h(1.5), entry.kind === "symbol" ? entry.meaning : entry.code, h(1.9), 0, false, false, `mark:${p.id}`);
   }
 
   // The field points (stage 344, ADR 0346): every surveyed point as a POINT on FIELD_POINTS, and its number (with its height and code when
@@ -451,15 +479,17 @@ export function writeDxf(input: DxfInput): string {
       w.pair(50, num(-s.rotate, 4));
     });
     const words = placedWords(s, byId);
-    if (words)
+    const dw = worn(`symw:${s.id}`);
+    if (words && !dw?.hidden)
       entities.push((w) => {
         w.pair(0, "TEXT");
         w.pair(8, "SYMBOL_WORDS");
         w.pair(10, num(at.e + h((entry ? entry.r : 1.5) * s.size + 0.8)));
         w.pair(20, num(at.n - h(1.9) * lettering * 0.35));
         w.pair(30, "0.0");
-        w.pair(40, num(h(1.9) * lettering, 3));
-        w.pair(1, dxfText(words));
+        w.pair(40, num(h(1.9) * lettering * (dw?.k ?? 1), 3));
+        w.pair(1, dxfText(dw?.say(words) ?? words));
+        wornPairs(w, dw);
       });
   }
   const blocks = [...new Set(placed.map(({ s }) => (librarySymbol(s.symbol) ? s.symbol : "unknown")))];
@@ -529,7 +559,7 @@ export function writeDxf(input: DxfInput): string {
     if (turn > 90) turn -= 180;
     if (turn <= -90) turn += 180;
     all.push(at);
-    text("TEXT", at.e, at.n, t.text, h(2.2) * (t.size ?? 1), t.turn !== undefined ? -t.turn : turn);
+    text("TEXT", at.e, at.n, t.text, h(2.2) * (t.size ?? 1), t.turn !== undefined ? -t.turn : turn, true, false, `text:${t.id}`);
   }
 
   // The surveyor's dimension lines (stage 265, ADR 0273): the line, its extension lines and its distance from the coordinates, at
@@ -554,7 +584,7 @@ export function writeDxf(input: DxfInput): string {
     const rad = (turn * Math.PI) / 180;
     const facesOut = (-Math.sin(rad) * lx + Math.cos(rad) * ly) * away >= 0;
     const out = (facesOut ? h(1.2) : h(1.2) + h(1.9) * lettering) * away;
-    text("DIMENSIONS", (a2.e + b2.e) / 2 + lx * out, (a2.n + b2.n) / 2 + ly * out, fmt(len, doc.settings.distanceDecimals), h(1.9), turn);
+    text("DIMENSIONS", (a2.e + b2.e) / 2 + lx * out, (a2.n + b2.n) / 2 + ly * out, fmt(len, doc.settings.distanceDecimals), h(1.9), turn, true, false, `dim:${d.id}`);
   }
 
   // Reservation strips (stage 336, ADR 0339): the posts' line, the strip's inner edge, on the Boundary layer (the lot's ring already runs
@@ -572,7 +602,7 @@ export function writeDxf(input: DxfInput): string {
     if (turn > 90) turn -= 180;
     if (turn <= -90) turn += 180;
     const off = h(1.1) + (h(DXF_SMALL_MM) * lettering) / 2;
-    text("BOUNDARY", mo.e + (dx / dl) * off, mo.n + (dy / dl) * off, st.label.trim(), h(DXF_SMALL_MM), turn);
+    text("BOUNDARY", mo.e + (dx / dl) * off, mo.n + (dy / dl) * off, st.label.trim(), h(DXF_SMALL_MM), turn, true, false, `strip:${st.id}`);
   }
 
   // The surveyor's clitches (stage 332, ADR 0335): the same S, or its half on the side said, across its line or its well's rim, at the
@@ -638,7 +668,7 @@ export function writeDxf(input: DxfInput): string {
       let angle = (Math.atan2(next.n - mid.n, next.e - mid.e) * 180) / Math.PI;
       if (angle > 90) angle -= 180;
       if (angle < -90) angle += 180;
-      text("ROADS", (mid.e + next.e) / 2, (mid.n + next.n) / 2, road.name.trim(), h(2.2), angle);
+      text("ROADS", (mid.e + next.e) / 2, (mid.n + next.n) / 2, road.name.trim(), h(2.2), angle, true, false, `road:${road.id}`);
     }
   }
 
@@ -654,7 +684,7 @@ export function writeDxf(input: DxfInput): string {
     const len = Math.hypot(b.e - a.e, b.n - a.n) || 1;
     // Outside the lot: to the left of each leg on a clockwise ring, to the right on an anticlockwise one.
     const sign = parcel.clockwise ? -1 : 1;
-    text("ADJOINING", (a.e + b.e) / 2 + ((b.n - a.n) / len) * h(8) * sign, (a.n + b.n) / 2 - ((b.e - a.e) / len) * h(8) * sign, adj.text, h(1.9));
+    text("ADJOINING", (a.e + b.e) / 2 + ((b.n - a.n) / len) * h(8) * sign, (a.n + b.n) / 2 - ((b.e - a.e) / len) * h(8) * sign, adj.text, h(1.9), 0, true, false, `adjoining:${adj.id}`);
   }
 
   // Extents, and a note under the drawing saying what the numbers are.
@@ -756,7 +786,10 @@ export function writeDxf(input: DxfInput): string {
   w.pair(0, "ENDTAB");
   w.pair(0, "TABLE");
   w.pair(2, "STYLE");
-  w.pair(70, 1);
+  // The fonts the plan's words are lettered in are known once they're written, so they're written first, apart.
+  const drawn = new Writer();
+  for (const e of entities) e(drawn);
+  w.pair(70, 1 + styles.size);
   w.pair(0, "STYLE");
   w.pair(2, "STANDARD");
   w.pair(70, 0);
@@ -767,6 +800,18 @@ export function writeDxf(input: DxfInput): string {
   w.pair(42, num(h(2.2), 3));
   w.pair(3, "txt");
   w.pair(4, "");
+  for (const [name, file] of styles) {
+    w.pair(0, "STYLE");
+    w.pair(2, name);
+    w.pair(70, 0);
+    w.pair(40, "0.0");
+    w.pair(41, "1.0");
+    w.pair(50, "0.0");
+    w.pair(71, 0);
+    w.pair(42, num(h(2.2), 3));
+    w.pair(3, file);
+    w.pair(4, "");
+  }
   w.pair(0, "ENDTAB");
   w.pair(0, "ENDSEC");
 
@@ -780,7 +825,7 @@ export function writeDxf(input: DxfInput): string {
 
   w.pair(0, "SECTION");
   w.pair(2, "ENTITIES");
-  for (const e of entities) e(w);
+  w.add(drawn);
   w.pair(0, "ENDSEC");
   w.pair(0, "EOF");
   return w.toString();

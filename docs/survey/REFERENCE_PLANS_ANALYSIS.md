@@ -44,6 +44,7 @@ One variation: on the 14-lot plan the extent sits under the district and provinc
 ## Lettering
 
 - **Style:** almost everything is a slanted (italic) single-stroke CAD lettering. "PLAN" and the district and province lines are upright.
+- **Measured since** (stage 371, on later prints at full resolution): the faces, heights, lean and pen are in [PLAN_LETTERING.md](PLAN_LETTERING.md). On those prints the headings lean too, and they are in serif strokes.
 - **Relative heights:** district and province (about 2%) > "PLAN" (1.8%) > plan number (1.5%) > lot labels (1.3%) > description (1.0%) > body and scale (0.9%) > drawing codes and legend (0.7 to 0.8%).
 - **Emphasis:**
   - Land names are capitals in the description, sometimes bold.

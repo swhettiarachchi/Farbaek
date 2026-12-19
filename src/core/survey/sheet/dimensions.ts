@@ -6,7 +6,7 @@
  */
 import type { SurveyPoint } from "../parcel";
 import { fmt } from "../units";
-import { atPage, inBounds, moved, readable, text, textQuad, visible, type DrawCtx } from "./draw";
+import { atPage, dressOf, inBounds, moved, readable, text, textQuad, visible, type DrawCtx } from "./draw";
 import { textWidth } from "./scene";
 
 /** A dimension as the plan keeps it: two surveyed points' ids and how far off their line it's drawn, mm. */
@@ -90,7 +90,9 @@ export function drawDimensions(ctx: DrawCtx, dims: readonly DimensionLine[], dec
     head(b2, -1);
     // The distance, from the coordinates, over the line's middle on the side away from the points; then the other side, or along it.
     const value = fmt(metres, decimals);
-    const size = ctx.sizes.small;
+    const worn = dressOf(ctx, entity);
+    if (worn.hidden) continue;
+    const size = ctx.sizes.small * worn.k;
     const theta = readable((Math.atan2(b2[1] - a2[1], b2[0] - a2[0]) * 180) / Math.PI);
     const rad = (theta * Math.PI) / 180;
     // "Up" for the text as it reads: the side its tops face.
@@ -106,9 +108,10 @@ export function drawDimensions(ctx: DrawCtx, dims: readonly DimensionLine[], dec
       }),
     );
     // A dimension shorter than its words: they go just past its end, along it, and are judged there, where they're drawn.
-    const roomy = textWidth(value, size) + 1 <= len;
-    const places = roomy ? tries : [{ x: b2[0] + ux * (textWidth(value, size) / 2 + 1.5 + (inside ? 0 : HEAD_MM)), y: b2[1] + uy * (textWidth(value, size) / 2 + 1.5 + (inside ? 0 : HEAD_MM)), theta }];
-    const quad = (c: { x: number; y: number; theta: number }) => textQuad({ kind: "text", x: c.x, y: c.y, text: value, size, rotate: c.theta, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "DIMENSIONS", entity, ...(ctx.slant ? { slant: ctx.slant } : {}) });
+    const wide = textWidth(value, size, "sans", worn.look);
+    const roomy = wide + 1 <= len;
+    const places = roomy ? tries : [{ x: b2[0] + ux * (wide / 2 + 1.5 + (inside ? 0 : HEAD_MM)), y: b2[1] + uy * (wide / 2 + 1.5 + (inside ? 0 : HEAD_MM)), theta }];
+    const quad = (c: { x: number; y: number; theta: number }) => textQuad({ kind: "text", x: c.x, y: c.y, text: value, size, rotate: c.theta, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "DIMENSIONS", entity, ...(ctx.slant ? { slant: ctx.slant } : {}), ...worn.put });
     // A figure the surveyor dragged stays where it was put, and the next labels keep clear of where it's drawn, as for every label.
     const m = moved(ctx, [entity]);
     const admissible = places.map((c) => inBounds(ctx, quad(c)));

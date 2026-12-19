@@ -10,7 +10,7 @@ const { calls, stored, carried, created, jobs, cutOff, office, person } = vi.hoi
   // Who is generating, and whether they have surveyor details in the workspace (stage 294).
   person: { id: "user-1", surveyor: false },
   // The workspace's office profiles (stage 248) and what the store was asked to save or remember.
-  office: { profiles: [] as unknown[], saved: [] as Record<string, unknown>[], chosen: [] as (string | null)[], saveResult: null as unknown },
+  office: { profiles: [] as unknown[], saved: [] as Record<string, unknown>[], chosen: [] as (string | null)[], saveResult: null as unknown, lettering: null as ((userId: string) => unknown) | null },
   // A cut-off run the page shows (stage 235), and whether its record can still be written.
   cutOff: { job: null as unknown, writable: true, latest: 1, conflict: false, sources: [] as unknown[] },
   carried: { value: { codes: null, settings: null } as unknown, recent: [] as unknown[] },
@@ -81,7 +81,7 @@ vi.mock("@/server/survey/store", async () => {
   };
 });
 vi.mock("@/server/survey/defaults", () => ({ loadStartingDefaults: async () => carried.value, loadRecentPlans: async () => carried.recent, hasSurveyorDetails: async () => person.surveyor }));
-vi.mock("@/server/survey/profiles", () => ({ loadOfficeProfiles: async () => office.profiles, loadProfileChoice: async () => null, loadProfileVersions: async () => [] }));
+vi.mock("@/server/survey/profiles", () => ({ loadOfficeProfiles: async () => office.profiles, loadProfileChoice: async () => null, loadProfileVersions: async () => [], withSurveyorsLettering: async (_c: unknown, _o: string, userId: string, doc: ReturnType<typeof emptyDocument>) => (office.lettering ? { ...doc, lettering: office.lettering(userId) } : doc) }));
 vi.mock("@/server/survey/jobs", async () => {
   const actual = await vi.importActual<typeof import("@/server/survey/jobs")>("@/server/survey/jobs");
   return { ...actual, loadJob: async () => cutOff.job };
@@ -122,7 +122,7 @@ beforeEach(() => {
   created.document = null;
   jobs.length = 0;
   Object.assign(cutOff, { job: null, writable: true, latest: 1, conflict: false, sources: [] });
-  Object.assign(office, { profiles: [], saved: [], chosen: [], saveResult: null });
+  Object.assign(office, { profiles: [], saved: [], chosen: [], saveResult: null, lettering: null });
   Object.assign(person, { id: "user-1", surveyor: false });
 });
 
@@ -193,6 +193,12 @@ describe("office profiles (stage 248)", () => {
     expect(doc.sheet.statement).toBe("As pointed out by the owner and the neighbours");
     expect(office.chosen).toEqual([PROFILE.id]);
     expect(String(calls.find((c) => c.kind === "draw")!.input.note)).toContain('with the office profile "Sokkia office" (version 3)');
+  });
+
+  it("letters the new plan the way its surveyor has chosen for their plans (stage 371)", async () => {
+    office.lettering = () => ({ base: { face: "simplex" } });
+    await generate({ title: "", crsId: "EPSG:5235", files: [{ name: "boundary.csv", content: boundary }] });
+    expect(calls[0]!.input.document).toMatchObject({ lettering: { base: { face: "simplex" } } });
   });
 
   it("layers a profile over the surveyor's own defaults: one without a sheet keeps their sheet; none forgets the choice", async () => {

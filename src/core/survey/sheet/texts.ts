@@ -3,7 +3,7 @@
  * along a lot's side or "Proposed Drain" along a road. Presentation only: each is placed like every other label, clear of the rest, and
  * can be dragged on paper; nothing is measured from it, and no coordinate comes from it.
  */
-import { atPage, besideSegment, inBounds, moved, outsideOf, text, textQuad, visible, type DrawCtx } from "./draw";
+import { atPage, besideSegment, dressOf, inBounds, moved, outsideOf, text, textQuad, visible, type DrawCtx } from "./draw";
 import { textWidth } from "./scene";
 
 export function drawTexts(ctx: DrawCtx, inside: [number, number] | null): void {
@@ -16,7 +16,9 @@ export function drawTexts(ctx: DrawCtx, inside: [number, number] | null): void {
     const entity = `text:${t.id}`;
     // In the practice style, lettered as small as the walls' codes, as gate and drain notes are on practising surveyors' plans (stage 261).
     // The surveyor's own size for these words (stage 265), on the usual one.
-    const size = (doc.settings.wallTicks === true ? ctx.sizes.small * 0.6 : ctx.sizes.small) * (t.size ?? 1);
+    const d = dressOf(ctx, entity);
+    if (d.hidden) continue;
+    const size = (doc.settings.wallTicks === true ? ctx.sizes.small * 0.6 : ctx.sizes.small) * (t.size ?? 1) * d.k;
     const [x1, y1] = atPage(ctx, a);
     let tries: { x: number; y: number; rotate: number }[];
     let order: number[] | undefined;
@@ -42,13 +44,13 @@ export function drawTexts(ctx: DrawCtx, inside: [number, number] | null): void {
       order = same ? [0, 2, 3, 1, 4, 5] : [1, 4, 5, 0, 2, 3];
     } else {
       // Level beside the point: right, left, above, then below.
-      const w = textWidth(t.text, size);
+      const w = textWidth(d.say(t.text), size, "sans", d.look);
       tries = ([[1.5 + w / 2, size * 0.35], [-(1.5 + w / 2), size * 0.35], [0, -1.5], [0, 1.5 + size]] as const).map(([dx, dy]) => ({ x: x1 + dx, y: y1 + dy, rotate: 0 }));
     }
     // The surveyor's own angle (stage 265) turns every place the same way, so the solver judges them as they're drawn.
     if (t.turn !== undefined) tries = tries.map((c) => ({ ...c, rotate: t.turn! }));
     const quad = (c: { x: number; y: number; rotate: number }) =>
-      textQuad({ kind: "text", x: c.x, y: c.y, text: t.text, size, rotate: c.rotate, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "TEXT", entity, ...(ctx.slant ? { slant: ctx.slant } : {}) });
+      textQuad({ kind: "text", x: c.x, y: c.y, text: d.say(t.text), size, rotate: c.rotate, weight: "regular", anchor: "middle", font: "sans", color: "ink", layer: "TEXT", entity, ...(ctx.slant ? { slant: ctx.slant } : {}), ...d.put });
     const m = moved(ctx, [entity]);
     // Only places inside the drawing's bounds; with none, the first, and the checks say it runs past the frame.
     const admissible = tries.map((c) => inBounds(ctx, quad(c)));

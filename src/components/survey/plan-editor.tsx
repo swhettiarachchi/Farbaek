@@ -19,6 +19,7 @@ import {
   MagnifyingGlassPlusIcon,
   MapPinSimpleIcon,
   SelectionPlusIcon,
+  TextAaIcon,
   CursorClickIcon,
   TrashIcon,
   WarningCircleIcon,
@@ -49,17 +50,23 @@ import { placesOf, removeEntity, type Edited } from "@/core/survey/manual";
 import { aftermath } from "@/core/survey/assistant/proactive";
 import type { Finding } from "@/core/survey/qc";
 import { formatDms, toDms } from "@/core/survey/angles";
-import { buildPlan } from "@/core/survey/view";
+import { buildPlan, planSheet } from "@/core/survey/view";
 import { LAYER_NAMES } from "@/core/survey/assistant/describe";
-import { applyOps, revertPatch, type Applied, type Patch } from "@/core/survey/assistant/apply";
+import { applyOps, revertPatch, type Applied, type ApplyTools, type Patch } from "@/core/survey/assistant/apply";
+import { LETTERING_PRESETS, presetById } from "@/core/survey/lettering/presets";
+import type { StyleName } from "@/core/survey/lettering/words";
 import type { PlanOp } from "@/core/survey/assistant/ops";
 import type { StepId } from "@/core/survey/assistant/reader";
-import { entitiesAt, entityBounds, movableLabel, offsetKeyOf, pointOf, selectable, viewAround } from "@/core/survey/sheet/entities";
+import { entitiesAt, entityBounds, movableLabel, offsetKeyOf, pickedWith, pointOf, selectable, viewAround } from "@/core/survey/sheet/entities";
 import { setFieldPointsShown } from "@/core/survey/field-points";
 import { reconnectPoint, type ReconnectTarget } from "@/core/survey/reconnect";
 import { FieldPointsPanel } from "./field-points-panel";
 import type { PointCorrection } from "@/core/survey/corrections";
 import { placeOnSheets } from "@/core/survey/sheet/field-points";
+import { textAt } from "@/core/survey/lettering/drawn";
+import { pieceName, roleOfKey, styleKeyOf } from "@/core/survey/lettering/dress";
+import { alongLine, applyStyles, moveWords } from "@/core/survey/lettering/edit";
+import type { LetteringStyles } from "@/core/survey/lettering/style";
 import { boxPoint, drawingView, pinchView, sameGround, scaleIn, sheetPoint, type Box, type View } from "@/core/survey/sheet/view-math";
 import { buttonClasses } from "@/components/ui/button";
 import { StatusGlyph } from "@/components/ui/status-badge";
@@ -70,6 +77,10 @@ import { AssistantPanel, type EditorBridge } from "./assistant/assistant-panel";
 import { handoffKey } from "./assistant/handoff";
 import { CodesPanel, SheetFields, describeSelection, type SurveyorOption } from "./plan-panels";
 import { SheetSvg } from "./sheet-svg";
+import { TextFrame } from "./lettering/text-frame";
+import { TextPanel } from "./lettering/text-panel";
+import { StylesPanel, type LetteringSetup, type StyleAsk } from "./lettering/styles-panel";
+import { take as takeLettering, useLettering } from "./lettering/use-lettering";
 import { alignTo, type Guides } from "./align-guides";
 import { setPlanUnsaved, usePlanHeld } from "./unsaved-plan";
 import { PrintPlan, useSurveyMode } from "./print-plan";
@@ -115,10 +126,21 @@ export interface PlanEditorProps {
   /** The corrections to the points (stage 345), which the points already carry, and who made each, by user id, in words. */
   corrections?: PointCorrection[];
   correctionNames?: Record<string, string>;
+  /** The workspace's saved lettering styles (stage 371), who is choosing, and why one can't be saved here. */
+  lettering?: LetteringSetup;
 }
 
 
-type Tab = "points" | "symbols" | "sheet" | "codes" | "layers" | "selection";
+type Tab = "points" | "symbols" | "sheet" | "text" | "codes" | "layers" | "selection";
+const TABS: readonly (readonly [Tab, string])[] = [
+  ["points", "Points"],
+  ["symbols", "Symbols"],
+  ["sheet", "Sheet"],
+  ["text", "Text"],
+  ["codes", "Codes"],
+  ["layers", "Layers"],
+  ["selection", "Selected"],
+];
 
 interface History {
   stack: SurveyDocument[];
@@ -230,7 +252,22 @@ export function PlanEditor(props: PlanEditorProps) {
   const [marks, setMarks] = useState<string[]>([]);
   // An old plan's details while their list is open (stage 366): the whole plan with them on. A change that waits for Apply is shown first.
   const [whole, setWhole] = useState<{ doc: SurveyDocument; marks: string[] } | null>(null);
-  const preview = useMemo(() => (previewOps ? applyOps(doc, previewOps, props.points) : whole ? ({ ok: true, doc: whole.doc, touched: whole.marks } as const) : null), [doc, previewOps, whole, props.points]);
+  // ---- Lettering (stage 371, ADR 0379): the sheets as a plan would be drawn, and the styles that can be used by name --------------
+  const composePages = useCallback(
+    (document: SurveyDocument): SheetPage[] =>
+      planSheet({ points: props.points, corrections: props.corrections, document, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: props.surveyors.find((s) => s.userId === document.surveyorUserId) ?? null, approval: null }).pages,
+    [props.points, props.corrections, props.crsId, props.crsConfirmation, props.surveyors],
+  );
+  const composeItems = useCallback((document: SurveyDocument): SceneItem[] => composePages(document).flatMap((p) => p.items), [composePages]);
+  const [styleProfiles, setStyleProfiles] = useState(props.lettering?.profiles ?? []);
+  const letterTools = useMemo<ApplyTools>(() => ({ pages: composePages, styleOf: (id) => styleProfiles.find((p) => p.id === id)?.styles ?? presetById(id)?.styles ?? null }), [composePages, styleProfiles]);
+  const styleNames = useMemo<StyleName[]>(() => {
+    const me = props.lettering?.userId ?? null;
+    return [...styleProfiles.map((p) => ({ id: p.id, name: p.name, ...(me !== null && p.usedBy.includes(me) ? { mine: true } : {}) })), ...LETTERING_PRESETS.map((p) => ({ id: p.id, name: p.name }))];
+  }, [styleProfiles, props.lettering?.userId]);
+  // What the assistant opened the styles for: to take the lettering from a scan, or to save the plan's by name.
+  const [styleAsk, setStyleAsk] = useState<StyleAsk | null>(null);
+  const preview = useMemo(() => (previewOps ? applyOps(doc, previewOps, props.points, letterTools) : whole ? ({ ok: true, doc: whole.doc, touched: whole.marks } as const) : null), [doc, previewOps, whole, props.points, letterTools]);
   // The codes on the points the library doesn't know, for the Codes tab's suggestions (ADR 0246): worked out only while it's open.
   const unknown = useMemo(() => (tab === "codes" ? unknownCodes(props.points, doc.codes, GRAMMAR[doc.grammar ?? "farbaek"]) : []), [tab, props.points, doc.codes, doc.grammar]);
   // Someone who can't change the plan sees the field points as set on their screen (stage 344); the plan itself is as saved.
@@ -296,6 +333,9 @@ export function PlanEditor(props: PlanEditorProps) {
   const [inPlace, setInPlace] = useState<{ source: string; was: string; x: number; y: number; box: { width: number; height: number } } | null>(null);
   const [tappedSource, setTappedSource] = useState<string | null>(null);
   const lastTap = useRef<{ source: string; at: number } | null>(null);
+  // Whether the last tap was on words (stage 371): a lot picked by its edge shows its sides and corners, by its number the frame that
+  // letters it.
+  const [onWords, setOnWords] = useState(false);
   // Worked out on its own, not read off `page`, which the pointer handlers keep in a ref.
   const viewport = useMemo(() => plan.sheet.pages.filter((p) => p.role === "front")[sheetIndex]?.viewport ?? plan.sheet.viewport, [plan, sheetIndex]);
   // Every point of the plan by its id, the ones worked out and drawn by hand too (stage 365).
@@ -343,6 +383,19 @@ export function PlanEditor(props: PlanEditorProps) {
       setMessage(null);
     },
     [readOnly, props.points],
+  );
+  // Lettering measured from an old plan (stage 371): shown on the sheet first, then put on the plan as one step to undo.
+  const learning = useMemo(
+    () => ({
+      locked: readOnly,
+      compose: composePages,
+      onShow: (d: SurveyDocument | null) => setWhole(d ? { doc: d, marks: [] } : null),
+      onUse: (styles: LetteringStyles, as: { id: string; name: string }, keepOwn: boolean) => {
+        const r = applyStyles(docRef.current, styles, as, { keepOwn });
+        if (r.changed) update((d) => takeLettering(d, r.document));
+      },
+    }),
+    [readOnly, composePages, update],
   );
   // Counted, so a corner or a side that was picked before an undo isn't taken for the one in its place after it.
   const [turns, setTurns] = useState(0);
@@ -443,10 +496,10 @@ export function PlanEditor(props: PlanEditorProps) {
   // ---- Pan, zoom and dragging -------------------------------------------------
   const svgWrap = useRef<HTMLDivElement>(null);
   const drag = useRef<
-    | { kind: "pan"; startX: number; startY: number; view: View; moved: boolean; entity: string | null; source: string | null }
+    | { kind: "pan"; startX: number; startY: number; view: View; moved: boolean; entity: string | null; source: string | null; words?: string | null }
     // Held by the drawing tools (stage 365): the selected line, its side or its corner, or a place aimed at with a finger.
     | { kind: "held"; startX: number; startY: number; moved: boolean; entity: string | null; source: null }
-    | { kind: "label"; entity: string; key: string; startX: number; startY: number; base: { dx: number; dy: number }; slot: number | undefined; moved: boolean; x0: number; y0: number; source: string | null }
+    | { kind: "label"; entity: string; key: string; startX: number; startY: number; base: { dx: number; dy: number }; slot: number | undefined; moved: boolean; x0: number; y0: number; source: string | null; words: string | null; with: { keys: string[]; doc: SurveyDocument; items: readonly SceneItem[] } | null }
     | { kind: "symbol"; entity: string; id: string; startX: number; startY: number; moved: boolean }
     | null
   >(null);
@@ -513,7 +566,40 @@ export function PlanEditor(props: PlanEditorProps) {
   /** A client point as sheet millimetres in the current view. */
   const toSheet = useCallback((clientX: number, clientY: number): [number, number] => sheetPoint(view, boxOf(), clientX, clientY), [view, boxOf]);
 
+  // Stable while the layers and the right to edit stay the same, so the memoised drawing keeps its move cursors without redrawing.
+  const layers = doc.layers;
+  const canDrag = useCallback(
+    // The title block's words move only as the pieces the classic sheet moves itself (stage 351): the panel layout's never take an offset,
+    // so they're never offered. A field point's words (stage 344) are placed afresh each time they're drawn: never dragged.
+    (item: SceneItem) => !readOnly && movableLabel(item) && !layers[item.layer as LayerId]?.locked,
+    [readOnly, layers],
+  );
   const hidden = useMemo(() => new Set(LAYER_IDS.filter((l) => l !== "TITLE" && shown.layers[l]?.visible === false)), [shown.layers]);
+  const planItems = useMemo(() => plan.sheet.pages.flatMap((p) => p.items), [plan]);
+  const lettering = useLettering({
+    doc,
+    current: () => docRef.current,
+    items: planItems,
+    page,
+    scale: plan.sheet.scale,
+    autoScale: doc.settings.scale === null,
+    compose: composeItems,
+    canMove: canDrag,
+    selected,
+    picked,
+    // A change of the assistant's that's shown and not yet kept draws another plan: its words aren't lettered.
+    readOnly: readOnly !== null || preview?.ok === true,
+    update,
+    onSelect: (entity) => {
+      setPicked([]);
+      setUnder([]);
+      setSelected(entity);
+      setTappedSource(entity);
+      setOnWords(true);
+      setTab("text");
+    },
+  });
+
   // ---- Placing symbols (stage 346, ADR 0348) ----------------------------------
   // The plan's lines and surveyed points on this sheet, in mm: what a symbol snaps to.
   const segments = useMemo(() => lineSegments(page.items), [page]);
@@ -662,15 +748,6 @@ export function PlanEditor(props: PlanEditorProps) {
     return () => el.removeEventListener("wheel", wheel);
   }, [toSheet, zoomAt, full]);
 
-  // Stable while the layers and the right to edit stay the same, so the memoised drawing keeps its move cursors without redrawing.
-  const layers = doc.layers;
-  const canDrag = useCallback(
-    // The title block's words move only as the pieces the classic sheet moves itself (stage 351): the panel layout's never take an offset,
-    // so they're never offered. A field point's words (stage 344) are placed afresh each time they're drawn: never dragged.
-    (item: SceneItem) => !readOnly && movableLabel(item) && !layers[item.layer as LayerId]?.locked,
-    [readOnly, layers],
-  );
-
   /**
    * Every pointer starts here, on the sheet or on something drawn on it, so a second finger always pinches, wherever it lands
    * (stage 196). A label moves under a mouse at once; under a finger only once it's selected, so a finger on a label pans the sheet.
@@ -703,7 +780,8 @@ export function PlanEditor(props: PlanEditorProps) {
     }
     // The field the words come from (stage 351), so a second tap on them opens it.
     const source = item ? sourceOf(item) : null;
-    if (!placing && item?.entity && canDrag(item) && (e.pointerType === "mouse" || selected === item.entity)) {
+    const words = item?.kind === "text" ? styleKeyOf(item) : null;
+    if (!placing && item?.entity && canDrag(item) && (e.pointerType === "mouse" || selected === item.entity || picked.includes(item.entity))) {
       // A sheet part's offset is its piece's (stage 351); a label's is its own.
       const key = offsetKeyOf(item) ?? item.entity;
       const base = doc.labelOffsets[key] ?? { dx: 0, dy: 0 };
@@ -711,9 +789,9 @@ export function PlanEditor(props: PlanEditorProps) {
       const slot = base.slot ?? (item.kind === "text" ? item.slot : undefined);
       // Where it's drawn as the drag starts, on the sheet: what lines up with the other words is measured from here (stage 297).
       const [x0, y0] = item.kind === "text" ? [item.x, item.y] : [0, 0];
-      drag.current = { kind: "label", entity: item.entity, key, startX: e.clientX, startY: e.clientY, base, slot, moved: false, x0, y0, source };
+      drag.current = { kind: "label", entity: item.entity, key, startX: e.clientX, startY: e.clientY, base, slot, moved: false, x0, y0, source, words, with: picked.length > 1 && picked.includes(item.entity) && lettering.moving.length > 1 ? { keys: lettering.moving, doc: docRef.current, items: page.items } : null };
     } else {
-      drag.current = { kind: "pan", startX: e.clientX, startY: e.clientY, view, moved: false, entity: item?.entity ?? null, source };
+      drag.current = { kind: "pan", startX: e.clientX, startY: e.clientY, view, moved: false, entity: item?.entity ?? null, source, words };
     }
   };
   const onEntityDown = (item: SceneItem, e: ReactPointerEvent<SVGElement>) => {
@@ -807,6 +885,12 @@ export function PlanEditor(props: PlanEditorProps) {
       const lined = alignTo({ x: d.x0 + dx, y: d.y0 + dy }, others, 6 / k);
       setGuides(lined.guides.x === null && lined.guides.y === null ? null : lined.guides);
       const [ax, ay] = [lined.x - d.x0, lined.y - d.y0];
+      // One of several picked pieces takes the rest with it (stage 371), each from where it stood.
+      if (d.with) {
+        const together = moveWords(d.with.doc, d.with.keys.map((key) => ({ key, dx: ax, dy: ay })), d.with.items);
+        update((doc2) => void (doc2.labelOffsets = together.labelOffsets), `drag:${d.key}:${d.startX}:${d.startY}`);
+        return;
+      }
       const next = { dx: Math.max(-200, Math.min(200, d.base.dx + ax)), dy: Math.max(-200, Math.min(200, d.base.dy + ay)), ...(d.slot !== undefined ? { slot: d.slot } : {}) };
       update((doc2) => {
         doc2.labelOffsets[d.key] = next;
@@ -853,18 +937,22 @@ export function PlanEditor(props: PlanEditorProps) {
     }
     // Words printed from a field of the plan (stage 351): tapped twice, the second soon after the first, their field opens over them.
     const source = d.kind === "pan" || d.kind === "label" ? d.source : null;
+    const words = d.kind === "pan" || d.kind === "label" ? (d.words ?? null) : null;
     setTappedSource(source);
-    if (source && !readOnly && !several && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+    setOnWords(words !== null);
+    const twice = source ?? words;
+    if (twice && !readOnly && !several && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       const last = lastTap.current;
-      if (last && last.source === source && e.timeStamp - last.at < 500) {
+      if (last && last.source === twice && e.timeStamp - last.at < 500) {
         lastTap.current = null;
-        openInPlace(source);
+        if (source) openInPlace(source);
+        else setDid({ tone: "error", text: notTyped(twice), doc: docRef.current, was: [] });
         return;
       }
-      lastTap.current = { source, at: e.timeStamp };
+      lastTap.current = { source: twice, at: e.timeStamp };
     } else lastTap.current = null;
     if ((several || e.shiftKey || e.ctrlKey || e.metaKey) && entity) {
-      setPicked((p) => (p.includes(entity) ? p.filter((x) => x !== entity) : [...p, entity]));
+      setPicked((p) => pickedWith(p, selected, entity));
       setSelected(entity);
       return;
     }
@@ -880,7 +968,8 @@ export function PlanEditor(props: PlanEditorProps) {
       return;
     }
     setSelected(entity);
-    if (entity) setTab("selection");
+    // Lettering one piece after another (stage 371): words tapped on the Text tab are lettered there.
+    if (entity && !(tab === "text" && words && roleOfKey(words))) setTab("selection");
   };
 
   /**
@@ -967,6 +1056,11 @@ export function PlanEditor(props: PlanEditorProps) {
         setPicked([]);
       } else return;
       e.preventDefault();
+    } else if (e.key.startsWith("Arrow") && framed && lettering.moving.length > 0) {
+      // Words being lettered are nudged (stage 371): half a millimetre, or two with Shift.
+      e.preventDefault();
+      const step = e.shiftKey ? 2 : 0.5;
+      lettering.move(e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0, e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0);
     } else if (e.key.startsWith("Arrow")) {
       e.preventDefault();
       const step = view[2] * 0.08;
@@ -975,6 +1069,14 @@ export function PlanEditor(props: PlanEditorProps) {
     }
   };
 
+  // The frame that letters the words selected (stage 371): after a tap on words, or on the Text tab; never beside another tool in use.
+  const framed = !readOnly && !preview?.ok && !draw.draft && !placing && !picking && !inPlace && lettering.keys.length > 0 && (onWords || tab === "text");
+  const textFrame = framed && lettering.frame && !(hidden as ReadonlySet<string>).has(lettering.frame.texts[0]!.layer) ? lettering.frame : null;
+  // The direction of the line nearest the words, as words read along it: what "Along the nearest line" and the frame's turn settle on.
+  const wordsLine = useMemo(() => {
+    const near = lettering.frame ? nearestLine(lettering.frame.x, lettering.frame.y, segments, 40) : null;
+    return near ? alongLine(near.angle) : null;
+  }, [lettering.frame, segments]);
   const selection = describeSelection(selected, plan, props.points, doc);
   // The side or corner picked on it (stage 365), said over the sheet in its place.
   const partSide = draw.part && "leg" in draw.part ? sidesOf(doc, props.points, draw.part.ref)[draw.part.leg] : undefined;
@@ -1053,8 +1155,9 @@ export function PlanEditor(props: PlanEditorProps) {
     },
     apply: (ops): Applied => {
       if (readOnly) return { ok: false, error: readOnly };
-      const r = applyOps(docRef.current, withSlots(ops), props.points);
-      if (r.ok) {
+      const r = applyOps(docRef.current, withSlots(ops), props.points, letterTools);
+      // Nothing to undo where nothing was changed: every part was left as it was, and the assistant says why.
+      if (r.ok && r.patch.parts.length > 0) {
         docRef.current = r.doc;
         pushDocument(r.doc);
         setMessage(null);
@@ -1109,6 +1212,14 @@ export function PlanEditor(props: PlanEditorProps) {
     save: () => (cannotSave ? setMessage({ tone: "error", text: cannotSave }) : save()),
     openDivide: (op) => handOver({ kind: "divide", op }, "boundary"),
     openEntry: (op) => handOver({ kind: "entry", op }, "import"),
+    styles: styleNames,
+    openLettering: (what, name, scans) => {
+      setStyleAsk((was) => ({ id: (was?.id ?? 0) + 1, what, name, scans: scans ?? [] }));
+      // Full screen has no room for the panel it opens.
+      setFull(false);
+      setSideNow("tools");
+      setTab("text");
+    },
     goto: go,
     checksOf,
     planOf,
@@ -1202,7 +1313,7 @@ export function PlanEditor(props: PlanEditorProps) {
   const showDetails = () => {
     setFull(false);
     setSideNow("tools");
-    setTab("selection");
+    setTab((t) => (t === "text" && lettering.keys.length > 0 ? "text" : "selection"));
     window.requestAnimationFrame(() => panelsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
   };
   const status = cannotSave ? null : held ? "Adding your files…" : saving ? "Saving…" : dirty ? "Unsaved changes" : `Version ${baseVersion}`;
@@ -1227,6 +1338,7 @@ export function PlanEditor(props: PlanEditorProps) {
       blockers={printStops}
       canSettle={!cannotSave}
       unsaved={dirty && !cannotSave}
+      leftOut={dirty && Boolean(cannotSave)}
       wait={saving}
       // Unsaved edits are saved as a version first, with no question asked: the PDF is always made from a saved version.
       prepare={() => new Promise<number | null>((resolve) => save(resolve, () => resolve(null)))}
@@ -1394,7 +1506,7 @@ export function PlanEditor(props: PlanEditorProps) {
         tabIndex={0}
         role="application"
         data-plan-canvas="true"
-        aria-label="Plan sheet. Drag to move around, scroll or pinch to zoom. Tap a line to select it, then drag it, its side or its corners; drag a label to move it. Letters pick the drawing tools, Enter finishes, Escape leaves. Delete removes what's selected. Plus and minus zoom, 0 shows the whole sheet, arrow keys move."
+        aria-label="Plan sheet. Drag to move around, scroll or pinch to zoom. Tap a line to select it, then drag it, its side or its corners; drag a label to move it. Letters pick the drawing tools, Enter finishes, Escape leaves. Delete removes what's selected. Plus and minus zoom, 0 shows the whole sheet, arrow keys move. On the Text tab, arrow keys move the words you picked, and two taps on words open them to type."
         onPointerDown={onDown}
         // The browser's own scrolling on a middle press would move the page under the sheet.
         onMouseDown={(e) => e.button === 1 && e.preventDefault()}
@@ -1407,6 +1519,25 @@ export function PlanEditor(props: PlanEditorProps) {
       >
         <SheetSvg page={page} viewBox={view} hidden={hidden} selected={selected} picked={picked} marks={markSet} draggable={canDrag} grabs={draw.movable} onEntityPointerDown={onEntityPointerDown} handles={draw.handles} onHandlePointerDown={onHandleDown} guides={guides} ring={ring} ghost={ghostView} hitTargets label={`Plan sheet${page.sheet ? ` ${page.sheet.n} of ${page.sheet.of}` : ""}, ${plan.sheet.paper} ${shown.settings.orientation}, scale 1:${plan.sheet.scale ?? "not set"}${preview?.ok ? ", showing the assistant's change before it's applied" : ""}`} className="h-full w-full" />
         {viewport ? <DraftOverlay view={view} viewport={viewport} draft={draw.draft} settings={draw.settings} pxPerMetre={size.width > 0 ? (scaleIn(view, { left: 0, top: 0, ...size }) * 1000) / viewport.scale : 1} aim={draw.aim} dragging={draw.dragging} picked={draw.partPoints} /> : null}
+        {textFrame ? (
+          <TextFrame
+            key={textFrame.key}
+            frame={textFrame}
+            view={view}
+            size={size}
+            lineAngle={wordsLine}
+            onHold={lettering.hold}
+            onPull={lettering.pull}
+            onDrop={lettering.drop}
+            onMove={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              // The frame lies over every line of the piece: the press is on the one under it, so two taps open the words they're on.
+              const [x, y] = toSheet(e.clientX, e.clientY);
+              begin(e, textAt(textFrame.texts, x, y) ?? textFrame.texts[0]!);
+            }}
+          />
+        ) : null}
         {inPlace && inPlaceField && inPlaceAt ? (
           <InPlaceWords key={inPlace.source} field={inPlaceField} at={{ left: inPlaceAt[0], top: inPlaceAt[1] }} box={inPlace.box} onSave={(v) => keepInPlace(inPlace.source, v)} onCancel={closeInPlace} />
         ) : null}
@@ -1486,10 +1617,10 @@ export function PlanEditor(props: PlanEditorProps) {
 
   const panels = (
     <div ref={panelsRef} className="@container grid scroll-mt-28 content-start gap-3 lg:scroll-mt-16">
-      <div role="tablist" aria-label="Plan panels" className="inline-flex w-full rounded-full bg-canvas-2 p-1 ring-1 ring-line">
-        {(["points", "symbols", "sheet", "codes", "layers", "selection"] as Tab[]).map((t) => (
-          <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`tap min-h-10 min-w-0 flex-auto whitespace-nowrap rounded-full px-1.5 text-label font-medium transition-colors duration-150 @md:px-3 @md:text-sm ${tab === t ? "bg-surface text-ink shadow-e1" : "text-ink-2 hover:text-ink"}`}>
-            {t === "points" ? "Points" : t === "symbols" ? "Symbols" : t === "sheet" ? "Sheet" : t === "codes" ? "Codes" : t === "layers" ? "Layers" : "Selected"}
+      <div role="tablist" aria-label="Plan panels" className="inline-flex w-full overflow-x-auto rounded-full bg-canvas-2 p-1 ring-1 ring-line [scrollbar-width:none]">
+        {TABS.map(([t, name]) => (
+          <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`tap min-h-10 min-w-0 flex-auto shrink-0 whitespace-nowrap rounded-full px-1.5 text-xs font-medium transition-colors duration-150 @sm:px-2 @sm:text-label @lg:px-3 @lg:text-sm ${tab === t ? "bg-surface text-ink shadow-e1" : "text-ink-2 hover:text-ink"}`}>
+            {name}
           </button>
         ))}
       </div>
@@ -1525,6 +1656,34 @@ export function PlanEditor(props: PlanEditorProps) {
             setTab("selection");
           }}
         />
+      ) : null}
+
+      {/* How the plan's words look (stage 371, ADR 0379). */}
+      {tab === "text" ? (
+        <TextPanel
+          tools={lettering}
+          doc={doc}
+          readOnly={readOnly !== null || preview?.ok === true}
+          selectedName={lettering.keys.length > 1 ? `Only these ${lettering.keys.length} pieces` : lettering.keys.length === 1 ? `Only this one: ${(selection?.title ?? pieceName(lettering.keys[0]!)).toLowerCase()}` : null}
+          changeWords={changeWords}
+          lineAngle={wordsLine}
+          moved={lettering.keys.some((key) => doc.labelOffsets[key] !== undefined)}
+          onPutBack={() => update((d) => lettering.keys.forEach((key) => delete d.labelOffsets[key]))}
+          onAddWords={(text) => lettering.add(text, { x: view[0] + view[2] * 0.38, y: view[1] + view[3] * 0.45 })}
+          onRemove={deleteSelected}
+        >
+          <StylesPanel
+            key={styleAsk?.id ?? "styles"}
+            ask={styleAsk}
+            tools={lettering}
+            doc={doc}
+            readOnly={readOnly !== null || preview?.ok === true}
+            setup={props.lettering ?? { profiles: [], userId: null, cannotSave, learn: { projectId: props.projectId, provider: "Anthropic", off: cannotSave, kept: [], sample: false } }}
+            profiles={styleProfiles}
+            onProfiles={setStyleProfiles}
+            learning={learning}
+          />
+        </TextPanel>
       ) : null}
 
       {tab === "layers" ? (
@@ -1566,6 +1725,11 @@ export function PlanEditor(props: PlanEditorProps) {
         />
       ) : null}
 
+      {tab === "selection" && lettering.keys.length > 0 ? (
+        <button type="button" onClick={() => setTab("text")} className={buttonClasses("secondary", "sm", "w-fit")}>
+          <TextAaIcon size={16} weight="bold" aria-hidden /> Change how the words look
+        </button>
+      ) : null}
       {tab === "selection" && selected?.startsWith("sym:") ? (
         <div className="rounded-md bg-surface p-4 ring-1 ring-line">
           <SymbolEditor
@@ -1810,6 +1974,13 @@ export function PlanEditor(props: PlanEditorProps) {
       {assistantNode}
     </div>
   );
+}
+
+/** Why a second tap on these words doesn't open them: a figure is worked out from the survey, and a name belongs to its record. */
+function notTyped(key: string): string {
+  const role = roleOfKey(key);
+  if (role === "bearings" || role === "dimensions" || role === "extent" || role === "schedule" || role === "scale") return "That figure is worked out from the survey, so it isn't typed over. How it looks is changed on the Text tab.";
+  return "Those words come from the plan's own records: change them on the Selected tab. How they look is changed on the Text tab.";
 }
 
 const noSubscribe = () => () => {};

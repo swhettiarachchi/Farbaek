@@ -60,7 +60,7 @@ vi.mock("@/server/survey/store", async () => {
   };
 });
 vi.mock("@/server/survey/defaults", () => ({ loadStartingDefaults: async () => ({ codes: null, settings: null }), loadRecentPlans: async () => [], hasSurveyorDetails: async () => false }));
-vi.mock("@/server/survey/profiles", () => ({ loadOfficeProfiles: async () => [], loadProfileChoice: async () => null, loadProfileVersions: async () => [] }));
+vi.mock("@/server/survey/profiles", () => ({ loadOfficeProfiles: async () => [], loadProfileChoice: async () => null, loadProfileVersions: async () => [], withSurveyorsLettering: async (_c: unknown, _o: string, _u: string, doc: unknown) => doc }));
 vi.mock("@/server/survey/read", () => ({
   loadSurveyProject: async () => ({
     project: { id: "11111111-1111-4111-8111-111111111111", crsId: state.crs, crsConfirmedAt: "2026-12-17T08:00:00.000Z" },

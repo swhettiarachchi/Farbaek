@@ -34,7 +34,7 @@ const LocalInput = z.object({
 });
 
 /** The local rules' operations that change the plan; views, answers, questions and hand-overs change nothing here. */
-const CHANGES = new Set<AssistOp["op"]>(["set_layer", "set_sheet", "set_number", "move_label", "add_lot", "edit_lot", "add_road", "add_adjoining", "add_feature", "set_field", "set_today", "add_note", "remove"]);
+const CHANGES = new Set<AssistOp["op"]>(["set_layer", "set_sheet", "set_number", "move_label", "set_lettering", "copy_lettering", "use_lettering", "add_lot", "edit_lot", "add_road", "add_adjoining", "add_feature", "set_field", "set_today", "add_note", "remove"]);
 
 /**
  * Records a change the local rules read from the surveyor's words and the surveyor applied (stage 195), so the project's record has

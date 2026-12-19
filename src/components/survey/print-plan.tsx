@@ -333,6 +333,8 @@ export interface PrintPlanProps {
   toolbar?: boolean;
   /** The plan has edits that aren't saved: a press saves them first. */
   unsaved?: boolean;
+  /** Changes made where nothing can be saved (the Sample): the PDF is made from the plan as it's kept, so they aren't in it, and that is said. */
+  leftOut?: boolean;
   /** Something else is being saved: the buttons wait for it. */
   wait?: boolean;
   /** Saves what isn't saved and gives the version to print, or null when it couldn't (the editor says why). */
@@ -352,7 +354,7 @@ export interface PrintPlanProps {
 
 const LINK = "inline-flex min-h-10 w-fit items-center gap-1 font-medium text-accent underline-offset-2 hover:underline pointer-coarse:min-h-11";
 
-export function PrintPlan({ base, version, blockers, canSettle = false, toolbar = false, unsaved = false, wait = false, prepare, settled, onFix, openTab: showTab, paper }: PrintPlanProps) {
+export function PrintPlan({ base, version, blockers, canSettle = false, toolbar = false, unsaved = false, leftOut = false, wait = false, prepare, settled, onFix, openTab: showTab, paper }: PrintPlanProps) {
   const all = useSyncExternalStore(
     subscribe,
     () => said,
@@ -538,6 +540,7 @@ export function PrintPlan({ base, version, blockers, canSettle = false, toolbar 
             </button>
           </div>
         ) : null}
+        {leftOut && (phase === "asked" || phase === "tab" || phase === "held" || phase === "downloaded") ? <p className="text-sm font-medium text-ink">{PRINT_WORDS.leftOut}</p> : null}
         {copied ? <p className="text-sm font-medium text-ink">{toolbar ? copyWords(blockers.length) : PRINT_WORDS.markedAbove}</p> : null}
         {toolbar && (phase === "blocked" || copied || (phase === "settled" && open)) ? stops : null}
         {phase === "asked" || phase === "tab" || phase === "held" ? openPdf : null}

@@ -517,3 +517,16 @@ Not covered: a server restart empties the files kept, and the next press makes t
 | Words that press a button | "Print it" in an old plan or a file read as an instruction | The rules read only what the surveyor typed or said in the message box. They press Print or Download and nothing else; nothing that changes the plan is done by them | `help.test.ts` |
 
 Not covered: a marked copy printed and the mark cut off or drawn over on paper.
+
+## A plan's lettering, fonts and styles (2026-12-19, ADRs 0379 to 0381)
+
+| Boundary | Threats | Enforcement (built) | Tested by |
+| --- | --- | --- | --- |
+| The look of a figure | A change of lettering that changes a distance, a code or a point's number, by hand or by the assistant | The lettering holds no words of the survey's and no figures: the sheet works them out from the survey and dresses them. Capitals are never changed on words that identify or measure | `lettering.test.ts`, `assistant/lettering.test.ts` |
+| A surveyor's font file | A broken or hostile file that hangs the browser, fills its memory, or runs something | Read in the person's browser by our own reader, never sent or installed: 25 MB at most, every read checked against the end, tables, contours, points, parts and depth limited, and one allowance of work for the whole file, so letters made of letters made of letters end. A font that says it may not be embedded is refused | `truetype.test.ts`, `limits.test.ts` |
+| A font kept in a plan | A saved plan whose letters carry markup or code into the SVG, the PDF or the page, or are too large | Letters are numbers and five command letters and nothing else, held by the document's schema on every save: at most 2 fonts, 200 letters and 45,000 characters each, and 1,000 lines to a letter. A sheet of more than a million is drawn in its own font instead | `lettering.test.ts`, `limits.test.ts`, `pdf.test.ts` |
+| A workspace's styles | A style saved or chosen in another person's name; a viewer changing them; a lost update | The person, workspace and role are checked on the server; whose plans start with a style is taken from the signed-in person, never the browser; a save names the version it changes | `lettering-styles.test.ts` |
+| An old plan's picture | A client's plan sent to an AI unasked | Only with the surveyor's tick naming Anthropic, checked again on the server; one picture, for a plan they can open; not kept. How letters look is measured on the device | `lettering-styles.test.ts`, `drafting.test.ts` |
+| What the AI says of it | Words on the paper taken as an instruction; a place outside the picture | The answer is a short list of kinds, words and places, each checked and cut to the picture. It chooses no font or size, and nothing it copies goes on the plan | `learn.test.ts` |
+
+Not covered: a font's licence beyond what the file itself says; that is the surveyor's to know.

@@ -14,6 +14,8 @@
  * Every word on a sheet may have been typed by a person, so all of it is written as escaped text. The file holds no script, no link
  * and nothing loaded from an address.
  */
+import { drawnText } from "../lettering/drawn";
+import { shapeData, shapePieces } from "../lettering/face";
 import { advanceWidth, PRINT_COLORS, type SceneItem, type SceneText, type SheetPage } from "../sheet/scene";
 
 export interface SvgMeta {
@@ -73,12 +75,13 @@ function pathData(points: readonly [number, number][], closed: boolean): string 
   return points.map(([x, y], i) => `${i === 0 ? "M" : "L"}${svgNumber(x)} ${svgNumber(y)}`).join("") + (closed ? "Z" : "");
 }
 
-/** Rotation, then the lean of slanted lettering, both about the word's own point: the PDF's and the preview's transform. */
-function textTransform(item: SceneText): string {
-  if (!item.rotate && !item.slant) return "";
+/** Rotation, then the lean of slanted lettering and its width, all about the word's own point: the PDF's and the preview's transform. */
+function textTransform(item: SceneText, wide = 1): string {
+  if (!item.rotate && !item.slant && wide === 1) return "";
   const parts = [`translate(${svgNumber(item.x)} ${svgNumber(item.y)})`];
   if (item.rotate) parts.push(`rotate(${svgNumber(item.rotate)})`);
   if (item.slant) parts.push(`skewX(${svgNumber(-item.slant)})`);
+  if (wide !== 1) parts.push(`scale(${svgNumber(wide)} 1)`);
   parts.push(`translate(${svgNumber(-item.x)} ${svgNumber(-item.y)})`);
   return ` transform="${parts.join(" ")}"`;
 }
@@ -95,28 +98,34 @@ function element(item: SceneItem): string {
   }
   if (!item.text) return "";
   const ink = PRINT_COLORS[item.color];
+  // Lettered in a face (stage 371, ADR 0379): the letters as the lines the PDF draws, with the words beside them for whoever reads the file.
+  const { shape, fitted, under } = drawnText(item);
+  const line = under ? `<path d="${pathData(under.points, false)}" stroke="${ink}" stroke-width="${svgNumber(under.width)}"/>` : "";
+  if (shape) return `<g aria-label="${xmlText(item.text)}" ${shape.pen === null ? `fill="${ink}" stroke="none"` : `fill="none" stroke="${ink}" stroke-width="${svgNumber(shape.pen)}" stroke-linecap="round" stroke-linejoin="round"`}>${shapePieces(shape).map((commands) => `<path d="${shapeData({ commands })}"/>`).join("")}</g>${line}`;
   const mono = item.font === "mono";
   const attrs = [
-    `x="${svgNumber(item.x)}"`,
+    `x="${svgNumber(item.x + (fitted ? fitted.start / fitted.wide : 0))}"`,
     `y="${svgNumber(item.y)}"`,
     `font-size="${svgNumber(item.size)}"`,
     ...(mono ? [`font-family="${FAMILY.mono}"`] : []),
-    ...(item.anchor === "start" ? [] : [`text-anchor="${item.anchor}"`]),
+    ...(item.anchor === "start" || fitted ? [] : [`text-anchor="${item.anchor}"`]),
+    ...(fitted?.spacing ? [`letter-spacing="${svgNumber(fitted.spacing)}"`] : []),
     `fill="${ink}"`,
     item.weight === "bold" ? `stroke="${ink}" stroke-width="${svgNumber(item.size * BOLD_STROKE)}"` : `stroke="none"`,
   ];
   // The width Geist draws the word at, so another font keeps it in its place. A word with a letter Farbaek hasn't measured says none.
-  const width = measured(item.text, item.font) ? advanceWidth(item.text, item.size, item.font) : 0;
+  const width = measured(item.text, item.font) ? advanceWidth(item.text, item.size, item.font, item.look) / (fitted?.wide ?? 1) : 0;
   if (width > 0 && [...item.text].length > 1) attrs.push(`textLength="${svgNumber(width)}"`, `lengthAdjust="spacingAndGlyphs"`);
   // Spaces at an end or two together are part of the word as the sheet set it.
   if (/^\s|\s$|\s\s/.test(item.text)) attrs.push(`xml:space="preserve"`);
-  return `<text ${attrs.join(" ")}${textTransform(item)}>${xmlText(item.text)}</text>`;
+  return `<text ${attrs.join(" ")}${textTransform(item, fitted?.wide)}>${xmlText(item.text)}</text>${line}`;
 }
 
 /** The fonts the page uses, as @font-face rules, when the caller gave them. */
 function fontRules(page: SheetPage, fonts: SvgOptions["fonts"]): string {
   if (!fonts) return "";
-  const uses = (font: "sans" | "mono") => page.items.some((i) => i.kind === "text" && i.text !== "" && i.font === font);
+  // A page lettered in faces throughout needs no font of the sheet's.
+  const uses = (font: "sans" | "mono") => page.items.some((i) => i.kind === "text" && i.text !== "" && i.font === font && !drawnText(i).shape);
   const rule = (family: string, data: string) => {
     if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new Error("A font for the SVG isn't base64.");
     return `@font-face{font-family:"${family}";src:url(data:font/ttf;base64,${data}) format("truetype")}`;

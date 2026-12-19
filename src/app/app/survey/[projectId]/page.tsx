@@ -73,6 +73,7 @@ import { surveyReadOnlyReason } from "@/server/survey/access";
 import { isoDate, personName, planInputFor } from "@/server/survey/present";
 import { exportName } from "@/server/survey/report";
 import { loadLatestJob } from "@/server/survey/jobs";
+import { loadLetteringProfiles } from "@/server/survey/profiles";
 import { loadKeptScans } from "@/server/survey/read-sources";
 import { loadSketchPhotos } from "@/server/survey/sketch-photos";
 import { loadAssistantHistory, loadSurveyDrawing, loadSurveyProject, type SurveyProjectData } from "@/server/survey/read";
@@ -175,6 +176,9 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
   const assistantAiOff = ctx.mode === "demo" ? "The demo workspace is sample data, so the assistant's AI is off here." : (readOnly ?? (assistAi ? assistAi.disabledReason : "The assistant's AI isn't available right now."));
   // Earlier visits' instructions, for the assistant's drawer (read through RLS; none for the Sample or the demo).
   const historyClient = step === "plan" && !sample && ctx.mode === "live" ? await createSupabaseServerClient() : null;
+  // The workspace's saved lettering styles (stage 371), for the Plan step's Text tab.
+  const styleClient = step === "plan" && ctx.mode === "live" ? await createSupabaseServerClient() : null;
+  const letteringStyles = styleClient ? await loadLetteringProfiles(styleClient, ws.id) : [];
   const assistHistory = historyClient ? await loadAssistantHistory(historyClient, projectId) : [];
   // History's compare (stage 191): an earlier version against the latest, in words.
   const asked = step === "history" && !sample && sp.compare ? Number(sp.compare) : null;
@@ -513,6 +517,19 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
           focusPoint={focusPoint}
           corrections={data.corrections}
           correctionNames={correctionNames}
+          lettering={{
+            profiles: letteringStyles,
+            userId: ctx.mode === "live" ? me : null,
+            cannotSave: readOnly,
+            // Taking the lettering from an old plan (stage 371). The Sample sends nothing anywhere: a made-up old plan can be tried there.
+            learn: {
+              projectId,
+              provider: readAi?.provider ?? "Anthropic",
+              off: sample ? "Nothing is sent from the Sample, so your own scans can't be read here. Start a project to take the lettering from an old plan of yours." : (readOnly ?? aiOff(readAi)),
+              kept: keptScans.scans.map((s) => ({ sha256: s.sha256, fileName: s.fileName, mime: s.mime })),
+              sample,
+            },
+          }}
           projectId={projectId}
           baseVersion={data.drawing.version}
           initialDocument={doc}
@@ -559,6 +576,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
                   <DownloadSimpleIcon size={16} weight="bold" aria-hidden />
                   DXF for CAD (R12, metres)
                 </a>
+                <p className="text-sm text-ink-3">The DXF is the drawing on the ground, with its points, lines and labels. The title block and any words you added to the paper are in the PDF and the SVG.</p>
                 {view.sheet.pages.length === 1 ? (
                   <a href={`${base}/export/svg?version=${data.drawing.version}`} className={buttonClasses("secondary", "md", "justify-start")}>
                     <DownloadSimpleIcon size={16} weight="bold" aria-hidden />

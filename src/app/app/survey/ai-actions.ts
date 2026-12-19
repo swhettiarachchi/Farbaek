@@ -25,6 +25,8 @@ import { withDefaults } from "@/core/survey/autosurvey/defaults";
 import { oldPlanProjectName, startedSentence } from "@/core/survey/oldplan/start";
 import { canChooseAs, inventorySentence, planAs, type InventorySaid } from "@/core/survey/oldplan/inventory";
 import { hasSurveyorDetails, loadStartingDefaults } from "@/server/survey/defaults";
+import { withSurveyorsLettering } from "@/server/survey/profiles";
+import type { FoundWords } from "@/core/survey/lettering/learn";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { applySketch, withoutWaitingSketchItems } from "@/core/survey/sketchintel/apply";
 import { withSketchClitches } from "@/core/survey/sketchintel/clitch-reads";
@@ -35,7 +37,7 @@ import { createAnthropicSurveyDrafter } from "@/server/ai/survey-drafter";
 import { aiForWorkspace } from "@/server/ai/workspace-ai";
 import { createSupabaseAdminClient } from "@/server/supabase/admin";
 import { createSupabaseServerClient } from "@/server/supabase/server";
-import { BRIEF_LIMITS, draftSurveyPlan, imageTypeOf, readSurveyPhotos, type FiguresSaid, type SurveyDraftDeps } from "@/server/survey/drafting";
+import { BRIEF_LIMITS, draftSurveyPlan, findLettering, imageTypeOf, readSurveyPhotos, type FiguresSaid, type SurveyDraftDeps } from "@/server/survey/drafting";
 import { dailyShare, draftRecorder, keepScans, scansOf } from "@/server/survey/scans";
 import { loadSurveyProject, type SurveyProjectData } from "@/server/survey/read";
 import { JobTracker, loadJob } from "@/server/survey/jobs";
@@ -163,6 +165,30 @@ export async function readOldPlanAction(form: FormData): Promise<SurveyDraftStat
   return { status: "done", source: "ai_photo", baseVersion: p.data.drawing.version, ...value, ...(scansKept === undefined ? {} : { scansKept }) };
 }
 
+export type LetteringReadState = { status: "error"; message: string } | { status: "done"; found: FoundWords };
+
+/**
+ * "Take the lettering from an old plan" (stage 371, ADR 0381): where each kind of words stands on one picture of it, for this device to
+ * measure. The plan isn't read for it or changed by it, so the version on screen doesn't matter, and the picture isn't kept.
+ */
+export async function findLetteringAction(form: FormData): Promise<LetteringReadState> {
+  if (form.get("consent") !== "yes") return { status: "error", message: "The old plan is read only when you agree to send its picture to Anthropic." };
+  const projectId = String(form.get("projectId") ?? "");
+  if (!uuid.safeParse(projectId).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const scans = await scansOf(form, "the old plan");
+  if ("error" in scans) return { status: "error", message: scans.error };
+  const [image, ...rest] = scans.images;
+  if (!image || rest.length > 0) return { status: "error", message: "The lettering is taken from one picture at a time." };
+  const g = await gate();
+  if ("error" in g) return { status: "error", message: g.error };
+  // Only for a plan this person can open and change: the read is recorded with it.
+  if (!(await loadSurveyProject(g.user, g.orgId, projectId))) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
+  const ready = await aiGate(g, "Reading old plans", "read");
+  if ("error" in ready) return { status: "error", message: ready.error };
+  const r = await findLettering(ready.ai.deps, ready.source, { orgId: g.orgId, userId: g.userId, projectId, image });
+  return r.ok ? { status: "done", found: r.value } : { status: "error", message: r.message };
+}
+
 export type TitleReadState = { status: "error"; message: string } | { status: "done"; message: string; version: number; filled: number };
 
 /**
@@ -248,6 +274,7 @@ export async function startFromOldPlanAction(form: FormData): Promise<OldPlanSta
   // The surveyor's own carried defaults (sheet, statement, code list), and their name on the plan when they have surveyor details here.
   let document = withDefaults(newPlanDocument(), await loadStartingDefaults(g.user, g.orgId, g.userId));
   if (uuid.safeParse(g.userId).success && (await hasSurveyorDetails(g.user, g.orgId, g.userId))) document = { ...document, surveyorUserId: g.userId };
+  document = await withSurveyorsLettering(g.user, g.orgId, g.userId, document);
   // The read's audit line names its project, which exists only once something was read: held until then. A read that starts no
   // project is still on the workspace's record, with no project to name (v113).
   type Audit = Parameters<SurveyDraftDeps["recordAiDraft"]>[0];

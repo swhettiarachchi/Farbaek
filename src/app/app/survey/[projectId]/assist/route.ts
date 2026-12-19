@@ -28,6 +28,8 @@ const Body = z.object({
   recent: z.array(z.string().max(300)).max(ASSIST_LIMITS.recent),
   // The surveyor's own day, for "today's date" (stage 363): checked against the server's clock before it is used.
   today: z.string().max(10).optional(),
+  // The lettering styles the plan can use by name (stage 371): names to find one by, never what a style looks like.
+  styles: z.array(z.object({ id: z.string().min(1).max(80), name: z.string().min(1).max(80), mine: z.boolean().optional() })).max(40).optional(),
   // Counts for the model's routing only: lines of the old plan still waiting, checks that mark a print "Not finished" and that hold approval.
   facts: z.object({ oldPlanOpen: z.number().int().min(0).max(10_000).nullable(), stopsPrinting: z.number().int().min(0).max(10_000), stopsApproval: z.number().int().min(0).max(10_000) }).optional(),
 });
@@ -112,7 +114,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
   const r = await runAssistant(
     ai.deps,
     source,
-    { orgId, userId: ctx.user.id, projectId, document: doc.data, points: data.points, selection: body.data.selection, words: body.data.words, lang: body.data.lang, inputMethod: body.data.inputMethod, recent: body.data.recent, ...(todayFrom(body.data.today) ? { today: todayFrom(body.data.today) } : {}), ...(body.data.facts ? { facts: body.data.facts } : {}) },
+    { orgId, userId: ctx.user.id, projectId, document: doc.data, points: data.points, selection: body.data.selection, words: body.data.words, lang: body.data.lang, inputMethod: body.data.inputMethod, recent: body.data.recent, ...(body.data.styles ? { styles: body.data.styles } : {}), ...(todayFrom(body.data.today) ? { today: todayFrom(body.data.today) } : {}), ...(body.data.facts ? { facts: body.data.facts } : {}) },
     request.signal,
   );
   if (!r.ok) {

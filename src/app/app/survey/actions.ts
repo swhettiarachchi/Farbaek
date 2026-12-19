@@ -48,7 +48,9 @@ import { createSupabaseServerClient } from "@/server/supabase/server";
 import { loadSurveyDrawing, loadSurveyProject, type SurveyProjectData } from "@/server/survey/read";
 import { hasSurveyorDetails, loadRecentPlans, loadStartingDefaults } from "@/server/survey/defaults";
 import { applySuggestion, declineSuggestion } from "@/core/survey/learning";
-import { loadOfficeProfiles } from "@/server/survey/profiles";
+import { LETTERING_PROFILE_MAX_BYTES, letteringProfileBodySchema, type LetteringProfile } from "@/core/survey/lettering/profile";
+import { letteringStylesSchema } from "@/core/survey/lettering/style";
+import { loadLetteringProfiles, loadOfficeProfiles, withSurveyorsLettering } from "@/server/survey/profiles";
 import { JobTracker, loadJob } from "@/server/survey/jobs";
 import { SURVEY_MESSAGES, surveyStore, type Actor } from "@/server/survey/store";
 import { approvalStatus } from "@/server/survey/present";
@@ -94,7 +96,8 @@ export async function createSurveyProjectAction(_prev: SurveyFormState, form: Fo
   if (!confirm) return { status: "error", message: "Confirm the coordinate system. Farbaek never guesses it from the numbers." };
   const g = await writer();
   if (!g.ok) return { status: "error", message: g.message };
-  const r = await surveyStore.createProject(g.w.admin, g.w.actor, { name, planType: "cadastral", crsId, confirm, document: newPlanDocument() });
+  const document = await withSurveyorsLettering(g.w.user, g.w.actor.orgId, g.w.actor.userId, newPlanDocument());
+  const r = await surveyStore.createProject(g.w.admin, g.w.actor, { name, planType: "cadastral", crsId, confirm, document });
   if (!r.ok) return { status: "error", message: r.message };
   revalidatePath("/app/survey");
   redirect(`/app/survey/${r.value}?step=import`);
@@ -460,6 +463,7 @@ export async function generateSurveyPlanAction(input: z.input<typeof generateInp
   // The person generating it is the plan's surveyor when they have surveyor details here, as the start screen tells them (stage 294):
   // named from the start, so a plan drawn only from a sketch (files with no codes draw nothing first) names them too.
   if (uuid.safeParse(g.w.actor.userId).success && (await hasSurveyorDetails(g.w.user, g.w.actor.orgId, g.w.actor.userId))) document = { ...document, surveyorUserId: g.w.actor.userId };
+  document = await withSurveyorsLettering(g.w.user, g.w.actor.orgId, g.w.actor.userId, document);
   const created = await surveyStore.createProject(g.w.admin, g.w.actor, { name: startName(i.title, reads, new Date()), planType: "cadastral", crsId: crs.id, confirm: true, document });
   if (!created.ok) return { status: "error", message: created.message, problems: [] };
   const projectId = created.value;
@@ -1484,4 +1488,102 @@ export async function officeProfileFromPlanAction(input: { projectId: string; na
   const data = await loadSurveyProject(g.w.user, g.w.actor.orgId, input.projectId);
   if (!data || !data.drawing.readable) return { status: "error", message: SURVEY_MESSAGES.NOT_FOUND };
   return saveOfficeProfileAction({ profileId: null, baseVersion: null, name: input.name.trim().slice(0, 80) || `Set up as on ${data.project.name}`.slice(0, 80), body: profileFromPlan(data.drawing.document, data.project.crsConfirmedAt ? data.project.crsId : null) });
+}
+
+export type LetteringState = { status: "error"; message: string } | { status: "done"; message: string; profiles: LetteringProfile[]; savedId?: string };
+
+const letteringInput = z.object({
+  /** The saved style to add a version to, with the version on screen; neither for a new one. */
+  profileId: z.string().uuid().nullable(),
+  baseVersion: z.number().int().min(1).nullable(),
+  name: z.string().max(80),
+  /** The styles to save; null keeps the ones saved, for a new name. */
+  styles: letteringStylesSchema.nullable(),
+  about: z.string().max(200).default(""),
+  /** The surveyor's new plans start with it. */
+  mine: z.boolean().default(false),
+});
+
+const letteringProblem = (r: { code: string; message: string }) =>
+  r.code === "VERSION_CONFLICT"
+    ? "Someone saved this style while you were working. Reload the page to see it, then save again. Nothing was saved."
+    : r.code === "QUOTA_EXCEEDED"
+      ? "This workspace has as many saved styles and office profiles as it can keep (50 in use, 200 versions each). Archive one you no longer use."
+      : r.code === "NOT_FOUND"
+        ? "That style has been archived, or isn't in this workspace any more. Reload the page."
+        : r.code === "PROFILES_NOT_READY"
+          ? "Styles can be saved once Farbaek's database update v105 is applied. The plan keeps its own lettering meanwhile."
+          : r.message;
+
+/** The surveyor's name taken off every other style, so one is theirs. A style that can't be saved now keeps them: the newest saved one wins. */
+async function onlyMine(w: Writer, profiles: readonly LetteringProfile[], keep: string | null): Promise<boolean> {
+  let all = true;
+  for (const p of profiles) {
+    if (p.id === keep || !p.usedBy.includes(w.actor.userId)) continue;
+    const r = await surveyStore.saveOfficeProfile(w.admin, w.actor, { profileId: p.id, baseVersion: p.version, name: p.name, body: { kind: "lettering", styles: p.styles, about: p.about, usedBy: p.usedBy.filter((u) => u !== w.actor.userId) } });
+    all = all && r.ok;
+  }
+  return all;
+}
+
+/**
+ * Saves how a plan is lettered as a style of the workspace's (stage 371, ADR 0379), or a new version of one. Who starts their plans with it
+ * is kept from the saved row, never taken from the browser, so a save can't put someone else's name on it or take one off.
+ */
+export async function saveLetteringAction(input: z.input<typeof letteringInput>): Promise<LetteringState> {
+  const parsed = letteringInput.safeParse(input);
+  if (!parsed.success) return { status: "error", message: `This lettering can't be saved as it is: ${parsed.error.issues[0]?.message ?? "a setting isn't valid."} Nothing was saved.`.slice(0, 300) };
+  const i = parsed.data;
+  const name = i.name.trim();
+  if (!name) return { status: "error", message: "Give the style a name, such as the surveyor's or the office's." };
+  if ((i.profileId === null) !== (i.baseVersion === null)) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const g = await writer();
+  if (!g.ok) return { status: "error", message: g.message };
+  const before = await loadLetteringProfiles(g.w.user, g.w.actor.orgId);
+  const was = i.profileId ? before.find((p) => p.id === i.profileId) : undefined;
+  if (i.profileId && !was) return { status: "error", message: letteringProblem({ code: "NOT_FOUND", message: "" }) };
+  const styles = i.styles ?? was?.styles;
+  if (!styles || (!styles.base && !styles.roles)) return { status: "error", message: "This plan has no lettering of its own to save yet. Change how its words look first." };
+  const usedBy = [...new Set([...(was?.usedBy ?? []), ...(i.mine ? [g.w.actor.userId] : [])])];
+  const body = letteringProfileBodySchema.safeParse({ kind: "lettering", styles, about: i.about || was?.about || "", usedBy });
+  if (!body.success) return { status: "error", message: `${body.error.issues[0]?.message ?? "This lettering can't be saved."} (The most is ${Math.round(LETTERING_PROFILE_MAX_BYTES / 1000)} KB.) Nothing was saved.` };
+  const saved = await surveyStore.saveOfficeProfile(g.w.admin, g.w.actor, { profileId: i.profileId, baseVersion: i.baseVersion, name, body: body.data });
+  if (!saved.ok) return { status: "error", message: letteringProblem(saved) };
+  if (i.mine) await onlyMine(g.w, before, saved.value.id);
+  return {
+    status: "done",
+    message: i.mine ? `${name} is saved, and your new plans start with it.` : saved.value.version === 1 ? `${name} is saved. Use it on any plan from this list.` : `${name} is saved, as version ${saved.value.version}.`,
+    profiles: await loadLetteringProfiles(g.w.user, g.w.actor.orgId),
+    savedId: saved.value.id,
+  };
+}
+
+/** The style the surveyor's new plans start with, or none. Plans already made keep the lettering they have. */
+export async function chooseLetteringAction(input: { profileId: string | null }): Promise<LetteringState> {
+  if (input.profileId !== null && !uuid.safeParse(input.profileId).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const g = await writer();
+  if (!g.ok) return { status: "error", message: g.message };
+  const before = await loadLetteringProfiles(g.w.user, g.w.actor.orgId);
+  const p = input.profileId ? before.find((x) => x.id === input.profileId) : null;
+  if (input.profileId && !p) return { status: "error", message: letteringProblem({ code: "NOT_FOUND", message: "" }) };
+  if (p && !p.usedBy.includes(g.w.actor.userId)) {
+    const r = await surveyStore.saveOfficeProfile(g.w.admin, g.w.actor, { profileId: p.id, baseVersion: p.version, name: p.name, body: { kind: "lettering", styles: p.styles, about: p.about, usedBy: [...p.usedBy, g.w.actor.userId] } });
+    if (!r.ok) return { status: "error", message: letteringProblem(r) };
+  }
+  const cleared = await onlyMine(g.w, before, p?.id ?? null);
+  if (!p && !cleared) return { status: "error", message: "That couldn't be changed, so your new plans still start with the same style. Try again in a moment." };
+  return { status: "done", message: p ? `Your new plans start with ${p.name}.` : "Your new plans start with the sheet's own lettering.", profiles: await loadLetteringProfiles(g.w.user, g.w.actor.orgId) };
+}
+
+/** Archives a saved style: it's no longer offered. Plans lettered with it keep their lettering, which is their own. */
+export async function archiveLetteringAction(input: { profileId: string }): Promise<LetteringState> {
+  if (!uuid.safeParse(input.profileId).success) return { status: "error", message: SURVEY_MESSAGES.INVALID_REQUEST };
+  const g = await writer();
+  if (!g.ok) return { status: "error", message: g.message };
+  const before = await loadLetteringProfiles(g.w.user, g.w.actor.orgId);
+  const p = before.find((x) => x.id === input.profileId);
+  if (!p) return { status: "error", message: letteringProblem({ code: "NOT_FOUND", message: "" }) };
+  const r = await surveyStore.archiveOfficeProfile(g.w.admin, g.w.actor, p.id);
+  if (!r.ok) return { status: "error", message: letteringProblem(r) };
+  return { status: "done", message: `${p.name} is archived. Plans lettered with it keep their lettering.`, profiles: before.filter((x) => x.id !== p.id) };
 }

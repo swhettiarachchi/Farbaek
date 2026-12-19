@@ -134,6 +134,11 @@ export class Placer {
   private readonly obstacles: Quad[] = [];
   private readonly filed = new Grid<Shape>();
   readonly requests: LabelRequest[] = [];
+  /**
+   * Whether a place a label was given is kept even where its words, at their size now, wouldn't first have been put there (stage 371). On a
+   * plan whose lettering was changed, a label moved by hand would otherwise jump to another place when it's made larger.
+   */
+  holds = false;
 
   constructor(
     private readonly plan: readonly PlanEntry[] | null = null,
@@ -174,7 +179,7 @@ export class Placer {
     let i: number;
     if (planned && planned.key === key && planned.index >= 0 && planned.index < candidates.length) i = planned.index;
     // A label the surveyor dragged stays at the place the drag was measured from.
-    else if (slot >= 0 && slot < candidates.length && admissible[slot]) i = slot;
+    else if (slot >= 0 && slot < candidates.length && (admissible[slot] || (this.holds && opts.pinned))) i = slot;
     else {
       // The first pass looks only at the label's ordinary places (all of them, unless `firstUpTo` says): the rest, such as a leg's leader
       // places, are the solver's to choose when they clear something.

@@ -15,6 +15,7 @@ import { fieldPointsFinding, onPlanIds, planPartOf, printsFieldPoints } from "./
 import { computeLots, type PlanLots } from "./lots";
 import { againstFindings, againstPlan, type AgainstPlan } from "./oldplan/against-plan";
 import { takenBackFindings } from "./oldplan/take-back";
+import { PARTS_MAX, letterParts, plainer } from "./lettering/dress";
 import { listGap, transferFinding, transferReport, type TransferReport } from "./oldplan/transfer";
 import type { ParcelResult, SurveyPoint } from "./parcel";
 import { blocked, checkSurvey, SEVERITY_ORDER, type Finding } from "./qc";
@@ -62,7 +63,32 @@ export interface PlanView {
   against?: AgainstPlan;
 }
 
-export function buildPlan(input: PlanInput): PlanView {
+/**
+ * A plan's lots worked out and its sheet composed. Letters are drawn as lines and curves (stage 371), and a plan can ask for more of them
+ * than can be drawn and printed: thousands of points in the tables overleaf, in a finely drawn font. Then the tables, and if that isn't
+ * enough every word, are laid out again in the sheet's own font, the same on the screen as in print, and the checks say so.
+ */
+function laidOut(input: PlanInput) {
+  const l = input.document.lettering;
+  const made = composedOf(input);
+  if (!l || letterParts(made.sheet.pages) <= PARTS_MAX) return { ...made, plainer: null };
+  const tables = composedOf({ ...input, document: { ...input.document, lettering: plainer(l, "tables") } });
+  if (letterParts(tables.sheet.pages) <= PARTS_MAX) return { ...tables, plainer: "tables" as const };
+  return { ...composedOf({ ...input, document: { ...input.document, lettering: plainer(l, "all") } }), plainer: "all" as const };
+}
+
+/** What's said of a plan whose letters were too many to draw, or null. */
+const plainerFinding = (which: "tables" | "all" | null): Finding | null =>
+  which && {
+    code: "LETTERS_TOO_MANY",
+    severity: "information",
+    message: which === "tables" ? "The tables overleaf are in the sheet's own font: they hold too many letters to draw in the one you chose." : "This plan's words are in the sheet's own font: the one you chose is too finely drawn for this many words.",
+    target: { kind: "sheet" },
+    action: which === "tables" ? "Nothing to do. The rest of the plan is lettered as you set it." : "Choose a font with plainer letters on the Text tab, such as CAD Simplex.",
+    blocks: [],
+  };
+
+function composedOf(input: PlanInput) {
   const crs = crsById(input.crsId);
   const shown = input.document;
   // The plan is worked out without its field points (stage 344, ADR 0346), which are drawn over it afterwards: its lots, labels, scale and
@@ -78,14 +104,22 @@ export function buildPlan(input: PlanInput): PlanView {
   const empty = printsFieldPoints(shown) && drawnPointIds(doc).size === 0;
   const composed = composeSheet({ template: SRI_LANKA_CADASTRAL_V1, document: doc, points, lots, crs, crsConfirmation: input.crsConfirmation, surveyor: input.surveyor, approval: input.approval, version: input.version, ...(empty ? { extentWhenEmpty: input.points } : {}) });
   const field = shown.fieldPoints ? withFieldPoints(composed, shown, input.points, onPlanIds(doc, input.points)) : null;
-  const sheet = field ? field.sheet : composed;
+  return { crs, shown, doc, points, lots, parcel, sheet: field ? field.sheet : composed, composed, field };
+}
+
+/** The sheet alone, without the checks: for a change that has to see what it comes to before it's kept (stage 371). */
+export const planSheet = (input: PlanInput): ComposedSheet => laidOut(input).sheet;
+
+export function buildPlan(input: PlanInput): PlanView {
+  const { crs, shown, doc, points, lots, parcel, sheet, composed, field, plainer: letters } = laidOut(input);
+  const drawnPlainer = plainerFinding(letters);
   const said = field ? fieldPointsFinding(shown, field.drawn, field.tooMany) : null;
   // The sheet as it will print, set beside the old plan's own writing (stage 361, ADR 0368): what isn't carried is one of the checks.
   const transfer = transferReport(doc, sheet.pages);
   const notCarried = transferFinding(transfer, listGap(doc));
   // The figures the old plan prints, beside the survey's own (stage 366, ADR 0374): only compared, and only where the points are a survey's.
   const against = input.pointsFromOldPlan === true ? null : againstPlan(doc, input.points);
-  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null, pointsFromOldPlan: input.pointsFromOldPlan === true }), ...composed.findings, ...(said ? [said] : []), ...correctionFindings(input.points, input.corrections ?? []), ...placedFindings(doc, input.points, drawnSymbols(composed)), ...(notCarried ? [notCarried] : []), ...againstFindings(against, doc.kept), ...takenBackFindings(doc)].sort(
+  const findings = [...checkSurvey({ points, crs, crsConfirmed: input.crsConfirmation !== null, document: doc, lots, surveyorProfile: input.surveyor !== null, pointsFromOldPlan: input.pointsFromOldPlan === true }), ...composed.findings, ...(drawnPlainer ? [drawnPlainer] : []), ...(said ? [said] : []), ...correctionFindings(input.points, input.corrections ?? []), ...placedFindings(doc, input.points, drawnSymbols(composed)), ...(notCarried ? [notCarried] : []), ...againstFindings(against, doc.kept), ...takenBackFindings(doc)].sort(
     (x, y) => SEVERITY_ORDER.indexOf(x.severity) - SEVERITY_ORDER.indexOf(y.severity),
   )
   // What a plan can't be printed clean with, it can't be approved with either (stage 369, ADR 0378).

@@ -6,7 +6,7 @@
 import type { PlacedSymbol, SurveyDocument } from "../document";
 import type { SurveyPoint } from "../parcel";
 import { glyphParts, librarySymbol, placeParts, reach, UNKNOWN_PARTS, type GlyphPart, type LibrarySymbol } from "../symbols/library";
-import { moved, text, textQuad, type DrawCtx } from "./draw";
+import { dressOf, moved, text, textQuad, type DrawCtx } from "./draw";
 import { defaultWords } from "../symbols/placed";
 import { toPage, type SceneItem, type SceneLayer } from "./scene";
 
@@ -94,8 +94,10 @@ export function drawPlacedWords(ctx: DrawCtx): void {
     const { r } = placedParts(s, x, y);
     const value = placedWords(s, ctx.byId);
     if (!value) continue;
-    const size = ctx.sizes.small;
     const entity = `symw:${s.id}`;
+    const d = dressOf(ctx, entity);
+    if (d.hidden) continue;
+    const size = ctx.sizes.small * d.k;
     const tries = [
       [r + 0.8, size * 0.35, "start"],
       [-(r + 0.8), size * 0.35, "end"],
@@ -107,7 +109,7 @@ export function drawPlacedWords(ctx: DrawCtx): void {
       [-(r * 0.75 + 0.8), r * 0.75 + size, "end"],
     ] as const;
     const at = tries.map(([dx, dy, anchor]) => ({ x: x + dx, y: y + dy, anchor }));
-    const quad = (t: (typeof at)[number]) => textQuad({ kind: "text", x: t.x, y: t.y, text: value, size, rotate: 0, weight: "regular", anchor: t.anchor, font: "sans", color: "ink", layer: SYMBOLS_LAYER, entity, ...(ctx.slant ? { slant: ctx.slant } : {}) });
+    const quad = (t: (typeof at)[number]) => textQuad({ kind: "text", x: t.x, y: t.y, text: d.say(value), size, rotate: 0, weight: "regular", anchor: t.anchor, font: "sans", color: "ink", layer: SYMBOLS_LAYER, entity, ...(ctx.slant ? { slant: ctx.slant } : {}), ...d.put });
     const m = moved(ctx, [entity]);
     const k = ctx.placer.choose(entity, at.map((t) => [quad(t)]), { fallback: 0, pinned: m.pinned, slot: m.slot, ...(m.shift ? { shift: m.shift } : {}) });
     const t = at[k]!;

@@ -2,8 +2,10 @@ import "server-only";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import PDFDocument from "pdfkit";
+import { drawnText } from "@/core/survey/lettering/drawn";
+import { shapePieces, type LetterShape } from "@/core/survey/lettering/face";
 import { pageLabels } from "@/core/survey/sheet/print";
-import { PRINT_COLORS as COLORS, type SceneItem, type SheetPage } from "@/core/survey/sheet/scene";
+import { advanceWidth, PRINT_COLORS as COLORS, type SceneItem, type SceneText, type SheetPage } from "@/core/survey/sheet/scene";
 import { SURVEY_ENGINE_VERSION } from "@/core/survey/version";
 
 /**
@@ -85,6 +87,64 @@ export function renderPdf(pages: readonly SheetPage[], meta: PdfMeta, options: {
   });
 }
 
+/**
+ * Words lettered in a face (stage 371, ADR 0379): the letters as real lines and curves, the same ones the screen shows, so no reader can
+ * put another font in their place. Under them the words themselves, set to the same place and width and not painted, so the plan can
+ * still be searched and its words copied.
+ */
+function drawShape(doc: PDFKit.PDFDocument, item: SceneText, shape: LetterShape): void {
+  const k = MM_TO_PT;
+  doc.save();
+  if (shape.commands.length > 0) {
+    // A word at a time, as the screen draws them: a viewer that draws as Chrome does would show one long thin shape too faintly to read.
+    if (shape.pen === null) doc.fillColor(COLORS[item.color]);
+    else doc.lineWidth(shape.pen * k).lineJoin("round").lineCap("round").strokeColor(COLORS[item.color]);
+    for (const commands of shapePieces(shape)) doc.addContent(`${pathOps(commands, k)}\n${shape.pen === null ? "f" : "S"}`);
+  }
+  doc.restore();
+  doc.save();
+  doc.font("sans").fontSize(item.size * k);
+  if (item.rotate) doc.rotate(item.rotate, { origin: [item.x * k, item.y * k] });
+  const own = doc.widthOfString(item.text);
+  const wide = (advanceWidth(item.text, item.size, item.font, item.look) * k) / (own || 1);
+  const start = item.anchor === "middle" ? -own / 2 : item.anchor === "end" ? -own : 0;
+  doc.transform(wide, 0, 0, 1, item.x * k * (1 - wide), 0);
+  // Text mode 3: neither filled nor stroked.
+  doc.addContent("3 Tr");
+  doc.text(item.text, item.x * k + start, item.y * k, { baseline: "alphabetic", lineBreak: false, fill: true });
+  doc.restore();
+}
+
+/**
+ * Letters as one piece of PDF drawing, in points. Written here rather than through PDFKit's own path calls for two reasons. It keeps each
+ * line and curve apart until the page is done, which a sheet of lettered tables is too much of; and it writes a curve with one control
+ * point as another curve that only looks like it, so a font's round letters would print a little out of shape.
+ */
+export function pathOps(commands: LetterShape["commands"], k: number): string {
+  const out: string[] = [];
+  const n = (v: number) => {
+    const r = Math.round(v * k * 1000) / 1000;
+    return r === 0 ? "0" : String(r);
+  };
+  let [x, y] = [0, 0];
+  for (const c of commands) {
+    if (c[0] === "Z") out.push("h");
+    else if (c[0] === "M" || c[0] === "L") {
+      out.push(`${n(c[1])} ${n(c[2])} ${c[0] === "M" ? "m" : "l"}`);
+      [x, y] = [c[1], c[2]];
+    } else if (c[0] === "Q") {
+      // The same curve with the two control points a PDF's curves have.
+      const [cx, cy, ex, ey] = [c[1], c[2], c[3], c[4]];
+      out.push(`${n(x + (2 / 3) * (cx - x))} ${n(y + (2 / 3) * (cy - y))} ${n(ex + (2 / 3) * (cx - ex))} ${n(ey + (2 / 3) * (cy - ey))} ${n(ex)} ${n(ey)} c`);
+      [x, y] = [ex, ey];
+    } else {
+      out.push(`${n(c[1])} ${n(c[2])} ${n(c[3])} ${n(c[4])} ${n(c[5])} ${n(c[6])} c`);
+      [x, y] = [c[5], c[6]];
+    }
+  }
+  return out.join("\n");
+}
+
 function draw(doc: PDFKit.PDFDocument, item: SceneItem): void {
   const k = MM_TO_PT;
   if (item.kind === "path") {
@@ -112,6 +172,14 @@ function draw(doc: PDFKit.PDFDocument, item: SceneItem): void {
     return;
   }
   if (!item.text) return;
+  const { shape, fitted, under } = drawnText(item);
+  if (under) {
+    doc.save();
+    const [[ax, ay], [bx, by]] = under.points;
+    doc.lineWidth(under.width * k).lineCap("butt").moveTo(ax * k, ay * k).lineTo(bx * k, by * k).stroke(COLORS[item.color]);
+    doc.restore();
+  }
+  if (shape) return drawShape(doc, item, shape);
   const size = item.size * k;
   doc.save();
   doc.font(item.font === "mono" ? "mono" : "sans").fontSize(size).fillColor(COLORS[item.color]);
@@ -121,10 +189,17 @@ function draw(doc: PDFKit.PDFDocument, item: SceneItem): void {
     const tan = Math.tan((item.slant * Math.PI) / 180);
     doc.transform(1, 0, -tan, 1, tan * item.y * k, 0);
   }
-  const width = doc.widthOfString(item.text);
-  const x = item.anchor === "middle" ? item.x * k - width / 2 : item.anchor === "end" ? item.x * k - width : item.x * k;
   const bold = item.weight === "bold";
   if (bold) doc.lineWidth(size * 0.045).strokeColor(COLORS[item.color]);
+  // Wider or narrower letters, or farther apart (stage 371, ADR 0379): set from where the first one starts, as on the screen.
+  if (fitted) {
+    doc.transform(fitted.wide, 0, 0, 1, item.x * k * (1 - fitted.wide), 0);
+    doc.text(item.text, (item.x + fitted.start / fitted.wide) * k, item.y * k, { baseline: "alphabetic", lineBreak: false, stroke: bold, fill: true, ...(fitted.spacing ? { characterSpacing: fitted.spacing * k } : {}) });
+    doc.restore();
+    return;
+  }
+  const width = doc.widthOfString(item.text);
+  const x = item.anchor === "middle" ? item.x * k - width / 2 : item.anchor === "end" ? item.x * k - width : item.x * k;
   doc.text(item.text, x, item.y * k, { baseline: "alphabetic", lineBreak: false, stroke: bold, fill: true });
   doc.restore();
 }

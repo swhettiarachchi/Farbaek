@@ -13,6 +13,9 @@
  */
 import { z } from "zod";
 import { DRAFT_FIELDS, FIELD_KEY } from "../ai-draft";
+import type { LetterTarget } from "../lettering/edit";
+import type { LetterRole } from "../lettering/style";
+import { LETTER_CHANGES, type LetterDo } from "../lettering/words";
 import { FEATURE_LAYERS, LAYER_IDS, type Adjoining, type DrawingFeature, type LayerId, type Lot, type Road, type SurveyDocument } from "../document";
 
 /** The title fields the assistant may fill: the drafter's (with the divisional secretariat, statement and remarks since stage 350), and the plan's date. */
@@ -40,6 +43,11 @@ export const ASSIST_OPS = [
   "history",
   "set_layer",
   "move_label",
+  "set_lettering",
+  "copy_lettering",
+  "use_lettering",
+  "learn_lettering",
+  "save_lettering",
   "set_sheet",
   "set_number",
   "add_lot",
@@ -64,6 +72,12 @@ export const AssistOpSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("history"), action: z.enum(["undo", "redo"]), quote: z.string() }),
   z.object({ op: z.literal("set_layer"), layer: z.enum(LAYER_IDS as unknown as [LayerId, ...LayerId[]]), visible: z.enum(["on", "off", "keep"]), locked: z.enum(["on", "off", "keep"]), quote: z.string() }),
   z.object({ op: z.literal("move_label"), target: z.string(), direction: z.enum(["left", "right", "up", "down", "back"]), amount: z.enum(["slight", "some", "far"]), quote: z.string() }),
+  // How words look (stage 371): which words, which change, and a figure only ever read by code from the quote (lettering/words.ts).
+  z.object({ op: z.literal("set_lettering"), target: z.string(), change: z.enum(LETTER_CHANGES), amount: z.enum(["slight", "some", "far"]), font: z.string(), quote: z.string() }),
+  z.object({ op: z.literal("copy_lettering"), target: z.string(), quote: z.string() }),
+  z.object({ op: z.literal("use_lettering"), style: z.string(), target: z.string(), quote: z.string() }),
+  z.object({ op: z.literal("learn_lettering"), quote: z.string() }),
+  z.object({ op: z.literal("save_lettering"), name: z.string(), quote: z.string() }),
   z.object({ op: z.literal("set_sheet"), setting: z.enum(["paper", "orientation", "template", "overleaf", "faceDimensions", "slant", "permitBox"]), value: z.string(), quote: z.string() }),
   z.object({ op: z.literal("set_number"), setting: z.enum(["scale", "perchDecimals", "secondDecimals", "distanceDecimals"]), quote: z.string() }),
   z.object({ op: z.literal("add_lot"), label: z.string(), corners: PointQuote, note: z.string(), quote: z.string() }),
@@ -101,6 +115,12 @@ export type PlanOp = { quote: string } & (
   | { kind: "layer"; layer: LayerId; visible: boolean | null; locked: boolean | null }
   | { kind: "label"; entity: string; dx: number; dy: number; /** The place the label is drawn at, which the nudge is measured from (ADR 0242). */ slot?: number }
   | { kind: "label_back"; entity: string }
+  /** How words look: `text` is the change as code says it, the surveyor's figure in it. */
+  | { kind: "letter"; targets: LetterTarget[]; do: LetterDo; text: string }
+  | { kind: "letter_like"; from: string; targets: LetterTarget[]; text: string }
+  /** A saved or ready-made style, by name: on the whole plan, on some kinds of words, or on the pieces picked. */
+  | { kind: "letter_style"; style: { id: string; name: string }; roles: LetterRole[] | null; keys: string[] | null; text: string }
+  | { kind: "letter_open"; what: "learn" | "save"; name: string }
   | { kind: "sheet"; setting: "paper"; value: SurveyDocument["settings"]["paper"] }
   | { kind: "sheet"; setting: "orientation"; value: SurveyDocument["settings"]["orientation"] }
   | { kind: "sheet"; setting: "template"; value: SurveyDocument["settings"]["template"] }
@@ -130,6 +150,9 @@ export function tierOf(op: PlanOp): Tier {
     case "layer":
     case "label":
     case "label_back":
+    case "letter":
+    case "letter_like":
+    case "letter_style":
     case "sheet":
       return "now";
     case "remove":
@@ -138,6 +161,7 @@ export function tierOf(op: PlanOp): Tier {
       return "answer";
     case "divide":
     case "measure":
+    case "letter_open":
       return "handoff";
     default:
       return "confirm";

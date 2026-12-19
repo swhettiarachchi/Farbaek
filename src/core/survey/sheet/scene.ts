@@ -5,6 +5,8 @@
  * printed is exactly what was reviewed (ADR 0201).
  */
 import type { LayerId } from "../document";
+import { covers, faceAdvance, penFor } from "../lettering/face";
+import type { Look } from "../lettering/look";
 
 /** `wash` is the mark that lies under an unfinished copy (stage 369): pale enough to read the plan through, dark enough for a black printer. */
 export type SceneColor = "ink" | "muted" | "faint" | "red" | "paper" | "wash";
@@ -55,6 +57,10 @@ export interface SceneText extends Tagged {
   offsetKey?: string;
   /** The plan's field its words come from, so they can be changed where they're printed (stage 351): `sheet.<field>`, `note:<i>`. */
   source?: string;
+  /** How its letters are drawn (stage 371, ADR 0379): a face, their width and spacing, the pen. None: the sheet's font as it is. */
+  look?: Look;
+  /** Which of the plan's lettering styles it takes (stage 371): set only on words whose style a person can choose. */
+  role?: string;
 }
 
 export interface SceneCircle extends Tagged {
@@ -135,12 +141,16 @@ const GEIST_EXTRA: Record<string, number> = { "°": 404, "′": 211, "″": 333,
  * stroke that draws bold), so wrapping and the overflow checks err toward
  * "too long". Characters not in the table count as 0.7 em.
  */
-export function textWidth(text: string, size: number, font: "sans" | "mono" = "sans"): number {
-  return advanceWidth(text, size, font) * 1.04;
+export function textWidth(text: string, size: number, font: "sans" | "mono" = "sans", look?: Look): number {
+  return advanceWidth(text, size, font, look) * 1.04;
 }
 
 /** The font's own advance for the text, mm, with no margin: for placing one piece of text right after another. */
-export function advanceWidth(text: string, size: number, font: "sans" | "mono" = "sans"): number {
+export function advanceWidth(text: string, size: number, font: "sans" | "mono" = "sans", look?: Look): number {
+  if (look) {
+    if (look.face && covers(look.face, text)) return faceAdvance(look.face, text, size, look);
+    return advanceWidth(text, size, font) * (look.wide ?? 1) + Math.max(0, [...text].length - 1) * (look.track ?? 0) * size;
+  }
   let em = 0;
   for (const ch of text) {
     const c = ch.codePointAt(0)!;
@@ -150,14 +160,14 @@ export function advanceWidth(text: string, size: number, font: "sans" | "mono" =
 }
 
 /** Wraps text into lines no wider than `width` mm, breaking at spaces; a single over-long word is kept whole. */
-export function wrap(text: string, size: number, width: number, font: "sans" | "mono" = "sans"): string[] {
+export function wrap(text: string, size: number, width: number, font: "sans" | "mono" = "sans", look?: Look): string[] {
   const out: string[] = [];
   for (const para of text.split(/\n/)) {
     const words = para.split(/\s+/).filter(Boolean);
     let line = "";
     for (const w of words) {
       const next = line ? `${line} ${w}` : w;
-      if (line && textWidth(next, size, font) > width) {
+      if (line && textWidth(next, size, font, look) > width) {
         out.push(line);
         line = w;
       } else line = next;
@@ -165,4 +175,22 @@ export function wrap(text: string, size: number, width: number, font: "sans" | "
     out.push(line);
   }
   return out;
+}
+
+/** A text drawn in the sheet's font, whose letters stand at a width or spacing of their own: where its first letter starts, from its point. */
+export function fontStart(t: SceneText): number {
+  const w = advanceWidth(t.text, t.size, t.font, t.look);
+  return t.anchor === "middle" ? -w / 2 : t.anchor === "end" ? -w : 0;
+}
+
+/** The line under a text whose look asks for one, on the page in mm, with its pen; or null. */
+export function underline(t: SceneText): { points: [[number, number], [number, number]]; width: number } | null {
+  if (!t.look?.under || !t.text) return null;
+  const x0 = fontStart(t);
+  const x1 = x0 + advanceWidth(t.text, t.size, t.font, t.look);
+  const y = t.size * 0.3;
+  const lean = Math.tan(((t.slant ?? 0) * Math.PI) / 180) * y;
+  const rad = (t.rotate * Math.PI) / 180;
+  const at = (x: number): [number, number] => [t.x + (x - lean) * Math.cos(rad) - y * Math.sin(rad), t.y + (x - lean) * Math.sin(rad) + y * Math.cos(rad)];
+  return { points: [at(x0), at(x1)], width: t.look.face ? penFor(t.size, t.look, t.weight) : Math.max(0.13, t.size * 0.06) };
 }

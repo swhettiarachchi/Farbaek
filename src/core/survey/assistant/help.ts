@@ -199,7 +199,7 @@ export function helpReply(ask: HelpAsk, w: HelpWhere): HelpReply {
         say: "I'm the drafting assistant for this plan. Type or talk, in English, Sinhala or Tamil. I can:",
         points: [
           "Answer from the plan: its areas, what is missing, what the checks say, what a short form means.",
-          "Change how the sheet looks: the paper, the scale, the layers, where a label sits. That is done at once, and you can undo it.",
+          "Change how the sheet looks: the paper, the scale, the layers, where a label sits, and how words are lettered. That is done at once, and you can undo it.",
           "Change what the plan says: the village, a date, a name, a new lot from its points. You see it before it goes on.",
           ...(w.noFiles ? [] : ["Read a file you give me: a survey file, an old plan, a field sketch or the deed."]),
           "Print the plan, or save it as a PDF.",

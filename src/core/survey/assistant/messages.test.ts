@@ -38,6 +38,7 @@ describe("ready messages", () => {
       "add a note saying ": "Sample note",
       "add lot ": "C from points 1 to 4",
       "divide the land into ": "four",
+      "save this lettering as ": "Boundary plans",
     };
     const open = all().filter((m) => m.how === "finish");
     expect(open.map((m) => m.words).sort()).toEqual(Object.keys(values).sort());

@@ -13,6 +13,7 @@ import { assistContext, type AssistFacts } from "@/core/survey/assistant/context
 import type { AssistLanguage } from "@/core/survey/assistant/languages";
 import type { AssistOutput, PlanOp } from "@/core/survey/assistant/ops";
 import type { SurveyDocument } from "@/core/survey/document";
+import type { StyleName } from "@/core/survey/lettering/words";
 import type { SurveyPoint } from "@/core/survey/parcel";
 import { SURVEY_FREE_BOOST, surveyFreeBoosted } from "@/server/ai/config";
 import { failureCode, type ClaudeFailure } from "@/server/ai/claude-status";
@@ -83,6 +84,8 @@ export interface AssistInput {
   recent: readonly string[];
   /** The surveyor's own day (2026-12-18), for "today's date" (stage 363); absent when the browser's isn't near the server's. */
   today?: string;
+  /** The lettering styles this plan can use by name (stage 371). Names only: what a style looks like never leaves the browser and the database. */
+  styles?: readonly StyleName[];
   /** Counts the model may know, to route a question. Never trusted for anything else. */
   facts?: AssistFacts;
 }
@@ -105,7 +108,7 @@ export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssista
   if (!words) return fail("INVALID_REQUEST", "Say or type an instruction first.");
   if (words.length > ASSIST_LIMITS.words) return fail("INVALID_REQUEST", `Keep one instruction under ${ASSIST_LIMITS.words.toLocaleString("en-US")} characters.`);
   const context = assistContext({ doc: input.document, points: input.points, selection: input.selection, recent: input.recent.slice(-ASSIST_LIMITS.recent), step: "plan", ...(input.facts ? { facts: input.facts } : {}) });
-  const request = { words, lang: input.lang, plan: context.plan };
+  const request = { words, lang: input.lang, plan: input.styles?.length ? { ...context.plan, styles: input.styles.map((s) => ({ data: s.name, ...(s.mine ? { preferred: true } : {}) })) } : context.plan };
 
   // Free while Survey Studio is tested (ADR 0212): no plan is read, and nothing is drawn from the workspace.
   const metering = await resolveMetering(deps, input.orgId, "survey_assist");
@@ -130,7 +133,7 @@ export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssista
   let usable: boolean;
   let checked: ReturnType<typeof checkTurn>;
   try {
-    checked = checkTurn({ instruction: words, output: outcome.output, doc: input.document, points: input.points, selection: input.selection, refs: context.refs, inputMethod: input.inputMethod, ...(input.today ? { today: input.today } : {}) });
+    checked = checkTurn({ instruction: words, output: outcome.output, doc: input.document, points: input.points, selection: input.selection, refs: context.refs, inputMethod: input.inputMethod, styles: input.styles ?? [], ...(input.today ? { today: input.today } : {}) });
     usable = checked.ops.length > 0 || checked.question !== null || checked.explain !== "";
   } catch {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });

@@ -12,6 +12,7 @@
  */
 import { z } from "zod";
 import { FEATURE_LAYERS, LAYER_IDS } from "../document";
+import { LETTER_CHANGES } from "../lettering/words";
 import { ANSWER_TOPICS, ASSIST_FIELDS, ASSIST_OPS, AssistOpSchema, TODAY_FIELDS, type AssistOp, type AssistOutput } from "./ops";
 
 /** A part's kind: free words, the points' own form, yes or no, several values, or one of a list (with what an unsaid one means). */
@@ -23,6 +24,11 @@ export const SPEC: { readonly [K in AssistOp["op"]]: Readonly<Record<string, Par
   history: { action: { of: ["undo", "redo"] } },
   set_layer: { layer: { of: LAYER_IDS }, visible: { of: ["on", "off", "keep"], unsaid: "keep" }, locked: { of: ["on", "off", "keep"], unsaid: "keep" } },
   move_label: { target: "text", direction: { of: ["left", "right", "up", "down", "back"] }, amount: { of: ["slight", "some", "far"], unsaid: "some" } },
+  set_lettering: { target: "text", change: { of: LETTER_CHANGES }, amount: { of: ["slight", "some", "far"], unsaid: "some" }, font: "text" },
+  copy_lettering: { target: "text" },
+  use_lettering: { style: "text", target: "text" },
+  learn_lettering: {},
+  save_lettering: { name: "text" },
   set_sheet: { setting: { of: ["paper", "orientation", "template", "overleaf", "faceDimensions", "slant", "permitBox"] }, value: "text" },
   set_number: { setting: { of: ["scale", "perchDecimals", "secondDecimals", "distanceDecimals"] } },
   add_lot: { label: "text", corners: "points", note: "text" },
