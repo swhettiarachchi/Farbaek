@@ -16,7 +16,7 @@ export interface ReadyMessage {
   how: "send" | "finish";
 }
 export interface ReadyGroup {
-  id: "ask" | "sheet" | "plan" | "finish";
+  id: "ask" | "old" | "sheet" | "plan" | "finish";
   title: string;
   items: ReadyMessage[];
 }
@@ -25,6 +25,8 @@ export interface ReadyInput {
   doc: SurveyDocument;
   /** An old plan was read into this plan. */
   oldPlan: boolean;
+  /** Old plans can be uploaded and read here (stage 366). */
+  canReadOld?: boolean;
   approved: boolean;
   readOnly: boolean;
 }
@@ -33,7 +35,7 @@ const send = (label: string, words: string): ReadyMessage => ({ label, words, ho
 const finish = (label: string, words: string): ReadyMessage => ({ label, words, how: "finish" });
 
 /** The ready messages for the plan as it stands, by what they are for. A group with nothing in it is left out. */
-export function readyMessages({ doc, oldPlan, approved, readOnly }: ReadyInput): ReadyGroup[] {
+export function readyMessages({ doc, oldPlan, canReadOld = false, approved, readOnly }: ReadyInput): ReadyGroup[] {
   const shown = (layer: keyof SurveyDocument["layers"]) => doc.layers[layer]?.visible !== false;
   const ask: ReadyMessage[] = [
     send("What's still needed?", NEXT_WORDS.approval),
@@ -46,6 +48,17 @@ export function readyMessages({ doc, oldPlan, approved, readOnly }: ReadyInput):
     ...(readOnly ? [] : [send("Check my changes", NEXT_WORDS.changes)]),
     send("Look into what I picked", "check the selected point"),
   ];
+  // About an old plan: one that isn't here yet is asked for, so these are offered before there is one.
+  const old: ReadyMessage[] =
+    canReadOld && !readOnly
+      ? [
+          send("Import everything from the old plan", "import all the details from the old plan"),
+          send("Compare the dates in both plans", "compare the dates in both plans"),
+          send("Check the boundaries against the old plan", "check the boundaries against the old plan"),
+          send("Show what hasn't come across", "show me which information has not been transferred from the old plan"),
+          send("Check everything again before printing", "check everything again before printing"),
+        ]
+      : [];
   const sheet: ReadyMessage[] = [
     send("Show the whole sheet", "show the whole sheet"),
     shown("POINT_NUMBERS") ? send("Hide the point numbers", "hide the point numbers") : send("Show the point numbers", "show the point numbers"),
@@ -75,6 +88,7 @@ export function readyMessages({ doc, oldPlan, approved, readOnly }: ReadyInput):
   const end: ReadyMessage[] = [...(readOnly ? [] : [send("Save the plan", "save"), send("Undo the last step", "undo")]), send("What stops printing?", NEXT_WORDS.print)];
   const groups: ReadyGroup[] = [
     { id: "ask", title: "Ask about the plan", items: ask },
+    { id: "old", title: "Work from an old plan", items: old },
     { id: "sheet", title: "Change how the sheet looks", items: sheet },
     { id: "plan", title: "Fill in or change the plan", items: plan },
     { id: "finish", title: "Finish", items: end },

@@ -5,6 +5,7 @@
  */
 import { fold, getPath, isoDateOf, lotWordOff, placeSources, type AcceptedItem } from "../ai-draft";
 import { emptySheetFields, READ_SOURCES_MAX, type ReadSource, type SurveyDocument } from "../document";
+import { standing } from "./take-back";
 import { LINES_MAX, LINE_KEYS_MAX, LINE_WORDS_MAX, OWN_FACTS, TIMES_MAX, type InventoryOutput, type LineKind, type OwnFacts, type PlanAs, type ReadLine } from "./lines";
 
 /**
@@ -392,29 +393,51 @@ type Read = NonNullable<SurveyDocument["detailsRead"]>;
  * that is saved. The surveyor's own words (a line settled, the plan's kind, the rest compared by hand) are theirs to send.
  */
 export function inventoryOnSave(stored: Read | undefined, sent: Read | undefined): Read | undefined {
+  const next = linesOnSave(stored, sent);
+  // A scan once taken back stays said, whichever save said it, until it is read again.
+  const here = new Set((next?.sources ?? []).map((s) => s.sha256));
+  const said = new Map([...(stored?.takenBack ?? []), ...(sent?.takenBack ?? [])].map((t) => [t.sha256, t]));
+  const back = [...said.values()].filter((t) => !here.has(t.sha256)).slice(-READ_SOURCES_MAX);
+  if (!next) return back.length > 0 ? { at: back[0]!.at, toPlace: [], legend: [], takenBack: back } : undefined;
+  if (back.length === 0 && !next.takenBack) return next;
+  const rest = { ...next };
+  delete rest.takenBack;
+  return back.length > 0 ? { ...rest, takenBack: back } : rest;
+}
+
+function linesOnSave(stored: Read | undefined, sent: Read | undefined): Read | undefined {
   const had = stored?.inventory ?? [];
   if (!stored || (had.length === 0 && stored.cut !== true && !stored.unlisted?.length)) return sent;
   const base: Read = sent ?? { at: stored.at, toPlace: [], legend: [] };
+  // Scans the surveyor took back, named by the plan that is saved (stage 366): their lines go with them, and only theirs. What an
+  // earlier scan's line was linked to by the import that was taken back goes with it too.
+  const stand = standing(stored, sent);
   const theirs = new Map((base.inventory ?? []).map((l) => [l.id, l]));
-  const kept = had.map((line): ReadLine => {
+  const still = stand === null ? had : had.filter((l) => l.file === undefined || l.file <= stand);
+  const kept = still.map((line): ReadLine => {
     const now = theirs.get(line.id);
     if (!now) return line;
+    if (stand !== null) {
+      const alone = { ...line };
+      delete alone.for;
+      return { ...alone, ...(now.for ? { for: now.for } : {}) };
+    }
     const links = [...new Set([...(line.for ?? []), ...(now.for ?? [])])].slice(0, LINE_KEYS_MAX);
     const times = Math.min(TIMES_MAX, Math.max(line.times ?? 1, now.times ?? 1));
     return { ...line, ...(links.length > 0 ? { for: links } : {}), ...(times > 1 ? { times } : {}) };
   });
-  const ids = new Set(had.map((l) => l.id));
+  const ids = new Set(still.map((l) => l.id));
   const added = (base.inventory ?? []).filter((l) => !ids.has(l.id));
   const all = [...kept, ...added];
   const next: Read = { ...base };
   delete next.inventory;
   delete next.unlisted;
   if (all.length > 0) next.inventory = all.slice(0, LINES_MAX);
-  if (stored.cut === true || all.length > LINES_MAX) next.cut = true;
+  if ((stored.cut === true && stand === null) || all.length > LINES_MAX) next.cut = true;
   // Every read stamps the record with its own time, so one sent with the stored time holds no new read.
   const readSince = added.length > 0 || base.at > stored.at;
-  const unlisted = [...new Set([...(base.unlisted ?? []), ...(readSince ? [] : (stored.unlisted ?? []))])].slice(0, READ_SOURCES_MAX);
+  const unlisted = [...new Set([...(base.unlisted ?? []), ...(readSince || stand !== null ? [] : (stored.unlisted ?? []))])].slice(0, READ_SOURCES_MAX);
   if (unlisted.length > 0) next.unlisted = unlisted;
-  if (!next.own && stored.own) next.own = stored.own;
+  if (!next.own && stored.own && stand === null) next.own = stored.own;
   return next;
 }

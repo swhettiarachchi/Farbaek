@@ -62,7 +62,7 @@ export const sideWords = (s: DetailSide) => SIDE_WORDS[s];
 /** Where a detail is, said after its name: "on the north", "inside the land", "on the old plan". */
 const whereSaid = (s: DetailSide) => (s === "inside" ? "inside the land" : s === "unsure" ? "on the old plan" : `on ${SIDE_WORDS[s]}`);
 /** Two names for one neighbour ("Jayasena" and "Land claimed by Jayasena"): one is the other's words, or the same. */
-const sameName = (a: string, b: string) => {
+export const sameName = (a: string, b: string) => {
   const [x, y] = [fold(a), fold(b)];
   return x === y || (x.length >= 4 && ` ${y} `.includes(` ${x} `)) || (y.length >= 4 && ` ${x} `.includes(` ${y} `));
 };
@@ -121,6 +121,15 @@ function outerLegs(doc: SurveyDocument, points: readonly SurveyPoint[]): Leg[] {
     }
   }
   return out;
+}
+
+/** The side of the land each label for adjoining land is on, by the label's id: none for one whose leg isn't on the land's outside. */
+export function labelSides(doc: SurveyDocument, points: readonly SurveyPoint[]): Map<string, Side> {
+  const legs = outerLegs(doc, points);
+  return new Map(doc.adjoining.flatMap((a) => {
+    const leg = legs.find((l) => l.lot === a.lot && ((l.a.id === a.from && l.b.id === a.to) || (l.a.id === a.to && l.b.id === a.from)));
+    return leg ? [[a.id, leg.side] as const] : [];
+  }));
 }
 
 /** The legs of one side in order along it, split into `n` runs one after another: one for each neighbour in turn. */

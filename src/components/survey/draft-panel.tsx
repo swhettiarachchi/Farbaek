@@ -23,17 +23,11 @@ import { buttonClasses } from "@/components/ui/button";
 import { LABEL_CLASSES, inputClasses, textareaClasses } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { TrustBadge } from "./old-plan-read";
-import { shrink } from "./photo";
+import { SCANS_MOST as PHOTO_MAX, SCANS_TOTAL as TOTAL_MAX, TOO_LARGE_TOGETHER, readyScan } from "./scan-files";
 import { SheetSvg } from "./sheet-svg";
 import { reviewKey, stage, staged, unstage } from "./staging";
 
 const BRIEF_MAX = 4_000;
-/** Photos of an old plan or deed at a time (PHOTO_LIMITS.count): a plan is often photographed in parts. */
-const PHOTO_MAX = 6;
-/** A scanned PDF's size, as the server takes it (PHOTO_LIMITS.pdfBytes). */
-const PDF_MAX = 3_000_000;
-/** Everything in one read, as the server takes it (PHOTO_LIMITS.totalBytes), under the 6 MB a request carries. */
-const TOTAL_MAX = 5_500_000;
 
 export interface DraftPanelProps {
   projectId: string;
@@ -233,7 +227,7 @@ export function DraftPanel(props: DraftPanelProps) {
     setError(null);
     setNotice(null);
     // Within what one request carries (stage 296): checked here, so a request too large to send is said, not lost.
-    if (photos.reduce((sum, p) => sum + p.blob.size, 0) > TOTAL_MAX) return setError("The photos and scans are too large together. Remove one, or use a smaller scan.");
+    if (photos.reduce((sum, p) => sum + p.blob.size, 0) > TOTAL_MAX) return setError(TOO_LARGE_TOGETHER);
     startRunning(async () => {
       const form = new FormData();
       form.set("projectId", props.projectId);
@@ -262,19 +256,15 @@ export function DraftPanel(props: DraftPanelProps) {
     const added: Photo[] = [];
     for (const f of files.slice(0, room)) {
       // A scanned PDF goes as it is, within its size: the server reads it by its own bytes (stage 296).
-      if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) {
-        if (f.size > PDF_MAX) setError(`${f.name} is larger than ${PDF_MAX / 1_000_000} MB. Scan it at a lower resolution, or photograph its pages.`);
-        else added.push({ name: f.name, blob: f, url: "", pdf: true });
+      const r = await readyScan(f);
+      if (!r.ok) {
+        setError(r.why);
         continue;
       }
-      try {
-        const blob = await shrink(f);
-        const url = URL.createObjectURL(blob);
-        urls.current.push(url);
-        added.push({ name: f.name, blob, url });
-      } catch {
-        setError(`Farbaek couldn't open ${f.name}. Use a JPEG or PNG photo or scan.`);
-      }
+      const { name, blob, pdf } = r.scan;
+      const url = pdf ? "" : URL.createObjectURL(blob);
+      if (url) urls.current.push(url);
+      added.push({ name, blob, url, ...(pdf ? { pdf: true } : {}) });
     }
     setPhotos((p) => [...p, ...added].slice(0, PHOTO_MAX));
     setShrinking(false);

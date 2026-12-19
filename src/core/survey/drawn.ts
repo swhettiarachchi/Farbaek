@@ -13,7 +13,7 @@ import type { Finding } from "./qc";
 import { wordAnchors } from "./snap";
 
 /** A short mark of some words: two 32-bit FNV-1a lanes. It tells a changed lot from the one that was confirmed; it isn't a signature. */
-function shortMark(s: string): string {
+export function shortMark(s: string): string {
   const lane = (seed: number) => {
     let h = seed >>> 0;
     for (let i = 0; i < s.length; i++) {

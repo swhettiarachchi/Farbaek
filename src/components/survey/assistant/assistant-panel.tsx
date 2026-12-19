@@ -11,8 +11,8 @@
  * Two voice modes: push to talk (hold the microphone, or Space on the sheet, and let go to send; or tap to start and tap to send) and
  * live talk (one tap, then talk: each pause ends an instruction, and "apply", "undo" or "stop listening" answer by voice).
  */
-import { ArrowCounterClockwiseIcon, MicrophoneIcon, NotePencilIcon, PlusIcon, SlidersHorizontalIcon, XIcon } from "@/components/icons";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { ArrowCounterClockwiseIcon, MicrophoneIcon, NotePencilIcon, PaperclipIcon, PlusIcon, SlidersHorizontalIcon, XIcon } from "@/components/icons";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent } from "react";
 import { answer as engineAnswer } from "@/core/survey/assistant/answer";
 import type { Applied, Patch } from "@/core/survey/assistant/apply";
 import { checkTurn } from "@/core/survey/assistant/check";
@@ -36,11 +36,16 @@ import { startPrint } from "@/components/survey/print-plan";
 import { buttonClasses } from "@/components/ui/button";
 import { useAssistant, type Turn } from "./assistant-context";
 import { ChangeCard, HandoffCard, NoteCard, PromptCard, QuestionCard } from "./cards";
+import type { SheetPage } from "@/core/survey/sheet/scene";
+import { ImportCard, type ImportCardProps } from "./import-card";
+import { SideBySide, type Look } from "./side-by-side";
 import { MessageBox } from "./message-box";
+import { AskForScan, AttachedScans, ReportCard } from "./old-plan-cards";
 import { ReadyMessages } from "./ready-messages";
 import { SettingsPanel } from "./settings-panel";
 import { Thread, type Sending } from "./thread";
 import { replySpoken } from "./turn-text";
+import { useImport } from "./use-import";
 import { speechErrorMessage, useSpeech } from "./use-speech";
 import { useMicLevel, useVoiceReply } from "./use-voice-io";
 import { VoiceCore, type VoiceCoreState } from "./voice-core";
@@ -53,8 +58,15 @@ type MeasureOp = Extract<PlanOp, { kind: "measure" }>;
 export interface EditorBridge {
   projectId: string;
   doc: SurveyDocument;
+  /** The plan at this moment, which can be ahead of the last drawn one. */
+  current(): SurveyDocument;
   points: SurveyPoint[];
+  /** The plan as it is, worked out, whatever is being previewed. */
   plan: ReturnType<typeof buildPlan>;
+  /** The plan as the sheet shows it while something is previewed, or null. */
+  previewed: ReturnType<typeof buildPlan> | null;
+  /** The sheet as it is on the screen now. */
+  sheet: { page: SheetPage; hidden: ReadonlySet<string>; marks: ReadonlySet<string>; label: string };
   /** What's picked on the sheet, in the order picked. */
   selection: string[];
   /** Why the plan can't be changed here (the sample, a viewer), or null. */
@@ -68,6 +80,10 @@ export interface EditorBridge {
   /** Lets go of what's picked on the sheet. */
   clearSelection(): void;
   setPreview(ops: PlanOp[] | null): void;
+  /** Shows a whole plan on the sheet in place of this one, with what is new on it marked, until null (stage 366). */
+  setWhole(shown: { doc: SurveyDocument; marks: string[] } | null): void;
+  /** Puts a whole plan in this one's place, as one step to undo. */
+  replace(next: SurveyDocument): { ok: true } | { ok: false; error: string };
   apply(ops: PlanOp[]): Applied;
   revert(patch: Patch): { ok: true } | { ok: false; changedSince: string[] };
   view(op: ViewOp): void;
@@ -81,6 +97,8 @@ export interface EditorBridge {
   goto(step: StepId, hash?: string): void;
   /** The checks as they stand for a plan document, with nothing previewed: the plan as it is, or as a change leaves it. */
   checksOf(doc: SurveyDocument): Finding[];
+  /** The same, with everything else worked out from that plan. */
+  planOf(doc: SurveyDocument): ReturnType<typeof buildPlan>;
   /** The plan as it was last saved, with its checks then, while it has changes since (stage 365); null when it has none. */
   before: Before | null;
 }
@@ -220,7 +238,11 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
   // plan as it is then, never as it was when the instruction was sent.
   // The turn that waits for the surveyor: a change, a hand-over or a question. An answer and a failure are entries in the conversation
   // and hold nothing open, so a change that still waits behind one keeps its card.
-  const active = useMemo(() => [...turns].reverse().find((t) => t.open && (t.outcome === "suggested" || t.outcome === "asked")) ?? null, [turns]);
+  // An old plan's list waits on its own, beside these, for as long as it takes to go through (stage 366).
+  const active = useMemo(() => [...turns].reverse().find((t) => t.open && !t.oldPlan && (t.outcome === "suggested" || t.outcome === "asked")) ?? null, [turns]);
+  const reads = a.oldPlan;
+  const imports = useImport(bridge, reads, { turns, addTurn, updateTurn, notice: setNotice });
+  const list = imports.card;
   const latest = useRef({ bridge, settings, session, active, onBring, listening: speech.listening });
   useLayoutEffect(() => {
     latest.current = { bridge, settings, session, active, onBring, listening: speech.listening };
@@ -238,7 +260,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
   // The ticks live on the turn, so a save (which starts the editor afresh) keeps the items left out, out.
   const ticked = useMemo(() => pending?.ticked ?? [], [pending]);
   const setTicked = (next: boolean[]) => pending && updateTurn(pending.id, { ticked: next });
-  const lastUndoable = useMemo(() => [...turns].reverse().find((t) => (t.outcome === "applied" || t.outcome === "done") && t.patch) ?? null, [turns]);
+  const lastUndoable = useMemo(() => [...turns].reverse().find((t) => (t.outcome === "applied" || t.outcome === "done") && (t.patch || t.imported)) ?? null, [turns]);
   // A waiting today's date that this device's clock couldn't vouch for says so on its card.
   const unsure = pending?.todayUnsure === true;
   const ctx = useMemo(() => ({ doc: bridge.doc, points: bridge.points, ...(unsure ? { todaySure: false as const } : {}) }), [bridge.doc, bridge.points, unsure]);
@@ -404,13 +426,17 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
       const close = (id: string, outcome: Turn["outcome"]) => updateTurn(id, { open: false, outcome });
       if (c.control === "apply") {
         if (pending) applyTurn(pending);
-        else {
+        else if (list && !bridge.readOnly) {
+          list.put();
+          decided(true);
+        } else {
           setNotice("Nothing is waiting to be applied.");
           dispatch({ type: "result", phase: "applied" });
           resumeLive();
         }
       } else if (c.control === "discard") {
         if (active?.outcome === "suggested") decide(active, "discarded");
+        if (!active && list) list.later();
         if (active) close(active.id, active.outcome === "suggested" ? "discarded" : active.outcome);
         bridge.setPreview(null);
         decided(true);
@@ -440,13 +466,24 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
     },
     // applyTurn, decided and stopLive are declared below and read through the latest closure on each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [active, pending, changeOps, ctx, settings.lang, voice, speech, resumeLive],
+    [active, pending, list, changeOps, ctx, settings.lang, voice, speech, resumeLive],
   );
 
   /** Sends an instruction. */
   const run = useCallback(
     async (words: string, method: "voice" | "typed", answering = false) => {
       const said = words.trim();
+      // With an old plan's scans beside them the words are about those, and the scans alone are enough (stage 366).
+      if (reads && (reads.scans.length > 0 || reads.preparing)) {
+        if (latest.current.listening) speech.abort();
+        voice.cancel();
+        setNotice(null);
+        setView("talk");
+        setText(imports.send(said, method) ? "" : said);
+        dispatch({ type: "decided" });
+        resumeLive();
+        return;
+      }
       if (!said) return;
       // An answer to an open question carries on the instruction that raised it, unless it's an instruction of its own. "Yes" and
       // "no" answer the question, rather than apply or discard nothing.
@@ -478,6 +515,15 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
       dispatch({ type: "edit", text: instruction });
       dispatch({ type: "send" });
       const read = instruction === said ? alone : readCommand(instruction);
+      // A request about an old plan has its own ways (ask.ts). It is only looked for where the local rules found nothing to do, or only a
+      // question to answer, so it never takes the place of a change they know.
+      const answersOnly = read?.kind === "output" && read.output.ops.length > 0 && read.output.ops.every((o) => o.op === "answer");
+      if (instruction === said && (!read || answersOnly) && imports.said(said, method)) {
+        setText("");
+        dispatch({ type: "decided" });
+        resumeLive();
+        return;
+      }
       if (read?.kind === "control") {
         control(read, instruction, method);
         setText("");
@@ -539,7 +585,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         if (sendingNow.current?.id === mine.id) showSending(null);
       }
     },
-    [active, addTurn, bridge, control, dispatch, finish, resumeLive, say, settings.lang, showSending, shownEarlier, shownTurns, speech, updateTurn, voice],
+    [active, addTurn, bridge, control, dispatch, finish, imports, reads, resumeLive, say, settings.lang, showSending, shownEarlier, shownTurns, speech, updateTurn, voice],
   );
   useEffect(() => {
     runRef.current = (w, m) => void run(w, m);
@@ -568,6 +614,11 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
   }
 
   function takeBack(t: Turn) {
+    if (t.imported) {
+      imports.takeBack(t);
+      setNotice("Taken back.");
+      return;
+    }
     if (!t.patch) return;
     const r = bridge.revert(t.patch);
     if (r.ok) {
@@ -853,10 +904,12 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
   const asking = !pending && !handoff && active?.outcome === "asked" && active.question ? active : null;
   const waitingId = active && (pending || handoff || asking) ? active.id : null;
   const working = phase === "working" || sending !== null;
-  const core: VoiceCoreState = listening ? "listening" : working || phase === "countdown" ? "working" : waitingId || phase === "heard" ? "waiting" : phase === "failed" ? "failed" : phase === "applied" ? "done" : "idle";
+  const readingPlan = reads?.reading ?? null;
+  const importId = list?.turn.id ?? null;
+  const core: VoiceCoreState = listening ? "listening" : working || readingPlan || phase === "countdown" ? "working" : waitingId || importId || phase === "heard" ? "waiting" : phase === "failed" ? "failed" : phase === "applied" ? "done" : "idle";
   const langName = languageOf(settings.lang).name;
   // Beside the mark, what it's doing in two or three words.
-  const now = listening ? `Listening in ${langName}` : phase === "countdown" ? "About to send" : working ? "Working it out" : phase === "heard" ? "Check your words" : waitingId ? "Waiting for you" : bridge.aiOff ? "AI is off here" : "Ready";
+  const now = listening ? `Listening in ${langName}` : phase === "countdown" ? "About to send" : working ? "Working it out" : readingPlan ? "Reading the old plan" : phase === "heard" ? "Check your words" : waitingId || importId ? "Waiting for you" : bridge.aiOff ? "AI is off here" : "Ready";
   // Above the box, what to do next or why something wasn't done, only while there is something to say.
   const hint = listening
     ? settings.mode === "live"
@@ -873,13 +926,17 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
             : null;
   const describedChanges = useMemo(() => describeTurn(changeOps, ctx), [changeOps, ctx]);
   // What the assistant brings up by itself (stage 363): worked out from the plan by tested rules, and put away for the visit by a press.
+  const told = turns.at(-1)?.report !== undefined && turns.at(-1)?.reportOf === bridge.doc;
   const prompts = useMemo(
-    () => whatNext({ doc: bridge.doc, points: bridge.points, findings: bridge.plan.findings, transfer: bridge.plan.transfer ?? null, approved: bridge.approved && !bridge.dirty, readOnly: Boolean(bridge.readOnly), raisedByEdits: bridge.before ? checksSince(bridge.before.findings, bridge.plan.findings).raised.length : 0 }).filter((p) => !a.dismissed.includes(p.id)),
-    [bridge.doc, bridge.points, bridge.plan, bridge.approved, bridge.dirty, bridge.readOnly, bridge.before, a.dismissed],
+    () => whatNext({ doc: bridge.doc, points: bridge.points, findings: bridge.plan.findings, transfer: bridge.plan.transfer ?? null, approved: bridge.approved && !bridge.dirty, readOnly: Boolean(bridge.readOnly), raisedByEdits: bridge.before ? checksSince(bridge.before.findings, bridge.plan.findings).raised.length : 0 })
+        .filter((p) => !a.dismissed.includes(p.id))
+        // The report just above says these already, for the plan as it is.
+        .filter((p) => !(told && (p.id.startsWith("old-plan:") || p.id.startsWith("changes:")))),
+    [told, bridge.doc, bridge.points, bridge.plan, bridge.approved, bridge.dirty, bridge.readOnly, bridge.before, a.dismissed],
   );
-  const ready = useMemo(() => readyMessages({ doc: bridge.doc, oldPlan: Boolean(bridge.plan.transfer), approved: bridge.approved && !bridge.dirty, readOnly: Boolean(bridge.readOnly) }), [bridge.doc, bridge.plan, bridge.approved, bridge.dirty, bridge.readOnly]);
+  const ready = useMemo(() => readyMessages({ doc: bridge.doc, oldPlan: Boolean(bridge.plan.transfer), canReadOld: reads !== null, approved: bridge.approved && !bridge.dirty, readOnly: Boolean(bridge.readOnly) }), [bridge.doc, bridge.plan, bridge.approved, bridge.dirty, bridge.readOnly, reads]);
   // Nothing is being heard, worked out or waited for, so there is room to bring something up.
-  const quiet = !waitingId && !privacy && !listening && !working && phase !== "countdown" && phase !== "heard";
+  const quiet = !waitingId && !importId && !readingPlan && !privacy && !listening && !working && phase !== "countdown" && phase !== "heard";
   // Print from an answer presses the Plan step's own Print control (stage 362), which saves first and lists what stops the print. It
   // is called straight from the press: a browser opens a print window only while it is handling the person's own press.
   const act = (what: "print") => {
@@ -912,14 +969,25 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
     setReadingId(t.id);
     voice.speak(replySpoken(t), readLang(t), () => setReadingId(null));
   };
-  const empty = shownTurns.length === 0 && shownEarlier.length === 0 && !sending;
-  // The conversation keeps its newest entry in sight; one that hasn't started opens at its top.
+  const empty = shownTurns.length === 0 && shownEarlier.length === 0 && !sending && !readingPlan;
+  // The conversation keeps its newest entry in sight; one that hasn't started opens at its top, and so does an entry taller than the
+  // area (an old plan's list), once, so going through it never moves it.
   const threadRef = useRef<HTMLDivElement>(null);
   const newest = shownTurns.length ? shownTurns[shownTurns.length - 1]!.id : "";
+  const newestOutcome = shownTurns.length ? shownTurns[shownTurns.length - 1]!.outcome : "";
+  const openedAt = useRef("");
   useEffect(() => {
     const el = threadRef.current;
-    if (el) el.scrollTop = empty && !waitingId && !privacy ? 0 : el.scrollHeight;
-  }, [view, empty, waitingId, newest, sending?.id, active?.id, active?.outcome, quiet, phase, privacy, prompts.length]);
+    if (!el) return;
+    const last = newest && !sending?.id && !readingPlan?.id ? el.querySelector<HTMLElement>(`[data-turn="${newest}"]`) : null;
+    if (last && last.offsetHeight > el.clientHeight - 24) {
+      const at = `${newest}:${newestOutcome}`;
+      if (openedAt.current !== at) el.scrollTop += last.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+      openedAt.current = at;
+      return;
+    }
+    el.scrollTop = empty && !waitingId && !privacy ? 0 : el.scrollHeight;
+  }, [view, empty, waitingId, newest, newestOutcome, sending?.id, readingPlan?.id, active?.id, active?.outcome, quiet, phase, privacy, prompts.length]);
   // Going full screen moves the conversation to another frame, and the browser then forgets where it was read to. It's put back.
   useEffect(() => {
     const el = threadRef.current;
@@ -1001,18 +1069,132 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
       }}
     />
   ) : null;
-  const showWaiting = () => {
+  const still = waitingId && waitingId !== newest ? { at: "[data-waiting]", says: asking ? "A question still waits for your answer." : "A change still waits for you." } : importId && importId !== newest ? { at: "[data-import]", says: "The old plan's list still waits for you." } : null;
+  const showWaiting = (at: string) => {
     const el = threadRef.current;
-    const card = el?.querySelector("[data-waiting]");
+    const card = el?.querySelector(at);
     if (el && card) el.scrollTop += card.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
   };
+
+  // The list with the two plans beside it, on the whole screen: open for one list at a time, so the next one starts in its place here.
+  const [wideFor, setWideFor] = useState<string | null>(null);
+  const [look, setLook] = useState<Look | null>(null);
+  const importProps: ImportCardProps | null =
+    list && reads
+      ? {
+          projectId: bridge.projectId,
+          names: reads.inHand!.raw.sources.map((s) => s.name),
+          plan: list.plan,
+          choice: list.choice,
+          onChoice: list.setChoice,
+          groups: reads.inHand!.groups,
+          onAll: list.showAll,
+          onAs: list.setAs,
+          urls: reads.urls,
+          scansKept: reads.inHand!.scansKept,
+          comparing: list.comparing,
+          onCompare: list.setComparing,
+          onSheet,
+          onWide: () => {
+            setLook(null);
+            setWideFor(list.turn.id);
+          },
+          putting: list.merged.put.length,
+          missingAfter: bridge.previewed?.transfer?.open ?? null,
+          onPut: () => {
+            list.put();
+            decided(true);
+          },
+          onLater: () => {
+            list.later();
+            decided(true);
+          },
+          readOnly: bridge.readOnly,
+          stand: list.stand,
+        }
+      : null;
+  const importCard = importProps ? <ImportCard {...importProps} /> : null;
+  const sideBySide =
+    importProps && list && reads && wideFor === list.turn.id ? (
+      <SideBySide
+        sources={list.plan.sources}
+        files={reads.inHand!.raw.sources.flatMap((s) => {
+          const at = list.plan.sources.findIndex((x) => x.sha256 === s.sha256);
+          return at < 0 ? [] : [at + 1];
+        })}
+        urlOf={(s) => reads.urls.get(s.sha256) ?? (reads.inHand!.scansKept ? `/app/survey/${bridge.projectId}/read-source/${s.sha256}` : null)}
+        look={look}
+        sheet={bridge.sheet}
+        comparing={list.comparing}
+        onClose={() => setWideFor(null)}
+      >
+        <ImportCard {...importProps} onWide={null} onSheet={null} onLook={(at) => setLook((l) => ({ ...at, n: (l?.n ?? 0) + 1 }))} />
+      </SideBySide>
+    ) : null;
+  // An old plan's photos, scans or PDF: chosen, dropped anywhere on the assistant, or pasted into the box.
+  const files = useRef<HTMLInputElement>(null);
+  const [dropping, setDropping] = useState(false);
+  const chooseScans = () => {
+    if (!reads) return;
+    setView("talk");
+    if (reads.setup.off) reads.setProblem(reads.setup.off);
+    else files.current?.click();
+  };
+  const addScans = (added: File[]) => {
+    if (!reads || added.length === 0) return;
+    setView("talk");
+    if (reads.setup.off) reads.setProblem(reads.setup.off);
+    else reads.add(added);
+  };
+  const dragged = (e: DragEvent) => reads !== null && e.dataTransfer.types.includes("Files");
 
   const iconButton =
     "inline-flex tap size-10 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 max-[18em]:!size-[44px] hover:bg-canvas-2 hover:text-ink aria-expanded:bg-canvas-2 aria-expanded:text-ink focus-visible:outline-2 focus-visible:outline-accent";
   const picked = bridge.selection.length;
 
   return (
-    <section aria-label="Assistant" className={`flex flex-col overflow-hidden rounded-md bg-canvas-2 ring-1 ring-line ${className}`}>
+    <section
+      aria-label="Assistant"
+      onDragOver={(e) => {
+        if (!dragged(e)) return;
+        e.preventDefault();
+        if (!dropping) setDropping(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+      }}
+      onDrop={(e) => {
+        if (!dragged(e)) return;
+        e.preventDefault();
+        setDropping(false);
+        addScans([...e.dataTransfer.files]);
+      }}
+      className={`flex flex-col overflow-hidden rounded-md bg-canvas-2 ring-1 ring-line ${className}`}
+    >
+      {sideBySide}
+      {dropping ? (
+        <div className="pointer-events-none absolute inset-2 z-10 grid place-content-center justify-items-center gap-2 rounded-sm border-2 border-dashed border-accent bg-surface/95 p-4 text-center">
+          <PaperclipIcon size={24} weight="bold" className="text-accent" aria-hidden />
+          <p className="text-sm font-medium text-ink">Drop the old plan here</p>
+          <p className="text-label text-ink-2">A photo, a scan or a PDF. Nothing is sent until you press Send.</p>
+        </div>
+      ) : null}
+      {reads ? (
+        <input
+          ref={files}
+          type="file"
+          accept="image/*,application/pdf"
+          multiple
+          tabIndex={-1}
+          aria-hidden
+          className="hidden"
+          onChange={(e) => {
+            const chosen = [...(e.target.files ?? [])];
+            e.target.value = "";
+            addScans(chosen);
+          }}
+        />
+      ) : null}
       <header className="flex shrink-0 items-center gap-2 border-b border-line bg-surface py-1.5 pl-3.5 pr-1.5 max-[18em]:flex-wrap">
         <VoiceCore state={core} level={level} size="sm" />
         <div className="min-w-0 flex-1">
@@ -1089,7 +1271,14 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
             <p className="font-medium text-ink">Ask about this plan, or say what to change.</p>
             <p>How the sheet looks changes at once, and you can undo it. What the plan says is shown to you first. Every figure comes from the survey engine, and no surveyed point is ever moved.</p>
             {bridge.aiOff ? <p>{bridge.aiOff} The ready messages still work.</p> : null}
+            {reads ? <p>Have an old plan of this land? Add a photo, a scan or a PDF of it, and what this plan doesn&apos;t have is set beside it for you to put on.</p> : null}
             <div className="flex flex-wrap gap-2 pt-1">
+              {reads && !bridge.plan.transfer ? (
+                <button type="button" onClick={reads.setup.off && reads.setup.sample ? () => imports.trySample() : chooseScans} className={buttonClasses("secondary", "sm")}>
+                  <PaperclipIcon size={14} weight="bold" aria-hidden />
+                  {reads.setup.off && reads.setup.sample ? "Try a sample old plan" : "Add an old plan"}
+                </button>
+              ) : null}
               {[...STARTERS, ...(bridge.plan.transfer ? ([["Against the old plan", NEXT_WORDS.oldPlan]] as [string, string][]) : [])].map(([label, words]) => (
                 <button key={label} type="button" onClick={() => void run(words, "typed")} className={buttonClasses("secondary", "sm")}>
                   {label}
@@ -1108,6 +1297,15 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
           sending={sending}
           waitingId={waitingId}
           waitingCard={waitingCard}
+          importId={importId}
+          importCard={importCard}
+          oldPlan={(t) => (
+            <>
+              {t.report ? <ReportCard report={t.report} stale={t.reportOf !== bridge.doc} onAgain={() => imports.lookAgain(t)} onOpen={imports.openAgain} onList={reads?.setup.sample ? null : () => bridge.goto("draft", "old-plan-transfer")} onPrint={() => act("print")} /> : null}
+              {t.needsScan && reads ? <AskForScan off={reads.setup.off} sample={reads.setup.sample} onChoose={chooseScans} onSample={() => imports.trySample(t.words)} /> : null}
+            </>
+          )}
+          readingPlan={readingPlan && reads ? { reading: readingPlan, stop: reads.stop } : null}
           readOnly={Boolean(bridge.readOnly)}
           said={{ onEdit: toTyping, onSendAgain: (words) => void run(words, "typed"), isKept, onKeep: toggleKept }}
           reading={reading}
@@ -1153,10 +1351,10 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
         {quiet ? prompts.map((p) => <PromptCard key={p.id} prompt={p} onChoose={(c) => choose(p, c)} onClose={() => a.dismiss(p.id)} />) : null}
       </div>
 
-      {waitingId && waitingId !== newest && view === "talk" ? (
+      {still && view === "talk" ? (
         <p className="flex shrink-0 items-center gap-2 border-t border-line bg-surface py-0.5 pl-4 pr-1.5 text-xs text-ink-2">
-          <span className="min-w-0 flex-1">{asking ? "A question still waits for your answer." : "A change still waits for you."}</span>
-          <button type="button" onClick={showWaiting} className={buttonClasses("ghost", "sm", "!px-2.5 text-xs")}>
+          <span className="min-w-0 flex-1">{still.says}</span>
+          <button type="button" onClick={() => showWaiting(still.at)} className={buttonClasses("ghost", "sm", "!px-2.5 text-xs")}>
             Show it
           </button>
         </p>
@@ -1186,6 +1384,7 @@ function Panel({ bridge, a, className = "", onBring, onSheet }: Place & { a: Non
           window.setTimeout(() => input.current?.focus({ preventScroll: true }), 0);
         }}
         hint={hint}
+        attach={reads ? { shown: <AttachedScans reads={reads} onSample={() => imports.trySample(text.trim() || undefined)} />, ready: reads.scans.length > 0, choose: chooseScans, paste: addScans } : null}
         ready={{ open: view === "ready", toggle: (from) => (view === "ready" ? closeView(false) : openView("ready", from)) }}
         voice={{
           listening,

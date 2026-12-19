@@ -15,6 +15,8 @@ import type { Answer } from "@/core/survey/assistant/answer";
 import type { EarlierTurn } from "@/core/survey/assistant/ops";
 import type { Outcome, Turn } from "./assistant-context";
 import { AnswerBlock } from "./cards";
+import { ReadingCard, ScanThumb } from "./old-plan-cards";
+import type { Reading } from "./use-old-plan";
 import { replySpoken, replyText } from "./turn-text";
 
 const OUTCOME: Record<Outcome, { status: Status; label: string } | null> = {
@@ -100,10 +102,22 @@ export interface SaidActions {
 }
 
 /** The surveyor's own words, on their side of the conversation, with their options. */
-export function Said({ words, spoken, at, options }: { words: string; spoken: boolean; at: string; options?: SaidActions & { open: boolean; onToggle(): void } }) {
+export function Said({ words, spoken, at, scans, options }: { words: string; spoken: boolean; at: string; scans?: readonly { name: string; url: string }[]; options?: SaidActions & { open: boolean; onToggle(): void } }) {
   const kept = options?.isKept(words) ?? false;
   return (
     <div className="ml-auto grid max-w-[92%] justify-items-end gap-0.5">
+      {scans?.length ? (
+        <ul aria-label="Sent with it" className="mb-1 flex flex-wrap justify-end gap-1.5">
+          {scans.map((s, i) => (
+            <li key={`${i}-${s.name}`} className="flex max-w-full items-center gap-2 rounded-sm bg-surface p-1.5 pr-2.5 ring-1 ring-line">
+              <ScanThumb name={s.name} url={s.url} size="size-10" />
+              <span className="min-w-0 max-w-44 truncate text-label text-ink-2" title={s.name}>
+                {s.name}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <p className="whitespace-pre-wrap break-words rounded-md bg-surface px-3 py-2 text-sm text-ink ring-1 ring-line [overflow-wrap:anywhere]">{words}</p>
       <div className="flex items-center gap-1 text-xs text-ink-3">
         {spoken ? <MicrophoneIcon size={14} weight="bold" aria-hidden /> : null}
@@ -132,6 +146,21 @@ export function Said({ words, spoken, at, options }: { words: string; spoken: bo
   );
 }
 
+/** A list in a reply: the first few, and the rest when they're asked for. */
+function More<T>({ list, first, className, draw }: { list: readonly T[]; first: number; className: string; draw(item: T, i: number): ReactNode }) {
+  const [all, setAll] = useState(false);
+  return (
+    <>
+      <ul className={className}>{(all ? list : list.slice(0, first)).map(draw)}</ul>
+      {!all && list.length > first ? (
+        <button type="button" onClick={() => setAll(true)} className={`${SMALL} -ml-2.5 w-fit`}>
+          Show all {list.length}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
 function OutcomeLine({ status, label, children }: { status: Status; label: string; children?: ReactNode }) {
   return (
     <p className="flex items-start gap-1.5 text-label text-ink-2">
@@ -150,8 +179,12 @@ export function Thread({
   earlier,
   waitingId,
   waitingCard,
+  importId,
+  importCard,
+  oldPlan,
   readOnly,
   sending,
+  readingPlan,
   said,
   reading,
   canRead,
@@ -166,8 +199,15 @@ export function Thread({
   /** The turn that waits for the surveyor now, and the card that says for what: drawn under their words, in its place. */
   waitingId: string | null;
   waitingCard: ReactNode;
+  /** The old plan's list while it waits, under the words it came from (stage 366). It waits beside a change, never in its place. */
+  importId: string | null;
+  importCard: ReactNode;
+  /** What else a turn about an old plan shows: the last look, or the way to add a scan. */
+  oldPlan(t: Turn): ReactNode;
   readOnly: boolean;
   sending: Sending | null;
+  /** An old plan being read now, and the way to stop it. */
+  readingPlan: { reading: Reading; stop(): void } | null;
   said: SaidActions;
   /** The reply being read aloud now, or null. */
   reading: string | null;
@@ -210,14 +250,17 @@ export function Thread({
         </section>
       ) : null}
       {turns.map((t) => {
-        const waiting = waitingId === t.id;
+        const card = waitingId === t.id ? waitingCard : importId === t.id ? importCard : null;
         const outcome = OUTCOME[t.outcome];
-        const takeBack = (t.outcome === "applied" || t.outcome === "done") && t.patch && !readOnly;
+        const takeBack = (t.outcome === "applied" || t.outcome === "done") && (t.patch || t.imported) && !readOnly;
         return (
-          <div key={t.id} className="grid gap-1.5">
-            <Said words={t.words} spoken={t.inputMethod === "voice"} at={new Date(t.at).toISOString()} options={optionsOf(`said:${t.id}`)} />
-            {waiting ? (
-              <div data-waiting>{waitingCard}</div>
+          <div key={t.id} data-turn={t.id} className="grid gap-1.5">
+            <Said words={t.words} spoken={t.inputMethod === "voice"} at={new Date(t.at).toISOString()} scans={t.scans} options={optionsOf(`said:${t.id}`)} />
+            {card ? (
+              <div data-waiting={waitingId === t.id ? "" : undefined} data-import={importId === t.id ? "" : undefined} className="grid gap-1.5">
+                {t.say && importId === t.id ? <p className="break-words text-sm text-ink-2">{t.say}</p> : null}
+                {card}
+              </div>
             ) : (
               <div className="grid gap-2 pr-6">
                 {t.say && t.outcome !== "failed" ? <p className="break-words text-sm text-ink-2">{t.say}</p> : null}
@@ -238,27 +281,34 @@ export function Thread({
                   </OutcomeLine>
                 ) : null}
                 {t.changed?.length && t.outcome !== "failed" ? (
-                  <ul className="grid list-disc gap-0.5 pl-5 text-label text-ink-2">
-                    {t.changed.slice(0, 8).map((c, i) => (
+                  <More
+                    list={t.changed}
+                    first={8}
+                    className="grid list-disc gap-0.5 pl-5 text-label text-ink-2"
+                    draw={(c, i) => (
                       <li key={i} className="break-words">
                         {c}
                       </li>
-                    ))}
-                  </ul>
+                    )}
+                  />
                 ) : null}
                 {t.after ? <p className="break-words text-label text-ink-2">{t.after}</p> : null}
                 {t.dropped.length > 0 && t.outcome !== "failed" ? (
-                  <ul className="grid gap-1 text-label text-ink-2">
-                    {t.dropped.slice(0, 4).map((d, i) => (
+                  <More
+                    list={t.dropped}
+                    first={4}
+                    className="grid gap-1 text-label text-ink-2"
+                    draw={(d, i) => (
                       <li key={i} className="flex items-start gap-1.5">
                         <WarningCircleIcon size={14} weight="fill" className="mt-0.5 shrink-0 text-caution" aria-hidden />
                         <span className="min-w-0 break-words">
                           <span className="text-ink">Left out: {d.what}.</span> {d.why}
                         </span>
                       </li>
-                    ))}
-                  </ul>
+                    )}
+                  />
                 ) : null}
+                {oldPlan(t)}
                 <div className="-ml-2.5 flex flex-wrap items-center gap-1">
                   {takeBack ? (
                     <button type="button" onClick={() => onTakeBack(t)} className={SMALL}>
@@ -272,7 +322,7 @@ export function Thread({
                       See it on the sheet
                     </button>
                   ) : null}
-                  {t.outcome === "failed" ? (
+                  {t.outcome === "failed" && !t.scans ? (
                     <>
                       <button type="button" onClick={() => said.onSendAgain(t.words)} className={SMALL}>
                         <ArrowClockwiseIcon size={14} weight="bold" aria-hidden />
@@ -302,6 +352,12 @@ export function Thread({
           </div>
         );
       })}
+      {readingPlan ? (
+        <div className="grid gap-1.5">
+          <Said words={readingPlan.reading.words} spoken={readingPlan.reading.method === "voice"} at={new Date(readingPlan.reading.at).toISOString()} scans={readingPlan.reading.scans} />
+          <ReadingCard reading={readingPlan.reading} onStop={readingPlan.stop} />
+        </div>
+      ) : null}
       {sending ? (
         <div className="grid gap-1.5">
           <Said words={sending.words} spoken={sending.method === "voice"} at={new Date(sending.at).toISOString()} />

@@ -7,7 +7,7 @@
  *
  * It compares writing, never land. Whether a side's bearing and distance are the paper's is the figures' own check (figures.ts).
  */
-import { fold, isoDateOf, itemWords } from "../ai-draft";
+import { MONTH_PATTERN, fold, isoDateOf, itemWords, monthOf } from "../ai-draft";
 import { itemLabel } from "../compare";
 import { provenanceLive, settingsSchema, type SurveyDocument } from "../document";
 import { readStatedExtent } from "../extent";
@@ -284,10 +284,8 @@ const UNWORDED: ReadonlySet<string> = new Set(["sheet.operation", "sheet.previou
 const NOTE_MAX = 300;
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-const MONTH = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-const DAY_MONTH = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)? (?:day of )?${MONTH}\\.?,? (\\d{4})\\b`, "gi");
-const MONTH_DAY = new RegExp(`\\b${MONTH}\\.? (\\d{1,2})(?:st|nd|rd|th)?,? (\\d{4})\\b`, "gi");
+const DAY_MONTH = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)? (?:day of )?${MONTH_PATTERN}\\.?,? (\\d{4})\\b`, "gi");
+const MONTH_DAY = new RegExp(`\\b${MONTH_PATTERN}\\.? (\\d{1,2})(?:st|nd|rd|th)?,? (\\d{4})\\b`, "gi");
 
 /**
  * Every whole date a piece of writing gives, with the words that give it, however the paper writes it: 15.03.1998, 5/3/1998,
@@ -296,7 +294,7 @@ const MONTH_DAY = new RegExp(`\\b${MONTH}\\.? (\\d{1,2})(?:st|nd|rd|th)?,? (\\d{
 export function datesIn(words: string): { text: string; iso: string }[] {
   const out: { text: string; iso: string }[] = [];
   const put = (text: string, day: string, month: string, year: string) => {
-    const mo = MONTHS.indexOf(month.slice(0, 3).toLowerCase()) + 1;
+    const mo = monthOf(month);
     const iso = mo > 0 ? isoDateOf(`${day}.${mo}.${year}`) : null;
     if (iso) out.push({ text, iso });
   };
@@ -476,11 +474,12 @@ export function transferReport(doc: SurveyDocument, pages: readonly SheetPage[])
     const drawn = DRAWN_KINDS.has(l.kind);
     // The details this line still stands for. A field given another fact since the read isn't its any more (movedOn).
     const linked = (l.for ?? []).filter((k) => !(drawn && k.startsWith("sheet.")) && !movedOn(doc, k, l.words));
-    const live = linked.filter((k) => provenanceLive(doc, k) && doc.provenance[k] !== undefined);
+    // A detail is on the plan while its item is: filled by a read, or typed by the surveyor, whose own words carry no mark (stage 366).
+    const live = linked.filter((k) => provenanceLive(doc, k) && (doc.provenance[k] !== undefined || itemWords(doc, k).trim() !== ""));
     // A kind of survey and a yes or no aren't words to set beside the paper's.
     const keys = live.filter((k) => !UNWORDED.has(k));
     // Every detail it was read into has been checked, not one of them: a doubtful name isn't cleared by confirming the district.
-    const checked = right || (live.length > 0 && live.every((k) => doc.provenance[k]?.reviewed === true));
+    const checked = right || (live.length > 0 && live.every((k) => doc.provenance[k]?.reviewed !== false));
     // Hard to read and nobody has looked: what the list says may not be what the paper says.
     const unsure = l.clear !== "clear" && !checked;
     // A corner's number or a point's label carries only writing the reader could call nothing else.
@@ -562,7 +561,7 @@ export function transferReport(doc: SurveyDocument, pages: readonly SheetPage[])
       // One of the fields it filled was emptied since: the others being there doesn't carry the line.
       if (empty.length > 0) return { ...base, state: "missing", why: `Part of it was read into the plan, and ${empty.length === 1 ? "this is" : "these are"} empty now: ${empty.map((k) => itemLabel(k) ?? "a detail").join(", ")}.` };
       const off = keys.filter((k) => itemWords(doc, k).trim() !== "" && !agrees(l.words, itemWords(doc, k)));
-      if (off.length > 0) return { ...base, state: "differs", now: off.map((k) => itemWords(doc, k)).join("; "), why: "The plan's words here aren't the paper's. Say they're right if you changed them on purpose." };
+      if (off.length > 0) return { ...base, state: "differs", now: [...new Set(off.map((k) => itemWords(doc, k)))].join("; "), why: "The plan's words here aren't the paper's. Say they're right if you changed them on purpose." };
       // What the old plan draws is on the new drawing only where the drawing writes it: a label kept in the record and not drawn isn't
       // there. A lot or a road is drawn as itself, and has no words of its own to look for.
       const worded = keys.filter((k) => itemWords(doc, k).trim() !== "");
@@ -580,6 +579,15 @@ export function transferReport(doc: SurveyDocument, pages: readonly SheetPage[])
       const lost = right ? [] : wordsNotOnSheet(sheet, l.words, excused);
       if (lost.length > 0) return { ...base, state: "differs", why: lostWhy(lost) };
       return there("in the plan's own words");
+    }
+    // A road the surveyor named themselves carries no mark: it is there, with other words than the paper's at the same place.
+    const road = right ? undefined : doc.roads.find((r) => linked.includes(`road:${r.id}`));
+    if (road) {
+      const first = tokensOf(l.words)[0];
+      const now = first === "to" ? road.end : first === "from" ? road.start : road.name;
+      return now.trim() === ""
+        ? { ...base, state: "missing", why: "The road is on the plan, and nothing is written at this place on it." }
+        : { ...base, state: "differs", now, why: "The plan's words here aren't the paper's. Say they're right if you changed them on purpose." };
     }
     // Taken off and drawn another way is the surveyor's to say, below: their word counts here as it does for a line never put on.
     if (linked.length > 0 && !right) return { ...base, state: "missing", why: "It was put on the plan from the read, and has since been taken off." };

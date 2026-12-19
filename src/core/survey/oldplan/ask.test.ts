@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { readCommand } from "../assistant/reader";
+import { oldPlanAsk, type AskWhere } from "./ask";
+
+const none: AskWhere = { attached: false, read: false, open: false };
+const attached: AskWhere = { attached: true, read: false, open: false };
+const read: AskWhere = { attached: false, read: true, open: false };
+const open: AskWhere = { attached: false, read: true, open: true };
+
+describe("what is asked of an old plan", () => {
+  it("with a scan attached, any words bring it over, and a question compares it", () => {
+    const whole = "Scan and read this uploaded old survey plan. Extract all the relevant information and incorporate it accurately into the survey plan I have already generated using FARBAEK.";
+    expect(oldPlanAsk(whole, attached)).toEqual({ do: "bring", groups: null });
+    expect(oldPlanAsk("Import all the details from this uploaded plan.", attached)).toEqual({ do: "bring", groups: null });
+    expect(oldPlanAsk("", attached)).toEqual({ do: "bring", groups: null });
+    expect(oldPlanAsk("මේ පරණ පිඹුර කියවන්න", attached)).toEqual({ do: "bring", groups: null });
+    expect(oldPlanAsk("Compare the dates in both plans", attached)).toEqual({ do: "compare", groups: ["dates"] });
+    expect(oldPlanAsk("add plan 1234's title", attached)).toEqual({ do: "bring", groups: ["title"] });
+  });
+
+  it("reads the surveyor's own requests once an old plan is read", () => {
+    const said: [string, string, string[] | null][] = [
+      ["Add the original title to my current plan.", "bring", ["title"]],
+      ["Check whether all the old point numbers are included.", "compare", ["points"]],
+      ["Transfer the descriptions and short forms.", "bring", ["notes", "bounded", "drawing", "codes"]],
+      ["Compare the dates in both plans.", "compare", ["dates"]],
+      ["Add the missing measurements.", "bring", ["measures"]],
+      ["Check the boundaries against the old plan.", "compare", ["bounded", "drawing", "measures"]],
+      ["Show me which information has not been transferred.", "check", null],
+      ["Correct the missing labels.", "bring", ["drawing"]],
+      ["Check everything again before printing.", "check", null],
+    ];
+    for (const [words, what, groups] of said) {
+      const ask = oldPlanAsk(words, read);
+      expect([words, ask?.do, ask?.groups && [...ask.groups].sort()]).toEqual([words, what, groups && [...groups].sort()]);
+    }
+    expect(oldPlanAsk("Update the existing plan using the confirmed information.", open)).toEqual({ do: "apply", groups: null });
+  });
+
+  it("forgives a letter or two", () => {
+    expect(oldPlanAsk("transfar the descriptons from the old plan", read)?.do).toBe("bring");
+    expect(oldPlanAsk("compere the boundries with the old plan", read)?.do).toBe("compare");
+  });
+
+  it("asks for the scan when the old plan is named and none is read", () => {
+    expect(oldPlanAsk("Import all the details from this uploaded plan.", none)).toEqual({ do: "bring", groups: null });
+    expect(oldPlanAsk("Compare the dates in both plans", none)).toEqual({ do: "compare", groups: ["dates"] });
+  });
+
+  it("leaves everything else to the assistant", () => {
+    for (const words of ["add a lot from points 1 to 5", "the village is Sampletown", "hide the point numbers", "add a note: the old plan shows a wall", "put the old plan number 1234 in the title", "delete the old plan label", "what is the total area", "make the labels larger", "add today's date", "put a date on the plan", "check the points"]) expect([words, oldPlanAsk(words, open)]).toEqual([words, null]);
+    expect(oldPlanAsk("add the missing dates", none)).toBeNull();
+  });
+
+  it("takes over no sentence the assistant's own rules read as a change", () => {
+    for (const words of ["Add the original title to my current plan.", "Transfer the descriptions and short forms.", "Correct the missing labels.", "Add the missing measurements.", "Check everything again before printing."]) {
+      const own = readCommand(words);
+      expect([words, own === null || (own.kind === "output" && own.output.ops.every((o) => o.op === "answer"))]).toEqual([words, true]);
+    }
+  });
+});

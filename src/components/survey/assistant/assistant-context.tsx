@@ -14,6 +14,10 @@ import type { AssistLanguage } from "@/core/survey/assistant/languages";
 import type { AssistQuestion, EarlierTurn, PlanOp } from "@/core/survey/assistant/ops";
 import { readKept } from "@/core/survey/assistant/messages";
 import { initialSession, sessionReducer, type SessionEvent, type SessionState, type VoiceMode } from "@/core/survey/assistant/session";
+import type { SurveyDocument } from "@/core/survey/document";
+import type { OldPlanReport } from "@/core/survey/oldplan/import-report";
+import type { ImportPatch } from "@/core/survey/oldplan/take-back";
+import { useOldPlanReads, type OldPlanReads, type OldPlanSetup, type Reading } from "./use-old-plan";
 
 export type Outcome = "suggested" | "applied" | "discarded" | "answered" | "asked" | "handed_off" | "failed" | "done" | "reverted";
 
@@ -49,7 +53,21 @@ export interface Turn {
   away?: boolean;
   /** Today's date waits here because this device's day couldn't be checked against the server's: the card says so. */
   todayUnsure?: true;
+  /** The scans sent with the words, by name (stage 366). */
+  scans?: { name: string; url: string }[];
+  /** An old plan read for this plan: its card sets the two side by side. */
+  oldPlan?: true;
+  /** What putting the old plan's details on changed, to take the import back later, whatever else was done since. */
+  imported?: ImportPatch;
+  /** The last look at what came across from the old plan, and the plan it was counted from: it says so when that has changed since. */
+  report?: OldPlanReport;
+  reportOf?: SurveyDocument;
+  /** Asked about an old plan that isn't here: the answer is the way to add it. */
+  needsScan?: true;
 }
+
+/** A turn with nothing in it yet but the words. */
+export const bareTurn = (t: Pick<Turn, "id" | "at" | "words" | "inputMethod" | "lang"> & Partial<Turn>): Turn => ({ engine: "reader", say: "", ops: [], dropped: [], question: null, answers: [], outcome: "done", patch: null, serverId: null, message: "", open: false, ...t });
 
 export interface AssistantSettings {
   mode: VoiceMode;
@@ -149,6 +167,8 @@ interface AssistantValue {
   /** Questions the assistant brought up that the surveyor put away this visit, by id: each comes back only when its state changes. */
   dismissed: readonly string[];
   dismiss(id: string): void;
+  /** Old plans uploaded here (stage 366), or null where the page offers none. */
+  oldPlan: OldPlanReads | null;
 }
 
 const Ctx = createContext<AssistantValue | null>(null);
@@ -158,7 +178,10 @@ const NONE: readonly EarlierTurn[] = [];
 /** The other projects' new conversations, as this device has them. */
 const sinceElsewhere = (projectId: string) => Object.entries(readSettings().since).filter(([id]) => id !== projectId);
 
-export function AssistantProvider({ children, earlier = NONE, serverDay }: { children: ReactNode; earlier?: readonly EarlierTurn[]; serverDay?: string }) {
+/** The scans of a read, as its message shows them. */
+const sentScans = (r: Reading) => r.scans.map((s) => ({ name: s.name, url: s.url }));
+
+export function AssistantProvider({ children, earlier = NONE, serverDay, oldPlanSetup = null }: { children: ReactNode; earlier?: readonly EarlierTurn[]; serverDay?: string; oldPlanSetup?: OldPlanSetup | null }) {
   const settings = useSyncExternalStore(subscribe, readSettings, () => DEFAULTS);
   const [session, dispatch] = useReducer(sessionReducer, settings.mode, initialSession);
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -178,7 +201,15 @@ export function AssistantProvider({ children, earlier = NONE, serverDay }: { chi
   }, []);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const dismiss = useCallback((id: string) => setDismissed((all) => (all.includes(id) ? all : [...all.slice(-49), id])), []);
-  const value = useMemo(() => ({ earlier, serverDay, settings, setSettings, session, dispatch, turns, addTurn, updateTurn, startNew, showAway, dismissed, dismiss }), [earlier, serverDay, settings, setSettings, session, turns, addTurn, updateTurn, startNew, showAway, dismissed, dismiss]);
+  /** One old plan waits at a time: a new read takes the place of one still waiting. */
+  const addImport = useCallback((t: Turn) => setTurns((all) => [...all.slice(-49).map((x) => (x.open && x.oldPlan ? { ...x, open: false, outcome: "discarded" as const, message: "Its list was opened again below." } : x)), t]), []);
+  const oldPlan = useOldPlanReads(oldPlanSetup, {
+    onRead: (r, say) => addImport(bareTurn({ id: r.id, at: r.at, words: r.words, inputMethod: r.method, lang: "en", outcome: "suggested", open: true, oldPlan: true, scans: sentScans(r), ...(say ? { say } : {}) })),
+    onFailed: (r, message) => addTurn(bareTurn({ id: r.id, at: r.at, words: r.words, inputMethod: r.method, lang: "en", outcome: "failed", message: `${message} The scans are back in the box below, ready to send again.`, scans: sentScans(r) })),
+    onStopped: (r) => addTurn(bareTurn({ id: r.id, at: r.at, words: r.words, inputMethod: r.method, lang: "en", outcome: "discarded", message: "The reading was stopped. The scans are back in the box below.", scans: sentScans(r) })),
+    onBack: (r) => addImport(bareTurn({ id: `back${Date.now().toString(36)}`, at: Date.parse(r.raw.at) || Date.now(), words: r.words, inputMethod: "typed", lang: "en", outcome: "suggested", open: true, oldPlan: true, scans: r.raw.sources.map((s) => ({ name: s.name, url: "" })) })),
+  });
+  const value = useMemo(() => ({ earlier, serverDay, settings, setSettings, session, dispatch, turns, addTurn, updateTurn, startNew, showAway, dismissed, dismiss, oldPlan }), [earlier, serverDay, settings, setSettings, session, turns, addTurn, updateTurn, startNew, showAway, dismissed, dismiss, oldPlan]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

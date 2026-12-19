@@ -267,20 +267,33 @@ export function rawTokens(s: string): string[] {
     .filter(Boolean);
 }
 
-/** A whole calendar date written dd.mm.yyyy, dd/mm/yyyy, dd-mm-yyyy or yyyy-mm-dd, as yyyy-mm-dd; null for anything else ("January 2020", "31.02.2020"). */
+/** A month by its name or its short form, as a pattern's group. */
+export const MONTH_PATTERN = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const MONTH_STARTS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+/** The month a name or its short form names, 1 to 12; 0 for none. */
+export const monthOf = (name: string): number => MONTH_STARTS.indexOf(name.slice(0, 3).toLowerCase()) + 1;
+const WORDED_DAY_FIRST = new RegExp(`^(\\d{1,2})(?:st|nd|rd|th)? (?:day of )?${MONTH_PATTERN}\\.?,? (\\d{4})$`, "i");
+const WORDED_MONTH_FIRST = new RegExp(`^${MONTH_PATTERN}\\.? (\\d{1,2})(?:st|nd|rd|th)?,? (\\d{4})$`, "i");
+
+/**
+ * A whole calendar date, as yyyy-mm-dd: written dd.mm.yyyy, dd/mm/yyyy, dd-mm-yyyy or yyyy-mm-dd, or with its month in words (15th March
+ * 1998; March 15, 1998: stage 366). Null for anything else ("January 2020", "31.02.2020").
+ */
 export function isoDateOf(value: string): string | null {
-  const v = value.trim();
+  const v = value.replace(/\s+/g, " ").trim();
   let y: number, mo: number, d: number;
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(v);
   if (m) [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
   else if ((m = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(v))) [y, mo, d] = [Number(m[3]), Number(m[2]), Number(m[1])];
+  else if ((m = WORDED_DAY_FIRST.exec(v))) [y, mo, d] = [Number(m[3]), monthOf(m[2]!), Number(m[1])];
+  else if ((m = WORDED_MONTH_FIRST.exec(v))) [y, mo, d] = [Number(m[3]), monthOf(m[1]!), Number(m[2])];
   else return null;
   const date = new Date(Date.UTC(y, mo - 1, d));
   if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d || y < 1800 || y > 2200) return null;
   return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
-const FIELD_LABELS: Record<DraftField, string> = {
+export const FIELD_LABELS: Record<DraftField, string> = {
   planNumber: "Plan number",
   landName: "Land called",
   alias: "Alias",
@@ -344,7 +357,7 @@ export const FIELD_KEY: Record<DraftField, string> = {
 };
 
 /** The same limits as the document schema, so an accepted draft always saves. */
-const LIMITS: Partial<Record<DraftField, number>> = {
+export const FIELD_LIMITS: Partial<Record<DraftField, number>> = {
   planNumber: 40,
   landName: 120,
   alias: 160,
@@ -369,7 +382,7 @@ const LIMITS: Partial<Record<DraftField, number>> = {
   boundaryWest: 200,
   statedExtent: 80,
 };
-const DATE_FIELDS = new Set<DraftField>(["previousPlanDate", "surveyDate", "partitionDate"]);
+export const DATE_FIELDS: ReadonlySet<DraftField> = new Set<DraftField>(["previousPlanDate", "surveyDate", "partitionDate"]);
 /** Fields that describe something in full, which a shortened phrase would change. */
 const WHOLE_FIELDS = new Set<DraftField>(["boundaryNorth", "boundaryEast", "boundarySouth", "boundaryWest", "statedExtent", "previousPlanFiling"]);
 /** Fields about the new survey: an earlier plan's photo can't fill them (its own number and date are the "previous plan"). */
@@ -388,7 +401,8 @@ export function getPath(doc: SurveyDocument, key: string): unknown {
   return key.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), doc);
 }
 
-function setPath(doc: SurveyDocument, key: string, value: unknown) {
+/** Puts a value at a dotted key of a document the caller made. */
+export function setPath(doc: SurveyDocument, key: string, value: unknown) {
   const parts = key.split(".");
   const last = parts.pop()!;
   const target = parts.reduce<Record<string, unknown>>((o, k) => o[k] as Record<string, unknown>, doc as unknown as Record<string, unknown>);
@@ -760,8 +774,8 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
         continue;
       }
       v = iso;
-    } else if (v.length > (LIMITS[f.field] ?? 80)) {
-      dropped.push({ what: label, why: `It's longer than ${LIMITS[f.field] ?? 80} characters.` });
+    } else if (v.length > (FIELD_LIMITS[f.field] ?? 80)) {
+      dropped.push({ what: label, why: `It's longer than ${FIELD_LIMITS[f.field] ?? 80} characters.` });
       continue;
     }
     if (!readOnce(f.field, v) || held(f.field, v)) continue;
@@ -807,12 +821,12 @@ export function acceptDraft(output: DraftOutput, input: { document: SurveyDocume
   let redraw: DraftResult["redraw"];
   const c = fromBrief ? undefined : output.cited;
   const citedNumber = c?.planNumber.trim() ?? "";
-  if (c && citedNumber && citedNumber.length <= (LIMITS.previousPlanNumber ?? 80)) {
+  if (c && citedNumber && citedNumber.length <= (FIELD_LIMITS.previousPlanNumber ?? 80)) {
     const values: { key: string; value: string }[] = [];
     const offer = (field: DraftField, raw: string) => {
       const value = DATE_FIELDS.has(field) ? isoDateOf(raw.trim()) : raw.trim();
       const key = FIELD_KEY[field];
-      if (value && value.length <= (LIMITS[field] ?? 80) && !theirs(key)) values.push({ key, value });
+      if (value && value.length <= (FIELD_LIMITS[field] ?? 80) && !theirs(key)) values.push({ key, value });
     };
     const parent = lotWordOff(c.parentLots);
     offer("parentLots", parent);
@@ -1071,7 +1085,7 @@ export function withEdits(doc: SurveyDocument, edits: Readonly<Record<string, st
       t.text = value.slice(0, 80);
     } else {
       const field = (Object.keys(FIELD_KEY) as DraftField[]).find((f) => FIELD_KEY[f] === key)!;
-      setPath(next, key, value.slice(0, LIMITS[field] ?? 80));
+      setPath(next, key, value.slice(0, FIELD_LIMITS[field] ?? 80));
     }
     const p = next.provenance[key];
     if (p) next.provenance[key] = { ...p, reviewed: true };

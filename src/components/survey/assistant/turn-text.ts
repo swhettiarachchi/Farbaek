@@ -2,9 +2,10 @@
  * A reply as plain words (stage 364): to copy, and to read aloud. Everything in it is already on the screen; nothing is added, and a
  * figure is copied exactly as the plan's engine wrote it.
  */
+import { SECTION_WORDS, reportRowText } from "@/core/survey/oldplan/import-report";
 import type { Turn } from "./assistant-context";
 
-type Reply = Pick<Turn, "say" | "answers" | "outcome" | "message" | "changed" | "after" | "dropped" | "question">;
+type Reply = Pick<Turn, "say" | "answers" | "outcome" | "message" | "changed" | "after" | "dropped" | "question" | "report">;
 
 /** The reply as lines, as the conversation shows it. */
 export function replyText(t: Reply): string {
@@ -21,6 +22,10 @@ export function replyText(t: Reply): string {
     else if (t.message) lines.push(t.message);
     if (t.after) lines.push(t.after);
     for (const d of t.dropped) lines.push(`Left out: ${d.what}. ${d.why}`);
+    if (t.report) {
+      lines.push(t.report.verdict, t.report.read, t.report.gap ?? "", ...t.report.figures);
+      for (const s of t.report.sections) lines.push(`${SECTION_WORDS[s.id]} (${s.rows.length})`, ...s.rows.map((r) => `- ${reportRowText(r)}`));
+    }
   }
   return lines.map((l) => l.trim()).filter(Boolean).join("\n");
 }
@@ -28,5 +33,5 @@ export function replyText(t: Reply): string {
 /** The reply as short sentences to say: an answer's own spoken line, never its whole table of figures. */
 export function replySpoken(t: Reply): string[] {
   if (t.outcome === "failed") return [t.message].filter(Boolean);
-  return [t.say, t.question?.text ?? "", ...t.answers.map((a) => a.speak), ...(t.changed ?? []), t.changed?.length ? "" : t.message, t.after ?? ""].map((l) => l.trim()).filter(Boolean);
+  return [t.say, t.question?.text ?? "", ...t.answers.map((a) => a.speak), ...(t.changed ?? []), t.changed?.length ? "" : t.message, t.after ?? "", t.report?.verdict ?? ""].map((l) => l.trim()).filter(Boolean);
 }
