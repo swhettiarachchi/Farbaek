@@ -182,7 +182,7 @@ export function answer(op: Extract<PlanOp, { kind: "answer" }>, input: AnswerInp
           go,
         };
       }
-      if (!r) return { title: "Against the old plan", rows: [], note: "No old plan's writing has been listed for this plan, so there's nothing to compare it with. Read the old plan on the Draft step: every line of it is then checked against the new plan.", speak: "No old plan has been read into this plan.", go: { step: "draft", label: "Open the Draft step" } };
+      if (!r) return { title: "Against the old plan", rows: [], note: "No old plan's writing has been listed for this plan, so there's nothing to compare it with. Add the old plan here in the chat, or read it on the Draft step: every line of it is then checked against the new plan.", speak: "No old plan has been read into this plan.", go: { step: "draft", label: "Open the Draft step" } };
       const rows: [string, string][] = [];
       // What waits first, in the paper's own words, then the counts.
       const open = r.lines.filter((l) => OPEN_STATES.has(l.state));

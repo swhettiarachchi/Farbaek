@@ -15,6 +15,8 @@ export interface OldPlanAsk {
   do: OldPlanDo;
   /** The parts asked about, or null for all of it. */
   groups: MergeGroup[] | null;
+  /** A question about the old plan itself ("did you read the old plan?"): one with none read yet is told so. */
+  asked?: true;
 }
 
 const list = (s: string) => s.split(" ");
@@ -34,7 +36,7 @@ const COMPARE = list("compare check verify match matches matching same different
 const OLD = list("old older previous earlier original uploaded former attached scanned imported");
 const PAPER = list("plan plans deed deeds scan scans photo photos document documents drawing pdf paper sheet survey image picture");
 const FILLER = list(
-  "a an the is are was were be been do does did have has had can could will would should i we you it its my our your me us this that these those there here of for to from in into on onto at and or with about by now please just all any every each whole everything anything entire full complete completely accurately accurate carefully correctly exactly properly relevant necessary important available information info details detail data contents content words writing which what whether where how not yet missing left out still also so then current existing new generated farbaek made already show tell see find look want need number numbers name names land against between both two using confirmed confirm approved again before printing print after final everything's i've have got get using ones one",
+  "a an the is are was were be been do does did have has had can could will would should i we you it its my our your me us this that these those there here of for to from in into on onto at and or with about by now please just all any every each whole everything anything entire full complete completely accurately accurate carefully correctly exactly properly relevant necessary important available information info details detail data contents content words writing which what whether where how not yet missing left out still also so then current existing new generated farbaek made already show tell see find look want need number numbers name names land against between both two using confirmed confirm approved again before printing print after final everything's i've have got get using ones one added brought carried copied taken done",
 );
 const KNOWN = new Set([...PARTS.flatMap((p) => p.words), ...BRING, ...COMPARE, ...OLD, ...PAPER, ...FILLER]);
 const LONG = [...KNOWN].filter((w) => w.length >= 5);
@@ -46,6 +48,8 @@ function known(word: string): string | null {
   let best: string | null = null;
   let at = 3;
   for (const k of LONG) {
+    // People get a long word's middle wrong, seldom its first letter: "previes" is previous, not review.
+    if (k[0] !== word[0]) continue;
     const d = lettersApart(word, k, at - 1);
     if (d < at) [best, at] = [k, d];
   }
@@ -104,6 +108,8 @@ export function oldPlanAsk(original: string, where: AskWhere): OldPlanAsk | null
   // Without the old plan being named, only a part of it is taken as about it: "add the missing dates", never "add a label".
   if (!oldSaid && (groups === null || !has(list("missing transferred included transfer import")))) return null;
   if (has(list("compare check verify match matches matching same different difference differences differ review whether included transferred")) && !has(list("import transfer incorporate merge integrate"))) return { do: "compare", groups };
+  // "Did you upload the old plan's details?", "Is everything from the old plan here?": a question, answered before anything is offered.
+  if (groups === null && names && /^(?:did|have|has|had|is|are|was|were|do (?:you|we|i) have)$/.test(typed[0] === "do" ? typed.slice(0, 3).join(" ") : typed[0]!)) return { do: "check", groups: null, asked: true };
   if (has(BRING)) return { do: "bring", groups };
   return null;
 }

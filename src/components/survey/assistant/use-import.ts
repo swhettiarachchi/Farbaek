@@ -109,7 +109,8 @@ export function useImport(bridge: EditorBridge, reads: OldPlanReads | null, { tu
     const no = cantKeep(after);
     const done = no ? ({ ok: false, error: no } as const) : bridge.replace(after);
     if (!done.ok) return notice(done.error);
-    reads.change({ open: false });
+    // Its ticks are done with: kept, they would stand again in the next list as soon as this import is taken back.
+    reads.change({ open: false, choice: { ...choice, taken: new Map() } });
     bridge.setWhole(null);
     bridge.setMarks(importMarks(after, r.put));
     const n = r.put.length;
@@ -209,7 +210,11 @@ export function useImport(bridge: EditorBridge, reads: OldPlanReads | null, { tu
     }
     // The last look; and, when the scan itself isn't at hand any more, what the plan's own record of it says.
     const look = reportOf(doc);
-    if (!look) return false;
+    if (!look) {
+      if (!ask.asked || recorded) return false;
+      addTurn(bareTurn({ ...base, outcome: "answered", needsScan: true }));
+      return true;
+    }
     addTurn(bareTurn({ ...base, outcome: "answered", ...look, say: ask.do === "check" ? "" : "The read itself isn't at hand on this device any more. This is what your plan has and hasn't taken from the old plan. To bring more over, add the scan again." }));
     return true;
   };

@@ -47,6 +47,14 @@ describe("what is asked of an old plan", () => {
     expect(oldPlanAsk("Compare the dates in both plans", none)).toEqual({ do: "compare", groups: ["dates"] });
   });
 
+  it("takes a question about the old plan as a question, and answers it first", () => {
+    for (const words of ["did you upload previes plan details", "Did you read the old plan?", "is everything from the old plan here?", "have you added the old plan", "do you have the previous plan"])
+      for (const where of [none, read]) expect([words, oldPlanAsk(words, where)]).toEqual([words, { do: "check", groups: null, asked: true }]);
+    // A part of it asked about is compared; a request stays one.
+    expect(oldPlanAsk("Have the dates been transferred from the old plan?", read)).toEqual({ do: "compare", groups: ["dates"] });
+    expect(oldPlanAsk("can you import the old plan", none)).toEqual({ do: "bring", groups: null });
+  });
+
   it("leaves everything else to the assistant", () => {
     for (const words of ["add a lot from points 1 to 5", "the village is Sampletown", "hide the point numbers", "add a note: the old plan shows a wall", "put the old plan number 1234 in the title", "delete the old plan label", "what is the total area", "make the labels larger", "add today's date", "put a date on the plan", "check the points"]) expect([words, oldPlanAsk(words, open)]).toEqual([words, null]);
     expect(oldPlanAsk("add the missing dates", none)).toBeNull();

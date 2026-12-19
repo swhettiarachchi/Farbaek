@@ -215,7 +215,7 @@ export function ReportCard({ report: r, stale, onAgain, onOpen, onList, onPrint 
 export function AskForScan({ off, sample, onChoose, onSample }: { off: string | null; sample: boolean; onChoose(): void; onSample(): void }) {
   return (
     <div className="grid gap-2 rounded-md bg-surface p-3 ring-1 ring-line">
-      <p className="text-sm text-ink">{off && !sample ? off : "Add the old plan first: a photo, a scan or a PDF of it."}</p>
+      <p className="text-sm text-ink">{off && !sample ? off : "No old plan has been read for this plan yet. Add a photo, a scan or a PDF of it, and Farbaek reads it and sets it beside your plan."}</p>
       <div className="flex flex-wrap gap-2">
         {off ? null : (
           <button type="button" onClick={onChoose} className={buttonClasses("secondary", "sm")}>

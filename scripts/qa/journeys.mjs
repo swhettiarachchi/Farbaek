@@ -476,7 +476,7 @@ const JOURNEYS = [
         must(apart, "the assistant is drawn over the sheet");
         await area.locator("[data-assist-input]").fill("did you upload previes plan details");
         await area.locator("[data-assist-input]").press("Enter");
-        await eventually(async () => (await area.innerText()).includes("Against the old plan"), "the question is answered from the plan");
+        await eventually(async () => (await area.innerText()).includes("No old plan has been read for this plan yet."), "the question is answered from the plan");
         must((await area.locator("[data-assist-input]").inputValue()) === "", "the words stayed in the box after they were sent");
       });
       await step("a ready message is one press, a change waits with its value shown, and a question can be asked meanwhile", async () => {
@@ -503,10 +503,16 @@ const JOURNEYS = [
         await sleep(2500);
         // A lot's name is the surest place to pick it by: the sheet says where it drew it.
         const name = canvas.locator('text[data-entity="lot:lot-b3"], [data-entity="lot:lot-b3"] text').first();
-        const spot = await eventually(() => name.boundingBox(), "lot B3's name is on the sheet");
-        await page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
         const grips = canvas.locator("[data-handle]");
-        await eventually(async () => (await grips.count()) >= 3, "the lot's corners can be taken hold of");
+        // The page can still settle to its top after it opens, so the sheet is brought into view at each try.
+        await eventually(async () => {
+          await name.scrollIntoViewIfNeeded();
+          const spot = await name.boundingBox();
+          if (!spot) return false;
+          await page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
+          await sleep(600);
+          return (await grips.count()) >= 3;
+        }, "the lot's corners can be taken hold of");
         const corner = await grips.nth(2).boundingBox();
         const from = { x: corner.x + corner.width / 2, y: corner.y + corner.height / 2 };
         await page.mouse.move(from.x, from.y);
