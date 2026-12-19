@@ -335,8 +335,16 @@ export function PlanEditor(props: PlanEditorProps) {
     },
     [readOnly, props.points],
   );
-  const undo = useCallback(() => setHistory((h) => (h.index > 0 ? { ...h, index: h.index - 1, coalesce: null } : h)), []);
-  const redo = useCallback(() => setHistory((h) => (h.index < h.stack.length - 1 ? { ...h, index: h.index + 1, coalesce: null } : h)), []);
+  // Counted, so a corner or a side that was picked before an undo isn't taken for the one in its place after it.
+  const [turns, setTurns] = useState(0);
+  const undo = useCallback(() => {
+    setHistory((h) => (h.index > 0 ? { ...h, index: h.index - 1, coalesce: null } : h));
+    setTurns((n) => n + 1);
+  }, []);
+  const redo = useCallback(() => {
+    setHistory((h) => (h.index < h.stack.length - 1 ? { ...h, index: h.index + 1, coalesce: null } : h));
+    setTurns((n) => n + 1);
+  }, []);
 
   /**
    * Saves a version; `after` runs once it's saved (or at once when nothing needs saving), with the version the plan then is. `failed`
@@ -348,7 +356,6 @@ export function PlanEditor(props: PlanEditorProps) {
       after?.(baseVersion);
       return;
     }
-    const target = history.index;
     startSaving(async () => {
       // A call that never reached the server (the connection dropped) is a failed save like any other: said here, and whoever was
       // waiting on it (a press of Print) is told, so nothing stays waiting for good.
@@ -356,7 +363,9 @@ export function PlanEditor(props: PlanEditorProps) {
       if (r.status === "done" && r.version) {
         setBaseVersion(r.version);
         props.onSaved?.(r.version);
-        setHistory((h) => ({ ...h, saved: target, savedDoc: doc, coalesce: null }));
+        // What was saved is the plan that was sent. Edits made while it was on its way are unsaved: one that took its place in the history
+        // (an undo and a new edit, or more words typed in the same field) is never taken for it.
+        setHistory((h) => ({ ...h, saved: h.stack.indexOf(doc), savedDoc: doc, coalesce: null }));
         setMessage({ tone: "done", text: r.message });
         if (after) after(r.version);
         else router.refresh();
@@ -591,6 +600,7 @@ export function PlanEditor(props: PlanEditorProps) {
     viewport,
     pxPerMetre: viewport && size.width > 0 ? (scaleIn(view, { left: 0, top: 0, ...size }) * 1000) / viewport.scale : 1,
     readOnly: readOnly !== null,
+    turns,
     selected,
     picked,
     toSheet,
@@ -707,7 +717,16 @@ export function PlanEditor(props: PlanEditorProps) {
   });
   const onEntityPointerDown = useCallback((item: SceneItem, e: ReactPointerEvent<SVGElement>) => entityDown.current(item, e), []);
 
-  const onDown = (e: ReactPointerEvent<HTMLDivElement>) => begin(e, null);
+  // Only the main button picks, places or moves anything. The middle one, or the wheel held down, moves the sheet, as in a CAD program.
+  const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button === 1 && pointers.current.size === 0) {
+      capture(e.pointerId);
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      drag.current = { kind: "pan", startX: e.clientX, startY: e.clientY, view, moved: true, entity: null, source: null };
+      return;
+    }
+    if (e.button === 0) begin(e, null);
+  };
   const onHandleDown = (key: string, e: ReactPointerEvent<SVGElement>) => {
     if (e.button !== 0) return;
     // A second finger pinches, wherever it lands; and only a handle of what's selected is taken.
@@ -1346,6 +1365,8 @@ export function PlanEditor(props: PlanEditorProps) {
         data-plan-canvas="true"
         aria-label="Plan sheet. Drag to move around, scroll or pinch to zoom. Tap a line to select it, then drag it, its side or its corners; drag a label to move it. Letters pick the drawing tools, Enter finishes, Escape leaves. Delete removes what's selected. Plus and minus zoom, 0 shows the whole sheet, arrow keys move."
         onPointerDown={onDown}
+        // The browser's own scrolling on a middle press would move the page under the sheet.
+        onMouseDown={(e) => e.button === 1 && e.preventDefault()}
         onPointerMove={onMove}
         onPointerUp={onUp}
         onPointerCancel={onCancel}

@@ -13,7 +13,7 @@
 import { deltasFromBearing } from "./angles";
 import { ARCS_PER_LINE, circleThrough, type ArcRun } from "./arcs";
 import { clitchLeg, onWell } from "./clitch";
-import { CONSTRUCTED_MAX, drawnPointSchema, refreshCorners, withConstructed, type DrawnPoint } from "./construct";
+import { CONSTRUCTED_MAX, constructAt, cornerFits, cornerId, drawnPointSchema, neighbours, refreshCorners, withConstructed, type DrawnPoint, type SquareCorner } from "./construct";
 import { lotName, pruneConstructed, type DrawingFeature, type SurveyDocument } from "./document";
 import type { Point } from "./geometry";
 import { remapRuns } from "./lotcurves";
@@ -158,11 +158,87 @@ function addDrawn(d: SurveyDocument, hand: Hand, at: { e: number; n: number; how
 }
 
 const FULL = `The plan holds ${CONSTRUCTED_MAX} points that weren't surveyed, its most. Take some off first.`;
+const TOO_FAR = "Those coordinates are too large for a survey's grid. Check the figures: a decimal point may be missing.";
+/** Whether a drawn point can be kept there: what its schema takes, so no edit is made that a save would then refuse. */
+const onGrid = (at: Point) => drawnPointSchema.shape.e.safeParse(mm(at.e)).success && drawnPointSchema.shape.n.safeParse(mm(at.n)).success;
 
-/** The plan after an edit: corners beside it worked out again, and drawn points nothing uses taken away. */
-function settled(d: SurveyDocument, hand: Hand): { doc: SurveyDocument; cornerNote: string } {
-  const r = d.constructed ? refreshCorners(d, hand.points) : { plan: d, removed: [] };
-  return { doc: pruneConstructed(r.plan), cornerNote: r.removed.length > 0 ? " The square corner beside it was taken out: nothing squares it there now." : "" };
+/** The fewest points a line keeps: a lot or an outline three, a line two. */
+const fewest = (ref: LineRef, closed: boolean) => (ref.owner === "lot" || closed ? 3 : 2);
+
+/**
+ * A reservation strip's corner is worked out from the lot's side beside it (strips.ts): after the lot's corners change, from the side that
+ * is beside it now, never from one the lot no longer has.
+ */
+function restripped(d: SurveyDocument) {
+  for (const s of d.strips ?? []) {
+    const list = d.lots.find((l) => l.id === s.lot)?.points;
+    if (!list) continue;
+    const post = new Map((d.strips ?? []).filter((x) => x.lot === s.lot).flatMap((x) => [[x.corners[0], x.from] as const, [x.corners[1], x.to] as const]));
+    for (const [corner, other] of [s.corners, [s.corners[1], s.corners[0]]] as [string, string][]) {
+      const around = list.includes(corner) ? neighbours(list, true, list.indexOf(corner)) : null;
+      if (!around || !around.includes(other)) continue;
+      const beside = around[0] === other ? around[1] : around[0];
+      const next = post.get(beside) ?? beside;
+      d.constructed = d.constructed?.map((c) => (c.id === corner && c.kind === "strip" && c.next !== next ? { ...c, next } : c));
+    }
+  }
+  if (!d.constructed) delete d.constructed;
+}
+
+/** A clitch that stood on a point of a line that has another there now, unless another line still uses the first. */
+function clitchesOnto(d: SurveyDocument, was: string, now: string) {
+  if (linesAt(d, was).length > 0) return;
+  for (const c of d.clitches ?? []) if (!onWell(c)) [c.from, c.to] = [c.from === was ? now : c.from, c.to === was ? now : c.to];
+}
+
+/**
+ * Square corners that no longer stand between the two points they're worked out from, or can't be worked out any more: each stays exactly
+ * where it stood, as a point drawn by hand. Squared again to whatever is nearest, a corner nobody touched would move. Returns their names,
+ * or null when the plan holds no more points.
+ */
+function holdCorners(was: SurveyDocument, d: SurveyDocument, hand: Hand): string[] | null {
+  const square = new Map((d.constructed ?? []).flatMap((c) => (c.kind === "square" ? [[c.id, c] as const] : [])));
+  if (square.size === 0) return [];
+  const [before, now] = [placesOf(was, hand.points), placesOf(d, hand.points)];
+  const held: string[] = [];
+  for (const f of d.features)
+    for (let k = 0; k < f.points.length; k++) {
+      const id = f.points[k]!;
+      const c = square.get(id);
+      if (!c || (cornerFits(c, neighbours(f.points, f.closed, k)) && now.has(id))) continue;
+      const at = before.get(id) ?? now.get(id);
+      if (!at) continue;
+      const p = addDrawn(d, hand, { e: at.e, n: at.n, how: "placed" });
+      if (!p) return null;
+      f.points[k] = p.id;
+      clitchesOnto(d, id, p.id);
+      held.push(p.name);
+    }
+  return held;
+}
+
+/**
+ * The plan after an edit: strips' corners worked out from the sides beside them now, square corners beside it kept in their place, and drawn
+ * points nothing uses taken away. An edit that would leave a line with too few points, or a point that can't be worked out, isn't made:
+ * the plan would not save.
+ */
+function settled(was: SurveyDocument, d: SurveyDocument, hand: Hand): { ok: true; doc: SurveyDocument; cornerNote: string } | { ok: false; problem: string } {
+  restripped(d);
+  const held = holdCorners(was, d, hand);
+  if (!held) return { ok: false, problem: FULL };
+  const doc = pruneConstructed(d.constructed ? refreshCorners(d, hand.points).plan : d);
+  const thin = allLines(doc).find((l) => {
+    const line = lineOf(doc, l)!;
+    return line.list.length < fewest(l, line.closed) && (lineOf(was, l)?.list.length ?? Infinity) >= fewest(l, line.closed);
+  });
+  if (thin) return { ok: false, problem: `That would leave ${lineWords(was, thin)} with too few points: remove it instead.` };
+  if ((doc.constructed ?? []).some((c) => c.kind !== "drawn")) {
+    const [before, now] = [placesOf(was, hand.points), placesOf(doc, hand.points)];
+    const known = new Set((was.constructed ?? []).map((c) => c.id));
+    const lost = (doc.constructed ?? []).find((c) => !now.has(c.id) && (before.has(c.id) || !known.has(c.id)));
+    if (lost) return { ok: false, problem: `${before.get(lost.id) ? capital(before.get(lost.id)!.pointId) : "A corner"} is worked out from that side, and couldn't be worked out any more. Nothing was changed.` };
+  }
+  return { ok: true, doc, cornerNote: held.length > 0 ? ` The square ${held.length === 1 ? "corner" : "corners"} beside it ${held.length === 1 ? "stays" : "stay"} where ${held.length === 1 ? "it was" : "they were"}, drawn by hand now as ${andList(held)}.` : "" };
 }
 
 /** The line is the surveyor's own now, as one they confirmed is. */
@@ -224,6 +300,7 @@ function change(doc: SurveyDocument, hand: Hand, ref: LineRef, changes: readonly
     const whole = !opts.only || line.list.every((id, k) => id !== c.id || opts.only!.has(k));
     const all = stayers.length === 0 && whole;
     if (!("id" in c.place) && was?.kind === "drawn" && all) {
+      if (!onGrid(c.place)) return { ok: false, problem: TOO_FAR };
       // A drawn point only these lines use: it moves, and everything on it follows.
       d.constructed = d.constructed!.map((x) => (x.id === c.id && x.kind === "drawn" && !("id" in c.place) ? { ...x, e: mm(c.place.e), n: mm(c.place.n), how: c.place.how } : x));
       continue;
@@ -231,6 +308,7 @@ function change(doc: SurveyDocument, hand: Hand, ref: LineRef, changes: readonly
     let to: string;
     if ("id" in c.place) to = c.place.id;
     else {
+      if (!onGrid(c.place)) return { ok: false, problem: TOO_FAR };
       const of = surveyed.has(c.id) ? c.id : was?.kind === "drawn" ? was.of : undefined;
       const p = addDrawn(d, hand, c.place, of ? { of } : {});
       if (!p) return { ok: false, problem: FULL };
@@ -238,6 +316,7 @@ function change(doc: SurveyDocument, hand: Hand, ref: LineRef, changes: readonly
       to = p.id;
     }
     out.swaps.set(c.id, { to, all });
+    const before = d.features.map((f) => [...f.points]);
     for (const l of [ref, ...movers]) {
       const target = lineOf(d, l)!;
       for (let k = 0; k < target.list.length; k++) if (target.list[k] === c.id && (!sameLine(l, ref) || !opts.only || opts.only.has(k))) target.list[k] = to;
@@ -249,6 +328,7 @@ function change(doc: SurveyDocument, hand: Hand, ref: LineRef, changes: readonly
         if (!d.constructed) delete d.constructed;
       }
     }
+    squaresFollow(d, hand, c.id, to, before, out.swaps);
   }
   // What is drawn between two points, or beside one, follows when no line runs there any more.
   const ends = (a: string, b: string): [string, string] | null => {
@@ -268,6 +348,36 @@ function change(doc: SurveyDocument, hand: Hand, ref: LineRef, changes: readonly
   }
   touched(d, ref);
   return { ok: true, moved: out };
+}
+
+/**
+ * Square corners beside a point that went from `was` to `to` on some lines: each is worked out the same way from where the point is now,
+ * squared to the same side as before. `before` is the drawn lines' points before the point changed.
+ */
+function squaresFollow(d: SurveyDocument, hand: Hand, was: string, to: string, before: readonly string[][], swaps: Moved["swaps"]) {
+  const side = (lists: readonly { points: readonly string[]; closed: boolean }[], a: string, b: string) => lists.some(({ points, closed }) => points.some((p, k) => p === a && [points[k + 1], points[k - 1], ...(closed && (k === 0 || k === points.length - 1) ? [points[0], points.at(-1)] : [])].includes(b)));
+  for (const [i, f] of d.features.entries()) {
+    if (f.points.length === before[i]!.length && f.points.every((p, k) => p === before[i]![k])) continue;
+    for (let k = 0; k < f.points.length; k++) {
+      const id = f.points[k]!;
+      const c = (d.constructed ?? []).find((x): x is SquareCorner => x.id === id && x.kind === "square");
+      const between = neighbours(f.points, f.closed, k);
+      if (!c || !between || cornerFits(c, between)) continue;
+      const on = (x: string) => (x === was ? to : x);
+      // The side it's squared to may have moved with the point; where it's a line that stayed, so does the direction.
+      const lines = [...d.features, ...d.lots.map((l) => ({ points: l.points, closed: true }))];
+      const moved: SquareCorner["ref"] = [on(c.ref[0]), on(c.ref[1])];
+      const ref = c.ref.includes(was) && !side(lines, c.ref[0], c.ref[1]) && side(lines, moved[0], moved[1]) ? moved : c.ref;
+      const next: SquareCorner = { ...c, from: on(c.from), to: on(c.to), ref };
+      if (!cornerFits(next, between) || !constructAt(next, placesOf(d, hand.points))) continue;
+      const same = (d.constructed ?? []).find((x) => x.kind === "square" && cornerFits(x, between));
+      const own = cornerId(next.from, next.to);
+      next.id = same?.id ?? ((d.constructed ?? []).some((x) => x.id === own) ? hand.mint() : own);
+      if (!same) d.constructed = [...(d.constructed ?? []), next];
+      f.points[k] = next.id;
+      swaps.set(id, { to: next.id, all: linesAt(d, id).length === 0 });
+    }
+  }
 }
 
 /** What moved with it and what stayed, in a sentence or two, or nothing. */
@@ -300,7 +410,9 @@ export function moveLine(doc: SurveyDocument, hand: Hand, ref: LineRef, dE: numb
   if (ref.owner === "lot" && (doc.strips ?? []).some((s) => s.lot === ref.id)) return no("This lot runs to a reservation strip worked out from its posts, so it can't be moved whole. Take the strip off first.");
   const r = change(doc, hand, ref, ids.map((id) => ({ id, place: { e: all.get(id)!.e + dE, n: all.get(id)!.n + dN, how: "placed" } })), { follow: false });
   if (!r.ok) return r;
-  const { doc: next, cornerNote } = settled(r.moved.doc, hand);
+  const s = settled(doc, r.moved.doc, hand);
+  if (!s.ok) return s;
+  const { doc: next, cornerNote } = s;
   const surveyed = r.moved.made.filter((p) => p.of).length;
   return {
     ok: true,
@@ -332,7 +444,9 @@ export function moveSide(doc: SurveyDocument, hand: Hand, ref: LineRef, leg: num
   if (ids.length < 2 || ids.some((id) => !all.has(id))) return no("One of its points is gone from the survey: choose its points again first.");
   const r = change(doc, hand, ref, ids.map((id) => ({ id, place: { e: all.get(id)!.e + dE, n: all.get(id)!.n + dN, how: "placed" } })), { follow: hand.follow });
   if (!r.ok) return r;
-  const { doc: next, cornerNote } = settled(r.moved.doc, hand);
+  const s = settled(doc, r.moved.doc, hand);
+  if (!s.ok) return s;
+  const { doc: next, cornerNote } = s;
   const surveyed = r.moved.made.filter((p) => p.of).length;
   return {
     ok: true,
@@ -376,14 +490,19 @@ export function placeVertex(doc: SurveyDocument, hand: Hand, ref: LineRef, index
     const beside = [line.list[index - 1] ?? (line.closed ? line.list[n - 1] : undefined), line.list[index + 1] ?? (line.closed ? line.list[0] : undefined)];
     if (beside.includes(place.id)) return no(`${to.pointId} is already next to it: nothing was changed. To take the corner off, use Remove.`);
     if (madeOf(doc).get(place.id)?.kind === "strip") return no("That's a reservation strip's corner, worked out from its width: choose a surveyed point.");
-    if (ref.owner !== "feature" && needsOwn(doc, place.id)) return placeVertex(doc, hand, ref, index, { e: to.e, n: to.n, how: "placed" });
+    // Only a drawn line may stand on a point worked out from others. Where anything else goes there too (a lot's corner that moves with it, a
+    // dimension line, words), all of it goes to a drawn point at the same place.
+    const hangs = (hand.follow && linesAt(doc, id).some((l) => l.owner !== "feature")) || (doc.dimensions ?? []).some((x) => x.from === id || x.to === id) || (doc.texts ?? []).some((t) => t.at === id || t.along === id);
+    if (ref.owner !== "feature" || hangs ? needsOwn(doc, place.id) : isSquare(doc, place.id)) return placeVertex(doc, hand, ref, index, { e: to.e, n: to.n, how: "placed" });
   } else {
     if (!Number.isFinite(place.e) || !Number.isFinite(place.n)) return no("Give both coordinates in metres.");
     if (from && dist(from, place) < NO_MOVE_M) return no("That's where it already is.");
   }
   const r = change(doc, hand, ref, [{ id, place }], { follow: hand.follow, ...(hand.follow ? {} : { only: new Set([index]) }) });
   if (!r.ok) return r;
-  const { doc: next, cornerNote } = settled(r.moved.doc, hand);
+  const s = settled(doc, r.moved.doc, hand);
+  if (!s.ok) return s;
+  const { doc: next, cornerNote } = s;
   const joined = joinedWords(doc, r.moved, "it");
   if ("id" in place) {
     const to = all.get(place.id)!;
@@ -394,6 +513,9 @@ export function placeVertex(doc: SurveyDocument, hand: Hand, ref: LineRef, index
   if (made?.of) return { ok: true, doc: next, words: `${what} ${name} is drawn at ${made.name} now, ${metres(far)} from where it was surveyed. Point ${name} stays as it was measured.${joined}${cornerNote}` };
   return { ok: true, doc: next, words: `${made ? `${what} ${name} is drawn at ${made.name} now` : `${what} ${name} is moved`}${far > 0 ? `, ${metres(far)} from where it was` : ""}.${joined}${cornerNote}` };
 }
+
+/** Whether a point is a square corner: it must stand between its own two points, so no other line can run through it. */
+const isSquare = (doc: SurveyDocument, id: string): boolean => madeOf(doc).get(id)?.kind === "square";
 
 /** Whether a point is worked out from others (a square corner, a meeting, an offset): only a drawn line may stand on one. */
 const needsOwn = (doc: SurveyDocument, id: string): boolean => {
@@ -460,13 +582,30 @@ function idFor(d: SurveyDocument, hand: Hand, all: ReadonlyMap<string, SurveyPoi
   if ("id" in place) {
     const p = all.get(place.id);
     if (!p) return { problem: "That point isn't on this plan." };
-    if (line ? madeOf(d).get(place.id)?.kind !== "strip" : !needsOwn(d, place.id)) return { id: place.id };
+    if (line ? !["strip", "square"].includes(madeOf(d).get(place.id)?.kind ?? "") : !needsOwn(d, place.id)) return { id: place.id };
     const copy = addDrawn(d, hand, { e: p.e, n: p.n, how: "placed" }, {}, letter);
     return copy ? { id: copy.id } : { problem: FULL };
   }
   if (!Number.isFinite(place.e) || !Number.isFinite(place.n)) return { problem: "Give both coordinates in metres." };
+  if (!onGrid(place)) return { problem: TOO_FAR };
   const p = addDrawn(d, hand, place, {}, letter);
   return p ? { id: p.id } : { problem: FULL };
+}
+
+/**
+ * Where a lot's bearings and distances were put by hand is kept by the side's number, and the numbers shift when a corner goes in or comes
+ * off: each stays with its own side. A side that was split, or made of two, has its figures put where Farbaek finds room.
+ */
+function sideLabelsStay(d: SurveyDocument, lot: string, before: readonly string[], after: readonly string[]) {
+  const key = (k: number) => `leg:${lot}:${k}`;
+  const kept = before.map((a, k) => ({ a, b: before[(k + 1) % before.length]!, put: d.labelOffsets[key(k)] }));
+  if (kept.every((s) => !s.put)) return;
+  const offsets = Object.fromEntries(Object.entries(d.labelOffsets).filter(([k]) => !k.startsWith(`leg:${lot}:`)));
+  for (const { a, b, put } of kept) {
+    const k = after.findIndex((x, i) => x === a && after[(i + 1) % after.length] === b);
+    if (put && k >= 0) offsets[key(k)] = put;
+  }
+  d.labelOffsets = offsets;
 }
 
 /** A point put into a side of a line, between its two ends. */
@@ -479,6 +618,7 @@ export function insertVertex(doc: SurveyDocument, hand: Hand, ref: LineRef, leg:
   const [a, b] = ends.map((k) => at.list[k]!) as [string, string];
   const all = placesOf(doc, hand.points);
   if ("id" in place && (place.id === a || place.id === b)) return no(`${numberOf(all, place.id)} is already an end of that side.`);
+  if (ref.owner === "lot" && (doc.strips ?? []).some((s) => s.lot === ref.id && s.corners.includes(a) && s.corners.includes(b))) return no("That side is a reservation strip's outer edge, worked out from its width, so it takes no corner of its own. Take the strip off first.");
   const d = structuredClone(doc);
   const got = idFor(d, hand, all, place, ref.owner === "feature");
   if ("problem" in got) return no(got.problem);
@@ -491,6 +631,7 @@ export function insertVertex(doc: SurveyDocument, hand: Hand, ref: LineRef, leg:
     const r = remapRuns(before, list, lot.arcs);
     setRuns(lot, r.runs);
     broken = r.dropped;
+    sideLabelsStay(d, lot.id, before, list);
   } else if (ref.owner === "feature") {
     const f = d.features.find((x) => x.id === ref.id)!;
     const r = runsAfterInsert(f.arcs, leg);
@@ -500,7 +641,9 @@ export function insertVertex(doc: SurveyDocument, hand: Hand, ref: LineRef, leg:
   const places = placesOf(d, hand.points);
   splitSide(d, ref, a, b, got.id, places);
   touched(d, ref);
-  const { doc: next, cornerNote } = settled(d, hand);
+  const s = settled(doc, d, hand);
+  if (!s.ok) return s;
+  const { doc: next, cornerNote } = s;
   return { ok: true, doc: next, words: `${places.get(got.id)!.pointId} is added between ${numberOf(all, a)} and ${numberOf(all, b)} on ${lineWords(doc, ref)}.${broken > 0 ? " The curve there is drawn straight now: give it its points again if it's still a curve." : ""}${cornerNote}` };
 }
 
@@ -529,9 +672,6 @@ function splitSide(d: SurveyDocument, ref: LineRef, a: string, b: string, mid: s
   }
 }
 
-/** The fewest points a line keeps: a lot or an outline three, a line two. */
-const fewest = (ref: LineRef, closed: boolean) => (ref.owner === "lot" || closed ? 3 : 2);
-
 /** A point taken off a line: the line runs straight past where it was. */
 export function removeVertex(doc: SurveyDocument, hand: Hand, ref: LineRef, index: number): Edited {
   const at = lineOf(doc, ref);
@@ -554,6 +694,7 @@ export function removeVertex(doc: SurveyDocument, hand: Hand, ref: LineRef, inde
     const r = remapRuns(before, list, lot.arcs);
     setRuns(lot, r.runs);
     broken = r.dropped;
+    sideLabelsStay(d, lot.id, before, list);
     if (prev && after) for (const x of d.adjoining) if (x.lot === ref.id && [x.from, x.to].includes(id) && [x.from, x.to].some((v) => v === prev || v === after)) [x.from, x.to] = [prev, after];
   } else if (ref.owner === "feature") {
     const f = d.features.find((x) => x.id === ref.id)!;
@@ -582,7 +723,9 @@ export function removeVertex(doc: SurveyDocument, hand: Hand, ref: LineRef, inde
   }
   const lost = dropLoose(d, [id]);
   touched(d, ref);
-  const { doc: next, cornerNote } = settled(d, hand);
+  const s = settled(doc, d, hand);
+  if (!s.ok) return s;
+  const { doc: next, cornerNote } = s;
   return { ok: true, doc: next, words: `${numberOf(all, id)} is taken off ${lineWords(doc, ref)}.${hand.points.some((p) => p.id === id) ? " The survey keeps the point." : ""}${broken > 0 ? " The curve through it is drawn straight now." : ""}${lost}${cornerNote}` };
 }
 
@@ -640,7 +783,9 @@ export function removeSide(doc: SurveyDocument, hand: Hand, ref: LineRef, leg: n
   const all = placesOf(doc, hand.points);
   const lost = dropLoose(d, [a, b]);
   touched(d, ref);
-  const { doc: next, cornerNote } = settled(d, hand);
+  const s = settled(doc, d, hand);
+  if (!s.ok) return s;
+  const { doc: next, cornerNote } = s;
   return { ok: true, doc: next, words: `The side ${numberOf(all, a)} to ${numberOf(all, b)} is taken off ${name}.${words}${bent ? " The curve it was part of is drawn straight now." : ""}${lost}${cornerNote}` };
 }
 
@@ -704,7 +849,9 @@ export function addLine(doc: SurveyDocument, hand: Hand, places: readonly Place[
   const id = `f-${hand.mint().replace(/-/g, "").slice(0, 12)}`;
   const feature: DrawingFeature = { id, layer: line.layer, code: line.code.trim().slice(0, 12), closed: line.closed, points: ids, ...(line.curve ? { arcs: [{ from: 0, to: 2 }] } : {}) };
   d.features = [...d.features, feature];
-  const { doc: next } = settled(d, hand);
+  const s = settled(doc, d, hand);
+  if (!s.ok) return s;
+  const next = s.doc;
   const byHand = ids.filter((x) => isDrawn(next, x)).length;
   const hands = byHand === 0 ? "" : byHand === ids.length ? ", all of them placed by hand" : `, ${byHand} of them placed by hand`;
   return { ok: true, doc: next, entity: `feature:${id}`, words: `${capital(lineWords(next, { owner: "feature", id }))} is drawn${line.curve ? " as a curve" : ""} through ${count(ids.length, "point", "points")}${hands}.` };
@@ -732,7 +879,9 @@ export function addLot(doc: SurveyDocument, hand: Hand, places: readonly Place[]
   if (new Set(ids).size < ids.length) return no("A lot's corners are each a different point: one is there twice.");
   const id = `lot-${hand.mint().replace(/-/g, "").slice(0, 12)}`;
   d.lots = [...d.lots, { id, label: label.trim().slice(0, 40), sup: "", points: ids, note: "" }];
-  const { doc: next } = settled(d, hand);
+  const s = settled(doc, d, hand);
+  if (!s.ok) return s;
+  const next = s.doc;
   const byHand = ids.filter((x) => isDrawn(next, x)).length;
   return { ok: true, doc: next, entity: `lot:${id}`, words: `A lot is drawn with ${ids.length} corners${byHand > 0 ? `, ${byHand === ids.length ? "all" : byHand} of them placed by hand` : ""}.${label.trim() ? "" : " Give it its label: the plan can't be exported without one."}` };
 }
@@ -744,6 +893,7 @@ export function addPoint(doc: SurveyDocument, hand: Hand, at: { e: number; n: nu
     const bad = nameProblem(doc, hand.points, name);
     if (bad) return no(bad);
   }
+  if (!onGrid(at)) return no(TOO_FAR);
   const d = structuredClone(doc);
   const p = addDrawn(d, hand, at, { own: true, ...(name?.trim() ? { name: name.trim() } : {}) });
   if (!p) return no(FULL);
@@ -806,7 +956,8 @@ export function setDrawnAt(doc: SurveyDocument, id: string, at: { e: number; n: 
   if (!p) return no("A surveyed point isn't moved here: correct it on the Points step, where the reason is kept.");
   if (linesAt(doc, id).some((l) => lineOf(doc, l)!.locked)) return no("A line through it is on a locked layer: unlock it on the Layers tab first.");
   const to = { e: mm(at.e), n: mm(at.n) };
-  if (!Number.isFinite(to.e) || !Number.isFinite(to.n) || !drawnPointSchema.safeParse({ ...p, ...to }).success) return no("Give both coordinates in metres.");
+  if (!Number.isFinite(to.e) || !Number.isFinite(to.n)) return no("Give both coordinates in metres.");
+  if (!onGrid(to)) return no(TOO_FAR);
   const far = dist(p, to);
   if (far < NO_MOVE_M) return no("That's where it already is.");
   const users = linesAt(doc, id);
@@ -830,12 +981,15 @@ export function putBack(doc: SurveyDocument, hand: Hand, id: string): Edited {
     const n = line.list.length;
     if (line.list.some((x, k) => x === id && (line.list[k + 1] === of.id || line.list[k - 1] === of.id || (line.closed && ((k === 0 && line.list[n - 1] === of.id) || (k === n - 1 && line.list[0] === of.id)))))) return no(`${capital(lineWords(doc, l))} already runs through ${of.pointId} beside it: take ${p.name} off the line instead.`);
   }
+  const before = d.features.map((f) => [...f.points]);
   for (const l of users) {
     const line = lineOf(d, l)!;
     for (let k = 0; k < line.list.length; k++) if (line.list[k] === id) line.list[k] = of.id;
     touched(d, l);
   }
-  const swap = (x: string) => (x === id ? of.id : x);
+  const squares: Moved["swaps"] = new Map();
+  squaresFollow(d, hand, id, of.id, before, squares);
+  const swap = (x: string) => (x === id ? of.id : squares.get(x)?.all ? squares.get(x)!.to : x);
   for (const a of d.adjoining) [a.from, a.to] = [swap(a.from), swap(a.to)];
   for (const x of d.dimensions ?? []) [x.from, x.to] = [swap(x.from), swap(x.to)];
   if (d.dimensions) d.dimensions = d.dimensions.filter((x) => x.from !== x.to);
@@ -844,11 +998,16 @@ export function putBack(doc: SurveyDocument, hand: Hand, id: string): Edited {
   for (const t of d.texts ?? []) [t.at, t.along] = [swap(t.at), t.along ? swap(t.along) : undefined];
   for (const t of d.texts ?? []) if (t.along === undefined || t.along === t.at) delete t.along;
   d.constructed = (d.constructed ?? []).map((c) => (c.kind === "strip" && c.next === id ? { ...c, next: of.id } : c.kind === "drawn" && c.id === id ? (({ own: _, ...rest }) => (void _, rest))(c) : c));
-  const { doc: next, cornerNote } = settled(d, hand);
+  const s = settled(doc, d, hand);
+  if (!s.ok) return s;
+  const { doc: next, cornerNote } = s;
   return { ok: true, doc: next, words: `Point ${of.pointId} is used again, where it was surveyed.${cornerNote}` };
 }
 
 // ---- Taking off -------------------------------------------------------------------------------------------------------------------------------
+
+/** A finished edit, or why it couldn't be settled. */
+const gives = (s: ReturnType<typeof settled>, words: string): Edited => (s.ok ? { ok: true, doc: s.doc, words: `${words}${s.cornerNote}` } : s);
 
 /** Said when a line that ran through surveyed points goes: the points don't. */
 const keeps = (hand: Hand, ids: readonly string[]): string => (hand.points.some((p) => ids.includes(p.id)) ? " The survey keeps its points." : "");
@@ -875,7 +1034,7 @@ export function removeEntity(doc: SurveyDocument, hand: Hand, entity: string): E
     d.features = d.features.filter((x) => x.id !== id);
     gone(entity);
     const lost = dropLoose(d, f.points);
-    return { ok: true, doc: settled(d, hand).doc, words: `${capital(name)} is removed.${lost}${keeps(hand, f.points)}` };
+    return gives(settled(doc, d, hand), `${capital(name)} is removed.${lost}${keeps(hand, f.points)}`);
   }
   if (kind === "lot" || kind === "lot-extent" || kind === "leg") {
     const l = d.lots.find((x) => x.id === id);
@@ -889,7 +1048,7 @@ export function removeEntity(doc: SurveyDocument, hand: Hand, entity: string): E
     delete d.labelOffsets[`lot-extent:${id}`];
     const without = withoutOrphanStrips(d);
     const lost = dropLoose(without, l.points);
-    return { ok: true, doc: settled(without, hand).doc, words: `${capital(name)} is removed, with the words beside its sides.${lost}${keeps(hand, l.points)}` };
+    return gives(settled(doc, without, hand), `${capital(name)} is removed, with the words beside its sides.${lost}${keeps(hand, l.points)}`);
   }
   if (kind === "road") {
     const r = d.roads.find((x) => x.id === id);
@@ -898,7 +1057,7 @@ export function removeEntity(doc: SurveyDocument, hand: Hand, entity: string): E
     d.roads = d.roads.filter((x) => x.id !== id);
     gone(`road:${id}`);
     const lost = dropLoose(d, [...r.edgeA, ...r.edgeB]);
-    return { ok: true, doc: settled(d, hand).doc, words: `${r.name.trim() || "The road"} is removed.${lost}` };
+    return gives(settled(doc, d, hand), `${r.name.trim() || "The road"} is removed.${lost}`);
   }
   if (kind === "text") {
     const t = (d.texts ?? []).find((x) => x.id === id);
@@ -974,9 +1133,13 @@ function removePoint(doc: SurveyDocument, hand: Hand, id: string): Edited {
     if (d.symbols) d.symbols = d.symbols.filter((s) => s.point !== id);
     if (d.symbols?.length === 0) delete d.symbols;
     if (d.placedSymbols) d.placedSymbols = { ...d.placedSymbols, items: d.placedSymbols.items.map((s) => ("point" in s.at && s.at.point === id ? { ...s, at: { e: p.e, n: p.n } } : s)) };
+    restripped(d);
     if (d.constructed) d.constructed = d.constructed.filter((c) => c.id !== id);
     delete d.labelOffsets[`pt:${id}`];
-    next = settled(d, hand).doc;
+    // Strips' corners first, so none is worked out from the point that goes.
+    const s = settled(doc, d, hand);
+    if (!s.ok) return s;
+    next = s.doc;
   }
   const from = users.length > 0 ? ` off ${users.length > 4 ? `${users.length} lines` : andList([...new Set(users.map((l) => lineWords(doc, l)))])}` : " off the plan";
   return { ok: true, doc: next, words: `${byHand ? p.pointId : `Point ${p.pointId}`} is taken${from}.${byHand ? "" : " The survey keeps the point."}` };

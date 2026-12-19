@@ -5,7 +5,7 @@
  *
  * And what an edit did, in words: each lot whose area changed, by how much.
  */
-import { drawnByHand, withConstructed, type DrawnPoint } from "./construct";
+import { drawnByHand, recipeInputs, withConstructed, type DrawnPoint } from "./construct";
 import { lotName, type SurveyDocument } from "./document";
 import { computeLots } from "./lots";
 import type { SurveyPoint } from "./parcel";
@@ -48,8 +48,10 @@ export function drawnFindings(doc: SurveyDocument, points: readonly SurveyPoint[
   const out: Finding[] = [];
   const kept = new Set(doc.kept);
   const onLots = new Set<string>();
+  // A reservation strip's corner is worked out from the side beside it: a drawn point at that side's end moves the lot as much as one of its own.
+  const strip = new Map((doc.constructed ?? []).flatMap((c) => (c.kind === "strip" ? [[c.id, recipeInputs(c)] as const] : [])));
   for (const lot of doc.lots) {
-    const corners = [...new Set(lot.points)].flatMap((id) => made.get(id) ?? []);
+    const corners = [...new Set(lot.points.flatMap((id) => [id, ...(strip.get(id) ?? [])]))].flatMap((id) => made.get(id) ?? []);
     if (corners.length === 0) continue;
     for (const c of corners) onLots.add(c.id);
     const name = `Lot ${lotName(lot) || "without a label"}`;

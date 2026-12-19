@@ -44,6 +44,8 @@ export interface DrawingInput {
   /** Screen pixels per metre on the ground at this zoom. */
   pxPerMetre: number;
   readOnly: boolean;
+  /** How many times the plan was taken back or put forward: what was picked before one is picked again after it. */
+  turns: number;
   selected: string | null;
   picked: readonly string[];
   toSheet: (x: number, y: number) => [number, number];
@@ -63,7 +65,10 @@ export function useDrawing(o: DrawingInput) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [styles, setStyles] = useState<{ line: LineStyle; outline: LineStyle }>({ line: { layer: "WALLS", code: "MW" }, outline: { layer: "BUILDINGS", code: "P" } });
   const [words, setWords] = useState("");
-  const [part, setPart] = useState<Part | null>(null);
+  // The corner or the side picked, and how many undos had been made then: after another, its number may be a different corner's.
+  const [held, setHeld] = useState<{ part: Part | null; turns: number }>({ part: null, turns: 0 });
+  const part = held.turns === o.turns ? held.part : null;
+  const setPart = (p: Part | null) => setHeld({ part: p, turns: o.turns });
   const [aim] = useState(() => cell<Aim | null>(null));
   const [dragging] = useState(() => cell<Dragging | null>(null));
   const act = useRef<Act | null>(null);
@@ -319,6 +324,11 @@ export function useDrawing(o: DrawingInput) {
     }
     const all = o.picked.length > 1 ? o.picked : o.selected ? [o.selected] : [];
     if (all.length === 0) return;
+    // A corner or a side was picked, then the plan was taken back: Delete must not take the whole line for it.
+    if (held.part && held.turns !== o.turns && held.part.entity === o.selected) {
+      setPart(null);
+      return o.say("The plan changed under what you had picked, so nothing was deleted. Pick the corner or the side again, or press Delete again for the whole of it.");
+    }
     if (all.some((e) => /^(leg|lot-extent|road-width):/.test(e))) return o.say("That figure is worked out from the plan's points, so it isn't deleted. To delete the lot or the road, tap its line first.");
     if (o.commit(removeEntities(doc, hand(), all))) o.onRemoved();
   };
