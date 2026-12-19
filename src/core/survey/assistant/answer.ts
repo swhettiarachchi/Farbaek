@@ -15,6 +15,8 @@ import { autoDoubt, doubtContext } from "../exceptions";
 import { OPEN_STATES, STATE_WORDS, listGap, transferSentence, unlistedScans, type TransferReport } from "../oldplan/transfer";
 import type { Finding } from "../qc";
 import { toArp } from "../units";
+import { drawnCount } from "../drawn";
+import { changesAnswer, pickedAnswer, type Before } from "./look";
 import type { PlanOp } from "./ops";
 import type { StepId } from "./reader";
 import { cardinalWords, speakDigits } from "./spoken";
@@ -33,6 +35,8 @@ export interface AnswerInput {
   prints?: string | null;
   /** The version on the screen is the approved one. */
   approved?: boolean;
+  /** The plan as it was last saved, with what its checks said then (stage 365); null when nothing has changed since or it isn't known. */
+  before?: Before | null;
 }
 
 export interface Answer {
@@ -89,6 +93,8 @@ const KEY_FIELDS: [keyof SurveyDocument["sheet"], string][] = [
 
 export function answer(op: Extract<PlanOp, { kind: "answer" }>, input: AnswerInput): Answer {
   const { doc, points } = input;
+  if (op.topic === "changes") return changesAnswer(input);
+  if (op.topic === "picked") return pickedAnswer(input, op.entity ?? null);
   // A lot running to a reservation strip's edge (stage 336) is measured there, as the plan draws it.
   const plan = computeLots(withConstructed(points, doc), doc.lots);
   const decimals = doc.settings.perchDecimals;
@@ -227,31 +233,34 @@ export function answer(op: Extract<PlanOp, { kind: "answer" }>, input: AnswerInp
     case "points": {
       const used = usedPointIds(doc);
       const onPlan = points.filter((p) => used.has(p.id)).length;
+      const byHand = drawnCount(doc);
       const found = input.findings.filter(aboutPoints);
       const rows: [string, string][] = [
         ["Surveyed points", String(points.length)],
         ["Drawn through", String(onPlan)],
+        ...(byHand > 0 ? [["Drawn by hand, not surveyed", String(byHand)] as [string, string]] : []),
       ];
       for (const f of found.slice(0, 8)) rows.push([stops(f, "export") ? "Stops printing" : stops(f, "approval") ? "Stops approval" : "To look at", f.message]);
       const more = found.length > 8 ? ` And ${found.length - 8} more on the Check step.` : "";
       return {
         title: "The points",
         rows,
-        note: `${found.length === 0 ? "The checks find nothing wrong with the points: none out of range, none doubled, every corner the plan uses is there." : `The checks found ${things(found.length, "thing", "things")} about the points.${more}`} A surveyed point is the survey's record, so the assistant never moves one. One that is wrong is corrected on the Points step, where the reason is kept beside the surveyed value.`,
+        note: `${found.length === 0 ? "The checks find nothing wrong with the points: none out of range, none doubled, every corner the plan uses is there." : `The checks found ${things(found.length, "thing", "things")} about the points.${more}`} A surveyed point is the survey's record, so the assistant never moves one. One that is wrong is corrected on the Points step, where the reason is kept beside the surveyed value. To look into one point, pick it on the sheet and ask about it.`,
         speak: found.length === 0 ? "The checks find nothing wrong with the points." : `The checks found ${found.length === 1 ? "one thing" : `${cardinalWords(Math.min(found.length, 999))} things`} about the points; ${found.length === 1 ? "it's" : "they're"} on the screen.`,
         go: { step: "points", label: "Open the Points step" },
       };
     }
     case "dimensions": {
       const face = doc.settings.faceDimensions;
+      const byHand = drawnCount(doc);
       return {
         title: "The dimensions",
         rows: [
           ["Bearings and distances", face ? "On the face of the plan" : "Not on the face of the plan"],
-          ["Worked out from", `${points.length} surveyed ${points.length === 1 ? "point" : "points"}`],
+          ["Worked out from", `${points.length} surveyed ${points.length === 1 ? "point" : "points"}${byHand > 0 ? `, and ${byHand} drawn by hand` : ""}`],
         ],
-        note: "Every bearing, distance and area on the sheet is worked out from the surveyed points each time the plan is drawn, so a figure can't drift from its points and there is nothing to correct on the figure itself. If one is wrong, a point under it is: correct that on the Points step, with the reason kept, and every figure that uses it follows.",
-        speak: "Every figure on the sheet is worked out from the surveyed points each time the plan is drawn.",
+        note: "Every bearing, distance and area on the sheet is worked out from its points each time the plan is drawn, so a figure can't drift from its points and there is nothing to correct on the figure itself. If one is wrong, a point under it is: correct a surveyed point on the Points step, with the reason kept, or a drawn one on the sheet, and every figure that uses it follows.",
+        speak: "Every figure on the sheet is worked out from its points each time the plan is drawn.",
         go: { step: "points", label: "Open the Points step" },
       };
     }

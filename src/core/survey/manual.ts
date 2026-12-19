@@ -79,7 +79,7 @@ export function lineOf(doc: SurveyDocument, ref: LineRef): Line | null {
 }
 
 /** Every line of the plan. */
-function allLines(doc: SurveyDocument): LineRef[] {
+export function allLines(doc: SurveyDocument): LineRef[] {
   return [
     ...doc.lots.map((l): LineRef => ({ owner: "lot", id: l.id })),
     ...doc.features.map((f): LineRef => ({ owner: "feature", id: f.id })),

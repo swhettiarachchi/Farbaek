@@ -586,6 +586,14 @@ export function checkTurn(input: CheckInput): CheckedTurn {
         return dropped.push({ what: "Removing it", why: "That isn't on the plan, or can't be removed." }), null;
       }
       case "answer": {
+        if (op.topic === "picked") {
+          // A point by its number, drawn ones too, then anything else the words name, then what's picked on the sheet.
+          const named = /^(?:P:|point |corner |no\.? ?)?([A-Za-z]{0,3}\d[A-Za-z0-9]*'{0,2})$/i.exec(op.target.trim())?.[1]?.toLowerCase();
+          const at = named ? (points.find((p) => p.pointId.toLowerCase() === named)?.id ?? (doc.constructed ?? []).flatMap((c) => (c.kind !== "square" && c.name.toLowerCase() === named ? [c.id] : []))[0]) : undefined;
+          const entity = at ? `pt:${at}` : op.target.trim() ? entityOf(op.target) : (input.selection[0] ?? null);
+          if (op.target.trim() && !entity) return dropped.push({ what: "Looking at it", why: `"${op.target.trim()}" isn't on the plan. Pick it on the sheet, then ask again.` }), null;
+          return { kind: "answer", topic: "picked", lotId: null, quote: "", ...(entity ? { entity } : {}) };
+        }
         const lot = op.target ? lotOf(op.target) : null;
         return { kind: "answer", topic: op.topic, lotId: lot?.id ?? null, quote: "" };
       }

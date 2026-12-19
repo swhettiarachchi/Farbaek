@@ -137,6 +137,11 @@ Read-backs go the other way: digit by digit, "decimal" for the point, degrees, m
   - **"Correct the dimensions."** Where the dimensions come from: worked out from the points every time the sheet is drawn, never typed.
   - **"Check everything."** The checks, with what they can't know.
   - **"Generate my plan." / "Regenerate it."** The sheet is drawn from the points and details whenever one changes; it lists what the plan still needs.
+- **After changes by hand** ([`look.ts`](../../src/core/survey/assistant/look.ts), stage 365, [ADR 0373](../adr/0373-a-plan-edited-by-hand.md)):
+  - **"Check my changes." / "Did I break anything?"** What changed since the plan was saved, in words; the checks that came up with it; and words with a measure typed beside a side that moved.
+  - **"What's wrong with this point?" / "Check point 12."** Its coordinates, what uses it, and what the rules doubt about it with the reason for each. Nothing found isn't said to prove it right.
+  - **"What are the dimensions of this boundary?"** Each side from its points, and which ends are drawn by hand.
+  - It brings changes up by itself only when a check came up with them.
 - **What a change did** (`aftermath`): after a change, one sentence saying which checks that stop printing or approval it settled or raised, and what still stands.
 - **What it brings up** (`whatNext`): at most three things, each a fact from the plan with a press: no points, no lots, lines of the old plan not settled, checks that stop printing, things waiting before approval, an empty date. One put away comes back only when its count changes.
 - **What the model is told:** the plan as before, the last instructions with their outcomes (this visit's and, while this visit is young, the project's earlier ones: the surveyor's words and an outcome, never a reply), and three counts (lines of the old plan waiting, checks that stop printing, checks that stop approval). Never a finding's words or a line of the old plan.

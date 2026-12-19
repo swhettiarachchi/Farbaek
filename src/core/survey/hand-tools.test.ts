@@ -2,10 +2,10 @@
 import { describe, expect, it } from "vitest";
 import { commonCodes } from "./codes";
 import { emptyDocument, surveyDocumentSchema, type SurveyDocument } from "./document";
-import { addPlace, canFinish, changedPieces, dimensionOffset, draftLines, DRAW_TOOLS, finishDraft, moveShape, nearestSide, refKey, refsOf, sidesOf, sideWords, TOOL_KEYS, toolWords, usesOf, type Draft, type DrawTool, type Put } from "./hand-tools";
+import { addPlace, canFinish, changedPieces, dimensionOffset, draftLines, DRAW_TOOLS, finishDraft, lineStyles, moveShape, nearestSide, refKey, refsOf, sidesOf, sideWords, snapMove, TOOL_KEYS, toolWords, usesOf, type Draft, type DrawTool, type Put } from "./hand-tools";
 import type { Edited, Hand } from "./manual";
 import type { SurveyPoint } from "./parcel";
-import { snapSegments } from "./snap";
+import { snapPoints, snapSegments, SNAP_DEFAULTS } from "./snap";
 import type { SheetPage, Viewport } from "./sheet/scene";
 import { entitiesAt } from "./sheet/entities";
 import { sameGround, sheetPoint, type View } from "./sheet/view-math";
@@ -104,11 +104,39 @@ describe("what is drawn on the way", () => {
     expect(draftLines(give("rectangle", free(0, 0), free(5, 0)).draft, { e: 1002, n: 2003 }).coming[0]).toEqual([{ e: 1005, n: 2000, name: "", how: "placed" }, { e: 1005, n: 2003 }, { e: 1000, n: 2003 }, { e: 1000, n: 2000, name: "", how: "placed" }]);
     expect(draftLines(give("curve", free(0, 0), free(5, 2)).draft, { e: 1010, n: 2000 }).coming[0]!.length).toBeGreaterThan(5);
     expect(draftLines(give("line", free(0, 0)).draft, null)).toEqual({ drawn: [], coming: [] });
+    // A dimension line is shown where it would stand: beside its points, on the pointer's side.
+    const dim: Draft = { tool: "dimension", places: [free(0, 0), free(10, 0)] };
+    expect(draftLines(dim, { e: 1004, n: 2003 }).coming).toEqual([[expect.objectContaining({ e: 1000, n: 2000 }), { e: 1000, n: 2003 }, { e: 1010, n: 2003 }, expect.objectContaining({ e: 1010, n: 2000 })]]);
+    expect(draftLines(dim, null)).toMatchObject({ drawn: [[{ e: 1000 }, { e: 1010 }]], coming: [] });
   });
 
   it("a side said as its length and bearing", () => {
     expect(sideWords({ e: 0, n: 0 }, { e: 3, n: 4 })).toBe("5.000 m at 036°52′12″");
     expect(sideWords({ e: 0, n: 0 }, { e: 0, n: 0 })).toBe("0.000 m");
+  });
+});
+
+describe("what a new line can be, and where a dragged one lands", () => {
+  it("the code list by what it means, the shape's own first, each on its layer, then the layers with no code", () => {
+    const lines = lineStyles(commonCodes(), "line");
+    expect(lines.find((x) => x.style.code === "MW")).toEqual({ key: "line:MW", words: "Masonry Wall (MW)", style: { layer: "WALLS", code: "MW" } });
+    expect(lines.find((x) => x.style.code === "WF")!.style.layer).toBe("FENCES");
+    expect(lineStyles(commonCodes(), "outline")[0]).toEqual({ key: "outline:P", words: "Permanent Building (P)", style: { layer: "BUILDINGS", code: "P" } });
+    expect(lines.at(-1)!.style.code).toBe("");
+    expect(new Set(lines.map((x) => x.key)).size).toBe(lines.length);
+    // A code that is only a mark is never offered as a line.
+    expect(lines.some((x) => x.style.code === "EP")).toBe(false);
+  });
+
+  it("a dragged line's own end lands on a point near it; with none near, the place it was held by lands", () => {
+    const input = { points: snapPoints(doc(), POINTS), segments: [], switches: SNAP_DEFAULTS };
+    const own = [{ e: 1003, n: 2003 }, { e: 1008, n: 2003 }];
+    // Held by its middle: its first end comes within half a metre of point 1 and goes onto it.
+    const r = snapMove(own, { e: 1005.5, n: 2003 }, { e: 1002.7, n: 2000.2 }, 0.5, input);
+    expect(r.snap).toMatchObject({ kind: "point", words: "Point 1" });
+    expect([r.dE, r.dN]).toEqual([-3, -3]);
+    const open = snapMove(own, { e: 1005.5, n: 2003 }, { e: 1007, n: 2009 }, 0.5, input);
+    expect([open.dE, open.dN]).toEqual([1.5, 6]);
   });
 });
 

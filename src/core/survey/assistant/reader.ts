@@ -458,6 +458,23 @@ function readOne(original: string): ReadResult {
   // Whether it can be printed.
   if (/^(?:is (?:it|the plan|this plan) ready (?:to print|for print(?:ing)?)|can i print(?: it| the plan| this)?|what (?:stops|blocks) (?:the )?print(?:ing)?|(?:make|get) (?:it|this plan|the plan|my plan) ready (?:to print|for print(?:ing)?)|ready (?:to print|for print(?:ing)?)|print check)$/.test(t))
     return out([{ op: "answer", topic: "print", target: "" }]);
+  // ---- Stage 365: after changes by hand, and the point or line picked on the sheet ----------------------------------------------------
+  // One point by its number, or whatever is picked: "check point 12", "what is wrong with this corner", "what are the dimensions of this line".
+  const THING = "(?:point|corner|line|side|boundary|wall|building|road|lot|shape|outline|one|item|selection)";
+  const PICKED_ONE = `(?:(?:this|that|the (?:selected|picked)|my (?:selected|picked)) (?:(?:new|drawn|surveyed) )?${THING}|the selection|what i(?:'ve| have)? (?:picked|selected))`;
+  const pickedOne = new RegExp(
+    `^(?:(?:check|investigate|inspect|explain|look at|look into|tell me about|show(?: me)? the (?:details|figures|measurements|dimensions) of|what(?:'s| is)(?: wrong with| the matter with)?|is there (?:anything|something) wrong with|find (?:the (?:problem|error|mistake) with|what(?:'s| is) wrong with)|(?:what(?:'s| are| is)|calculate|work out|give me) the (?:dimensions?|measurements?|lengths?|distances?|bearings?|bearings? and distances?|coordinates|sides) of|how long is) ${PICKED_ONE}|(?:is|are) ${PICKED_ONE} (?:right|correct|ok|okay|accurate|wrong|incorrect)|${PICKED_ONE} (?:is|looks) (?:wrong|incorrect))$`,
+  );
+  if (pickedOne.test(t)) return out([{ op: "answer", topic: "picked", target: "" }]);
+  const onePoint = /^(?:(?:check|investigate|inspect|explain|look at|look into|tell me about|what(?:'s| is)(?: wrong with| the matter with)|is there (?:anything|something) wrong with|what(?:'s| are) the coordinates of) (?:point|corner) ([a-z]{0,3}\d[a-z0-9]*)|is (?:point|corner) ([a-z]{0,3}\d[a-z0-9]*) (?:right|correct|ok|okay|accurate|wrong|incorrect)|(?:point|corner) ([a-z]{0,3}\d[a-z0-9]*) (?:is|looks) (?:wrong|incorrect))$/.exec(t);
+  if (onePoint) return out([{ op: "answer", topic: "picked", target: asSaid(original, (onePoint[1] ?? onePoint[2] ?? onePoint[3])!) }]);
+  // What was changed by hand since the plan was saved, and what came up with it.
+  if (
+    /^(?:(?:check|review|verify|show|list|look at|go through)(?: me)? (?:my|the|all my|all the|these|what) (?:last |latest |recent |manual |hand )?(?:changes?|edits?)(?: (?:i made|i(?:'ve| have) made|to the plan|by hand|again))?|what (?:did i|have i) (?:change|changed|edit|edited|move|moved)(?: (?:on|in) (?:the|this|my) plan)?|what(?:'s| is| has)? changed(?: (?:on|in) (?:the|this|my) plan)?(?: since (?:i saved|the last (?:save|version)|it was saved))?|did (?:i|my (?:changes?|edits?)) (?:break|affect|upset) anything(?: else)?|(?:check|see|tell me) (?:whether|if) (?:any |the |other )?(?:related |other )*(?:measurements|dimensions|figures|lines|things) (?:need|needs|must be|have to be|need to be) (?:updat(?:ing|ed)|chang(?:ing|ed))|does anything (?:else )?need (?:updating|to be updated)|(?:check|find|show)(?: me)? (?:the |any |all )?inconsistenc(?:y|ies)(?: (?:after|from|in) (?:my|the) (?:changes?|edits?|plan))?|check (?:the plan|it|everything)(?: again)? after my (?:changes?|edits?))$/.test(
+      t,
+    )
+  )
+    return out([{ op: "answer", topic: "changes", target: "" }]);
   // The points. The assistant says what the checks find; it never moves one.
   if (
     /^(?:check (?:the |all (?:the )?|my )?points|are (?:the |all (?:the )?|my )?points (?:right|correct|accurate|ok|okay|placed (?:right|correctly|accurately))|(?:any|are there any) (?:problems|errors|issues) with (?:the |my )?points|what(?:'s| is) wrong with (?:the |my )?points|(?:some|the) points are (?:wrong|incorrect)(?: (?:please )?(?:identify|find|fix|correct)(?: and (?:correct|fix))? them)?|i (?:need|want) (?:all )?(?:the |my )?points(?: (?:in|on) (?:my |the )?(?:survey )?plan)? to be (?:placed |plotted |drawn )?(?:accurately|correctly|right|accurate|correct))$/.test(

@@ -12,6 +12,7 @@ import {
 import { useId, useState } from "react";
 import { formatDms, formatQuadrant, toDms } from "@/core/survey/angles";
 import { curveOfLeg } from "@/core/survey/lotcurves";
+import { withConstructed } from "@/core/survey/construct";
 import { onWell } from "@/core/survey/clitch";
 import { CODE_MAX, adoptCode, codeHints, type UnknownCode } from "@/core/survey/codehints";
 import { CODE_KINDS, LINE_STYLES, commonCodes, dsrCodes, type CodeKind, type LineStyle } from "@/core/survey/codes";
@@ -41,8 +42,10 @@ export interface SurveyorOption {
   contact: string;
 }
 
-export function describeSelection(entity: string | null, plan: ReturnType<typeof buildPlan>, points: SurveyPoint[], doc: SurveyDocument): { title: string; rows: [string, string][]; note?: string } | null {
+export function describeSelection(entity: string | null, plan: ReturnType<typeof buildPlan>, surveyed: readonly SurveyPoint[], doc: SurveyDocument): { title: string; rows: [string, string][]; note?: string } | null {
   if (!entity) return null;
+  // Points worked out from others and drawn by hand are points of the plan too (stage 365), by their names.
+  const points = withConstructed(surveyed, doc);
   // A symbol placed from the library (stage 346): its own editor shows the rest.
   if (entity.startsWith("sym:")) {
     const s = doc.placedSymbols?.items.find((x) => x.id === entity.slice(4));
@@ -81,13 +84,25 @@ export function describeSelection(entity: string | null, plan: ReturnType<typeof
         ["Quadrant", leg.bearing === null ? "None" : formatQuadrant(leg.bearing, 1)],
         ["Distance", `${fmt(leg.distance, 4)} m`],
       ],
-      note: "Computed from the two points' coordinates. To change it, import corrected points.",
+      note: "Worked out from the two points' coordinates. Type a new length or bearing below and its end moves to match; a surveyed point stays where it was measured.",
     };
   }
   if (entity.startsWith("pt:") || entity.startsWith("mark:")) {
     const id = entity.slice(entity.indexOf(":") + 1);
     const pt = points.find((x) => x.id === id);
     if (!pt) return null;
+    // Not surveyed: only its place and its name, and what kind of point it is.
+    const made = (doc.constructed ?? []).find((c) => c.id === id);
+    if (made)
+      return {
+        title: `Point ${pt.pointId}`,
+        rows: [
+          ["Easting", `${fmt(pt.e, 4)} m`],
+          ["Northing", `${fmt(pt.n, 4)} m`],
+          ["Surveyed", "No"],
+        ],
+        note: made.kind === "drawn" ? "Drawn by hand, so it stands where you put it. It has no code and no elevation." : "Worked out from surveyed points, so it moves only when they're corrected.",
+      };
     return {
       title: `Point ${pt.pointId}`,
       rows: [
@@ -96,7 +111,7 @@ export function describeSelection(entity: string | null, plan: ReturnType<typeof
         ["Elevation", pt.z === null ? "None" : `${fmt(pt.z, 3)} m`],
         ["Code", pt.code ?? "None"],
       ],
-      note: "Imported, so it never moves. Below: what it's drawn as, and words beside it. Its label can be dragged.",
+      note: "Surveyed, so it never moves: a line can be moved off it. Below: what uses it, what it's drawn as, and words beside it. Its label can be dragged.",
     };
   }
   if (entity.startsWith("lot:") || entity.startsWith("lot-extent:")) {
@@ -113,7 +128,7 @@ export function describeSelection(entity: string | null, plan: ReturnType<typeof
         ["Perimeter", `${fmt(p.perimeterM, 3)} m`],
         ["Corners", p.vertices.map((v) => v.pointId).join(", ")],
       ],
-      note: "Grid area by the coordinate method. Change its corners below, as surveyed point numbers: the area, the legs and the checks follow.",
+      note: "Grid area by the coordinate method, worked out again with every change to its corners.",
     };
   }
   if (entity.startsWith("road")) {
@@ -129,7 +144,7 @@ export function describeSelection(entity: string | null, plan: ReturnType<typeof
         ["Width", w ? `${fmt(w.minM, 3)} to ${fmt(w.maxM, 3)} m` : "Needs both edges"],
         ["Edges", `${a.map((p) => p.pointId).join(", ")} | ${b.map((p) => p.pointId).join(", ")}`],
       ],
-      note: "The width is measured square across from each edge's points, never typed.",
+      note: "The width is measured square across from each edge's points, never typed. Move an edge and it follows.",
     };
   }
   if (entity.startsWith("adjoining:")) {
@@ -168,7 +183,7 @@ export function describeSelection(entity: string | null, plan: ReturnType<typeof
     const f = doc.features.find((x) => `feature:${x.id}` === entity);
     if (!f) return null;
     const names = f.points.map((id) => points.find((x) => x.id === id)?.pointId ?? "?");
-    return { title: `${LAYER_NAMES[f.layer]} ${f.code}`.trim(), rows: [["Points", names.join(", ")], ["Shape", f.closed ? "Closed outline" : "Open line"]], note: "Change it below, or on the Lots step. Its points are always surveyed points." };
+    return { title: `${LAYER_NAMES[f.layer]} ${f.code}`.trim(), rows: [["Points", names.join(", ")], ["Shape", f.closed ? "Closed outline" : "Open line"]], note: "Drag it, its sides or its corners on the sheet, or change it below." };
   }
   return null;
 }

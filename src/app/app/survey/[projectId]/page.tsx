@@ -48,7 +48,7 @@ import { DrawFromPoints } from "@/components/survey/draw-from-points";
 import { NeedsYou } from "@/components/survey/needs-you";
 import { AddToPlan } from "@/components/survey/add-to-plan";
 import { AssistantProvider } from "@/components/survey/assistant/assistant-context";
-import { PlanEditor } from "@/components/survey/plan-editor";
+import { PlanEditorHost } from "@/components/survey/plan-editor-host";
 import { JobProgress, showJob } from "@/components/survey/job-progress";
 import { ModeChoice } from "@/components/survey/mode-choice";
 import { StepNav } from "@/components/survey/step-nav";
@@ -492,8 +492,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
 
       {step === "plan" ? (
         <AssistantProvider earlier={assistHistory} serverDay={now.toISOString().slice(0, 10)}>
-        <PlanEditor
-          key={focusPoint ? `${data.drawing.version}@${focusPoint}` : data.drawing.version}
+        <PlanEditorHost
           focusPoint={focusPoint}
           corrections={data.corrections}
           correctionNames={correctionNames}
@@ -508,6 +507,8 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
           approval={input.approval}
           approvedSurveyor={input.approval ? input.surveyor : null}
           readOnly={readOnly}
+          // The Sample and the demo have nobody's plan to spoil: their tools work on this screen, and nothing is saved.
+          tryHere={readOnly !== null && (sample || ctx.mode === "demo")}
           assistantAiOff={assistantAiOff}
           assistantAiCost={assistantCost}
         />

@@ -5,11 +5,13 @@
  */
 import { bearingFromDeltas, formatDms, toDms } from "./angles";
 import { circleThrough, densify, type ArcRun } from "./arcs";
+import type { CodeEntry } from "./codes";
 import type { DrawingFeature, SurveyDocument } from "./document";
 import type { Point } from "./geometry";
 import { addDimension, addLine, addLot, addPoint, addWords, legCount, legEnds, lineOf, lineWords, linesAt, moveLine, placesOf, rectangleOn, LINE_POINTS_MAX, type Edited, type Hand, type LineRef, type Place } from "./manual";
 import type { SurveyPoint } from "./parcel";
-import type { SnapSegment } from "./snap";
+import { kindOfEntry, LAYER_OF } from "./sketchintel/classify";
+import { snapTo, type Snap, type SnapInput, type SnapSegment } from "./snap";
 
 export const DRAW_TOOLS = ["line", "outline", "rectangle", "curve", "lot", "point", "text", "dimension", "measure"] as const;
 export type DrawTool = (typeof DRAW_TOOLS)[number];
@@ -160,12 +162,51 @@ export function draftLines(d: Draft, next: Point | null): { drawn: Point[][]; co
     if (three && circleThrough(three[0]!, three[1]!, three[2]!)) return { drawn: [], coming: [densify(three, [{ from: 0, to: 2 }], 0.01)] };
     return { drawn: [], coming: [three ?? at.slice(0, 2)] };
   }
-  if (d.tool === "dimension" && at.length === 2) return { drawn: [[at[0]!, at[1]!]], coming: [] };
+  if (d.tool === "dimension" && at.length === 2) {
+    // Where the dimension line would stand beside its two points, with the line out to it from each.
+    const [a, b] = [at[0]!, at[1]!];
+    const len = Math.hypot(b.e - a.e, b.n - a.n);
+    if (!next || len < SAME_M) return { drawn: [[a, b]], coming: [] };
+    const off = ((next.e - a.e) * -(b.n - a.n) + (next.n - a.n) * (b.e - a.e)) / len;
+    const out = (p: Point): Point => ({ e: p.e - ((b.n - a.n) / len) * off, n: p.n + ((b.e - a.e) / len) * off });
+    return { drawn: [], coming: [[a, out(a), out(b), b]] };
+  }
   if (d.tool === "point" || d.tool === "text") return { drawn: [], coming: [] };
   const coming: Point[][] = last && next ? [[last, next]] : [];
   // The side that would close it, so the shape is seen before it's finished.
   if ((d.tool === "outline" || d.tool === "lot") && at.length >= 2) coming.push([next ?? last!, at[0]!]);
   return { drawn: at.length > 1 ? [at] : [], coming };
+}
+
+/** What a new line can be, for the choice beside the tool: the code list's lines and outlines by what they mean, then the plain layers. */
+export function lineStyles(codes: readonly CodeEntry[], shape: "line" | "outline"): { key: string; words: string; style: LineStyle }[] {
+  const listed = codes
+    .filter((c) => c.kind === "line" || c.kind === "outline")
+    .map((c) => ({ kind: c.kind, key: `${c.kind}:${c.code}`, words: `${c.meaning} (${c.code})`, style: { layer: LAYER_OF[kindOfEntry(c)], code: c.code } }));
+  // What fits the shape being drawn comes first: a building's outline for an outline, a wall or a fence for a line.
+  const first = listed.filter((x) => x.kind === shape);
+  const plain = (Object.keys(PLAIN) as LineStyle["layer"][]).map((layer) => ({ key: `plain:${layer}`, words: `${PLAIN[layer]}, no code`, style: { layer, code: "" } }));
+  return [...first, ...listed.filter((x) => x.kind !== shape), ...plain].map(({ key, words, style }) => ({ key, words, style }));
+}
+const PLAIN: Record<LineStyle["layer"], string> = { WALLS: "A wall", FENCES: "A fence", DRAINS: "A drain", BUILDINGS: "A building", ROADS: "A road's edge", UTILITIES: "A pipe or a cable" };
+
+/**
+ * Where a whole line lands when it's dragged: one of its own points onto a point of the plan when one comes near enough, else the place it was
+ * taken hold of, as any press lands. `own` are its points before the move and `held` where it was taken hold of.
+ */
+export function snapMove(own: readonly Point[], held: Point, at: Point, reach: number, input: SnapInput): { dE: number; dN: number; snap: Snap } {
+  const [dE, dN] = [at.e - held.e, at.n - held.n];
+  let best: { d: number; own: Point; snap: Snap } | null = null;
+  if (input.switches.points)
+    for (const p of own.slice(0, 60)) {
+      const to = { e: p.e + dE, n: p.n + dN };
+      const s = snapTo(to, reach, { ...input, from: null, before: null, first: null, switches: { points: true, lines: false, square: false, grid: null } });
+      const d = Math.hypot(s.e - to.e, s.n - to.n);
+      if (s.kind === "point" && (!best || d < best.d)) best = { d, own: p, snap: s };
+    }
+  if (best) return { dE: best.snap.e - best.own.e, dN: best.snap.n - best.own.n, snap: best.snap };
+  const snap = snapTo(at, reach, input);
+  return { dE: snap.e - held.e, dN: snap.n - held.n, snap };
 }
 
 /** A side in words: its length and its bearing from grid north. */
@@ -256,10 +297,10 @@ export function changedPieces(before: readonly SnapSegment[], after: readonly Sn
   return after.flatMap((s) => (was.has(key(s)) ? [] : [[s.a, s.b] as [Point, Point]]));
 }
 
-/** The side of a line nearest a place on the ground, when it comes within `reach` metres; a curve's sides by their chords. */
-export function nearestSide(doc: SurveyDocument, points: readonly SurveyPoint[], refs: readonly LineRef[], at: Point, reach: number): { ref: LineRef; leg: number } | null {
+/** The side of a line nearest a place on the ground, and where on it, when it comes within `reach` metres; a curve's sides by their chords. */
+export function nearestSide(doc: SurveyDocument, points: readonly SurveyPoint[], refs: readonly LineRef[], at: Point, reach: number): { ref: LineRef; leg: number; foot: Point } | null {
   const all = placesOf(doc, points);
-  let best: { ref: LineRef; leg: number } | null = null;
+  let best: { ref: LineRef; leg: number; foot: Point } | null = null;
   let near = reach;
   for (const ref of refs) {
     const line = lineOf(doc, ref);
@@ -270,8 +311,9 @@ export function nearestSide(doc: SurveyDocument, points: readonly SurveyPoint[],
       const [dx, dy] = [b.e - a.e, b.n - a.n];
       const len2 = dx * dx + dy * dy;
       const t = len2 === 0 ? 0 : Math.min(1, Math.max(0, ((at.e - a.e) * dx + (at.n - a.n) * dy) / len2));
-      const d = Math.hypot(a.e + dx * t - at.e, a.n + dy * t - at.n);
-      if (d <= near) [near, best] = [d, { ref, leg }];
+      const foot = { e: a.e + dx * t, n: a.n + dy * t };
+      const d = Math.hypot(foot.e - at.e, foot.n - at.n);
+      if (d <= near) [near, best] = [d, { ref, leg, foot }];
     }
   }
   return best;

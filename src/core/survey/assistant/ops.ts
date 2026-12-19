@@ -26,9 +26,10 @@ export const TODAY_FIELDS = ["planDate", "surveyDate", "partitionDate"] as const
 /**
  * What the assistant answers from the plan. `old_plan`, `print`, `points` and `dimensions` came with stage 363: whether everything on
  * the old plan is on the new one, whether the plan can be printed, what the checks say of the points, and where the sheet's figures
- * come from.
+ * come from. `changes` and `picked` came with stage 365: what was changed by hand since the plan was saved and what came up with it,
+ * and the point or line picked on the sheet.
  */
-export const ANSWER_TOPICS = ["total_area", "lot_area", "perimeter", "checks", "missing", "always_printed", "scale", "old_plan", "print", "points", "dimensions"] as const;
+export const ANSWER_TOPICS = ["total_area", "lot_area", "perimeter", "checks", "missing", "always_printed", "scale", "old_plan", "print", "points", "dimensions", "changes", "picked"] as const;
 
 /** Points named in the words ("points 1 to 5"), picked on the sheet ("these points"), or none. */
 const PointQuote = z.object({ from: z.enum(["words", "selection", "none"]), quote: z.string() });
@@ -112,7 +113,7 @@ export type PlanOp = { quote: string } & (
   | { kind: "note_add"; text: string }
   | { kind: "remove"; target: "lot" | "road" | "adjoining" | "feature"; id: string }
   | { kind: "remove"; target: "note"; index: number }
-  | { kind: "answer"; topic: AnswerTopic; lotId: string | null }
+  | { kind: "answer"; topic: AnswerTopic; lotId: string | null; /** What "picked" is about (stage 365): what the words name, or what is picked on the sheet. */ entity?: string }
   | { kind: "divide"; lotId: string; by: "area" | "width"; count: number | null; values: number[]; unit: "perch" | "m2" | "m" | "ft"; lines: "square" | "parallel" | "through" | null; leg: number | null }
   | { kind: "measure"; mode: "bearings"; rows: { from: string; to: string; bearing: string; distance: string; code: string }[] }
   | { kind: "measure"; mode: "coordinates"; rows: { point: string; n: string; e: string; z: string; code: string }[] }

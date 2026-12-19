@@ -43,6 +43,8 @@ export function readyMessages({ doc, oldPlan, approved, readOnly }: ReadyInput):
     ...(doc.lots.length > 1 ? [send("What are the lot areas?", "what are the lot areas")] : []),
     send("Check the points", NEXT_WORDS.points),
     send("What do the checks say?", "what do the checks say"),
+    ...(readOnly ? [] : [send("Check my changes", NEXT_WORDS.changes)]),
+    send("Look into what I picked", "check the selected point"),
   ];
   const sheet: ReadyMessage[] = [
     send("Show the whole sheet", "show the whole sheet"),
