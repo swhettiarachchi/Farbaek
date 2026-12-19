@@ -550,6 +550,8 @@ export const surveyDocumentSchema = z.object({
         .optional(),
       /** The surveyor's own word that they compared with the paper what no list holds. */
       byHand: z.literal(true).optional(),
+      /** Scans whose import was taken back (stage 366, take-back.ts): by name and when, so the plan says it was read from them once. */
+      takenBack: z.array(z.strictObject({ sha256: z.string().regex(/^[0-9a-f]{64}$/), name: text(200), at: text(40) })).min(1).max(READ_SOURCES_MAX).optional(),
     })
     .optional(),
   /** How the crew writes line codes (grammar.ts, ADR 0243). Left out of the approval hash while Farbaek's, so earlier approvals stand. */

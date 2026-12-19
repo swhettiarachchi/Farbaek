@@ -139,3 +139,5 @@ export const startKey = (orgId: string, userId: string) => `start:${orgId}:${use
 export const sketchesKey = (orgId: string, userId: string, projectId: string) => `sketches:${orgId}:${userId}:${projectId}`;
 /** The key for one person's read of a description or an old plan waiting for their review in one project (stage 353, ADR 0356). */
 export const reviewKey = (orgId: string, userId: string, projectId: string) => `review:${orgId}:${userId}:${projectId}`;
+/** The key for one person's read of an old plan in the assistant of one project, with their choices on it (stage 366, ADR 0374). */
+export const importKey = (orgId: string, userId: string, projectId: string) => `import:${orgId}:${userId}:${projectId}`;

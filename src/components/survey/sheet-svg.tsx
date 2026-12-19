@@ -83,7 +83,8 @@ function symbolBoxes(items: readonly SceneItem[]): Map<string, { item: SceneItem
 function itemProps(item: SceneItem, props: ItemsProps, picked: ReadonlySet<string>) {
   const entity = item.entity;
   const selected = entity !== undefined && (entity === props.selected || picked.has(entity));
-  const marked = entity !== undefined && props.marks !== undefined && (props.marks.has(entity) || props.marks.has(entityGroup(entity)));
+  // Words of the title are marked by the field they come from (stage 366): one line of it, never the whole block.
+  const marked = props.marks !== undefined && ((entity !== undefined && (props.marks.has(entity) || props.marks.has(entityGroup(entity)))) || (item.kind === "text" && item.source !== undefined && props.marks.has(item.source)));
   return {
     "data-entity": entity,
     style: entity && (props.draggable?.(item) || (selected && props.grabs && item.kind === "path")) ? { cursor: "move" } : entity && props.onEntityPointerDown ? { cursor: "pointer" } : undefined,

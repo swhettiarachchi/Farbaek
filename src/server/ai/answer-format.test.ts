@@ -12,7 +12,7 @@ import { answerFormat, answerSchema, formSize } from "./answer-format";
  * before it ships, because Claude says only then whether it's too large, and a form it refuses fails every request that uses it.
  */
 const ACCEPTED: [string, z.ZodType, { objects: number; parts: number; lists: number; choices: number }][] = [
-  ["the assistant's answer", AssistWireSchema, { objects: 3, parts: 7, lists: 2, choices: 57 }],
+  ["the assistant's answer", AssistWireSchema, { objects: 3, parts: 7, lists: 2, choices: 58 }],
   ["a description's draft", BriefAnswerSchema, { objects: 6, parts: 27, lists: 9, choices: 28 }],
   ["an old plan's details", ReadAnswerSchema, { objects: 5, parts: 30, lists: 4, choices: 73 }],
   ["an old plan's figures", FiguresOutputSchema, { objects: 4, parts: 23, lists: 4, choices: 18 }],

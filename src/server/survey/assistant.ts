@@ -22,7 +22,8 @@ import { refundUsage, reserveMetered, resolveMetering, settleUsage, type AiUsage
 import { fail, requireContributor, type RpcResult, type WriteDeps, type WriteResult } from "@/server/workspace/use-cases";
 
 export const MANUAL_SURVEY_ASSIST = "Without AI the assistant still zooms, shows and hides layers, sets the paper and scale, moves labels and answers the area; the Lots and Plan steps have every other tool.";
-export const ASSIST_LIMITS = { words: 2_000, recent: 6 } as const;
+/** `reply` is the record's own limit (survey_assistant_turns, v96). */
+export const ASSIST_LIMITS = { words: 2_000, recent: 6, reply: 400 } as const;
 
 /** What one person may ask Survey Studio's free AI in a UTC day while it's tested (ADR 0212): instructions, drafts and photo reads. */
 export const SURVEY_AI_DAILY = { assist: 300, draft: 20, read: 20 } as const;
@@ -130,7 +131,7 @@ export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssista
   let checked: ReturnType<typeof checkTurn>;
   try {
     checked = checkTurn({ instruction: words, output: outcome.output, doc: input.document, points: input.points, selection: input.selection, refs: context.refs, inputMethod: input.inputMethod, ...(input.today ? { today: input.today } : {}) });
-    usable = checked.ops.length > 0 || checked.question !== null;
+    usable = checked.ops.length > 0 || checked.question !== null || checked.explain !== "";
   } catch {
     await refundUsage(deps, { orgId: input.orgId, entryId: reserved.value.entryId, usage: outcome.usage, reason: "failed" });
     return fail("AI_INCOMPLETE", FAILURES.INCOMPLETE);
@@ -148,7 +149,7 @@ export async function runAssistant(deps: Deps, source: ModelSource<SurveyAssista
       lang: input.lang,
       inputMethod: input.inputMethod,
       words,
-      reply: checked.say,
+      reply: (checked.explain || checked.say).slice(0, ASSIST_LIMITS.reply),
       operations: recordedOps(checked.ops),
       dropped: recordedDropped(checked.dropped),
       outcome: usable ? "suggested" : "failed",

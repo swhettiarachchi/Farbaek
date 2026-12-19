@@ -36,17 +36,20 @@ export interface KeptScanInfo {
 const megabytes = (bytes: number) => (bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1_000))} KB`);
 
 /**
- * The scan a detail was read from, with the part of the page marked. Shown only for a scan that was kept. A photo opens in place; a
- * PDF opens at its page in a new tab. The box is where the reader saw the words: a place to look, never a measurement.
+ * The scan a detail was read from, with the part of the page marked. Shown for a scan that was kept, or, in the assistant, for one sent
+ * on this visit (`local`: the surveyor's own file, on their own screen). A photo opens in place; a PDF opens at its page in a new tab.
+ * The box is where the reader saw the words: a place to look, never a measurement.
  */
-export function ScanSpot({ projectId, where, kept }: { projectId: string; where: Where; kept: boolean }) {
+export function ScanSpot({ projectId, where, kept, local, small = false }: { projectId: string; where: Where; kept: boolean; local?: string; small?: boolean }) {
   const [open, setOpen] = useState(false);
-  if (!where.source || !kept) return null;
-  const url = `/app/survey/${projectId}/read-source/${where.source.sha256}`;
+  if (!where.source || (!kept && !local)) return null;
+  const url = local ?? `/app/survey/${projectId}/read-source/${where.source.sha256}`;
+  const button = small ? buttonClasses("ghost", "sm", "w-fit !px-2.5 text-xs") : buttonClasses("ghost", "sm", "w-fit");
+  const icon = small ? 14 : 16;
   if (where.source.kind === "application/pdf") {
     return (
-      <a href={`${url}#page=${where.page}`} target="_blank" rel="noopener noreferrer" className={buttonClasses("ghost", "sm", "w-fit")}>
-        <ArrowSquareOutIcon size={16} weight="bold" aria-hidden />
+      <a href={`${url}#page=${where.page}`} target="_blank" rel="noopener noreferrer" className={button}>
+        <ArrowSquareOutIcon size={icon} weight="bold" aria-hidden />
         Open the scan at page {where.page}
       </a>
     );
@@ -54,8 +57,8 @@ export function ScanSpot({ projectId, where, kept }: { projectId: string; where:
   const box = partBox(where.part);
   return (
     <span className="grid gap-2">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={buttonClasses("ghost", "sm", "w-fit")}>
-        {open ? <EyeSlashIcon size={16} weight="bold" aria-hidden /> : <EyeIcon size={16} weight="bold" aria-hidden />}
+      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={button}>
+        {open ? <EyeSlashIcon size={icon} weight="bold" aria-hidden /> : <EyeIcon size={icon} weight="bold" aria-hidden />}
         {open ? "Hide the scan" : "Show on the scan"}
       </button>
       {open ? (

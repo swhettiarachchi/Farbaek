@@ -5,8 +5,8 @@
  * how they talk, the microphone, and one button that sends, or stops what is being worked out. It stays at the foot of the assistant
  * area and never over the drawing.
  */
-import { useLayoutEffect, type KeyboardEvent, type RefObject } from "react";
-import { MicrophoneIcon, MicrophoneSlashIcon, PaperPlaneRightIcon, PlusIcon, StopIcon, XIcon } from "@/components/icons";
+import { useLayoutEffect, type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { MicrophoneIcon, MicrophoneSlashIcon, PaperPlaneRightIcon, PaperclipIcon, PlusIcon, StopIcon, XIcon } from "@/components/icons";
 
 const MODES = [
   ["push", "Push to talk"],
@@ -40,6 +40,15 @@ export interface MessageBoxProps {
   /** The line above the words: what it's hearing, what to do now, or why something can't be done. */
   hint: string | null;
   ready: { open: boolean; toggle(from: HTMLButtonElement): void };
+  /** An old plan's photos or scans to go with the words (stage 366), or null where none can be read. */
+  attach: {
+    /** The scans chosen, above the words: null when there are none. */
+    shown: ReactNode;
+    /** Something is chosen, so there is something to send without a word. */
+    ready: boolean;
+    choose(): void;
+    paste(files: File[]): void;
+  } | null;
   voice: {
     listening: boolean;
     live: boolean;
@@ -57,7 +66,7 @@ export interface MessageBoxProps {
   };
 }
 
-export function MessageBox({ input, text, onText, onKey, onTouchWords, enterSends, working, onSend, onStop, hint, ready, voice }: MessageBoxProps) {
+export function MessageBox({ input, text, onText, onKey, onTouchWords, enterSends, working, onSend, onStop, hint, ready, attach, voice }: MessageBoxProps) {
   const { listening, live, mode, off } = voice;
   useLayoutEffect(() => fitToWords(input.current), [input, text, listening]);
   const onModeKey = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -67,7 +76,14 @@ export function MessageBox({ input, text, onText, onKey, onTouchWords, enterSend
     voice.setMode(mode === "push" ? "live" : "push");
     window.setTimeout(() => group.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus(), 0);
   };
-  const empty = !text.trim();
+  const empty = !text.trim() && !attach?.ready;
+  // A screenshot or a file copied from a folder comes in as a scan; words are pasted as words.
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = [...e.clipboardData.files];
+    if (!attach || files.length === 0) return;
+    e.preventDefault();
+    attach.paste(files);
+  };
   // With new words written, the button sends them; with none, it stops what is being worked out.
   const stops = working && empty;
   const micLabel = listening ? (live ? "Stop live talk" : "Stop and send") : mode === "live" ? "Start live talk" : "Hold to talk";
@@ -75,6 +91,7 @@ export function MessageBox({ input, text, onText, onKey, onTouchWords, enterSend
     <div className="shrink-0 border-t border-line bg-surface p-2">
       <div role="status">{hint ? <p className="px-2 pb-1.5 text-label text-ink-2">{hint}</p> : null}</div>
       <div className="rounded-sm border border-line-strong bg-surface transition-colors duration-150 focus-within:border-accent">
+        {attach?.shown}
         {listening ? (
           <p aria-live="off" className="max-h-44 min-h-11 overflow-y-auto break-words px-3 py-2.5 text-base text-ink">
             {voice.interim || <span className="text-ink-3">Listening…</span>}
@@ -93,7 +110,8 @@ export function MessageBox({ input, text, onText, onKey, onTouchWords, enterSend
               onKeyDown={onKey}
               onFocus={onTouchWords}
               onPointerDown={onTouchWords}
-              placeholder="Ask, or say what to change"
+              onPaste={onPaste}
+              placeholder={attach?.ready ? "Say what to do with it, or just send it" : "Ask, or say what to change"}
               className="block max-h-44 min-h-11 w-full resize-none bg-transparent px-3 py-2.5 text-base text-ink placeholder:text-ink-3 focus:outline-none lg:min-h-[4.5rem] lg:pointer-fine:text-sm"
             />
           </label>
@@ -114,6 +132,11 @@ export function MessageBox({ input, text, onText, onKey, onTouchWords, enterSend
           >
             {ready.open ? <XIcon size={16} weight="bold" aria-hidden /> : <PlusIcon size={16} weight="bold" aria-hidden />}
           </button>
+          {attach ? (
+            <button type="button" aria-label="Add an old plan: a photo, a scan or a PDF" title="Add an old plan" onClick={attach.choose} className={`${ROUND} text-ink-2 hover:bg-canvas-2 hover:text-ink`}>
+              <PaperclipIcon size={16} weight="bold" aria-hidden />
+            </button>
+          ) : null}
           {off ? (
             <span className="min-w-0 flex-1 px-2 text-xs text-ink-3">Type only here</span>
           ) : (
@@ -126,11 +149,11 @@ export function MessageBox({ input, text, onText, onKey, onTouchWords, enterSend
                   aria-checked={mode === m}
                   tabIndex={mode === m ? 0 : -1}
                   onClick={() => voice.setMode(m)}
-                  className={`relative min-h-11 whitespace-nowrap px-2 text-xs font-medium max-[18em]:!px-[8px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-accent ${mode === m ? "text-ink" : "text-ink-3 hover:text-ink-2"}`}
+                  className={`relative min-h-11 whitespace-nowrap px-1.5 text-xs font-medium max-[18em]:!px-[8px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-accent ${mode === m ? "text-ink" : "text-ink-3 hover:text-ink-2"}`}
                 >
                   {label}
                   {/* The chosen way is marked by a short rule under its name, as well as its colour. */}
-                  <span aria-hidden className={`absolute inset-x-2 bottom-2 h-0.5 rounded-full transition-opacity duration-150 ${mode === m ? "bg-ink opacity-100" : "opacity-0"}`} />
+                  <span aria-hidden className={`absolute inset-x-1.5 bottom-2 h-0.5 rounded-full transition-opacity duration-150 ${mode === m ? "bg-ink opacity-100" : "opacity-0"}`} />
                 </button>
               ))}
             </div>

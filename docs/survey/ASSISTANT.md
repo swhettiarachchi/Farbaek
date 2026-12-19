@@ -33,7 +33,7 @@ Talk or type to the plan (stage 195, [ADR 0210](../adr/0210-survey-drafting-assi
    - each change must be named by its own words: a layer by its name, the paper by A3, a sheet switch by what it is, a lot by its name (or "this" with it picked), a side by north, east, south or west, a scale as a scale, decimals by which ones; units come from the words (feet or metres, perches or square metres), never from the model;
    - English instructions are held to this word by word; in Sinhala, where the words for layers and sides aren't all known yet, the card is the check;
    - points must be the project's, and lots, roads, adjoining lands, lines and notes must be on the plan;
-   - the model's own sentence may hold no digit or number word;
+   - the model's own sentence may hold no digit or number word; a general explanation is held to that sentence by sentence, and to saying nothing of this plan ([`explain.ts`](../../src/core/survey/assistant/explain.ts), [ADR 0375](../adr/0375-the-assistant-explains-in-words.md));
    - at most 12 steps a spoken instruction, 30 a typed one;
    - what fails is listed with its reason, or becomes a question.
 5. **What comes of it.**
@@ -45,7 +45,8 @@ Talk or type to the plan (stage 195, [ADR 0210](../adr/0210-survey-drafting-assi
 | Today's date | the date the surveyor signs under, surveyed on, partitioned on | The date is the surveyor's own day, put there by code; the operation carries none. Into an empty date, read by the local rules, with the device's day within two days of the server's: at once, and the change says the date. Read by the model, over a date that stands, on an approved version, on a copy of an old plan (made again, or drawn from its figures), or when the clocks don't agree: in a card that says the date and what it replaces |
 | Confirm | lots, roads, adjoining lands, lines, title fields, notes, scale and decimals | A card: the change marked on the sheet, each value large with its role, a tick to leave any out; Apply is one undo step and stays at the card's foot. A new or reshaped lot also shows the engine's computed extent, and a warning when it overlaps another lot or its legs cross; the read-back says so too. Dictated bearings show their marks (45° 30′ 15″) |
 | Caution | removing a lot, road, adjoining land, line or note | As confirm, named in full; a lot goes with the adjoining lands written beside it |
-| Answer | total area, lot areas, perimeters, checks, what's missing, the scale, the old plan's list, ready to print, the points, the dimensions | Computed by the engine ([`answer.ts`](../../src/core/survey/assistant/answer.ts)); the computed area beside, never instead of, a stated extent |
+| Answer | total area, lot areas, perimeters, checks, what's missing, the scale, the old plan's list, ready to print, the points, the dimensions, what a short form means on this plan | Computed by the engine ([`answer.ts`](../../src/core/survey/assistant/answer.ts)); the computed area beside, never instead of, a stated extent |
+| Explanation | what a word of surveying means, how something is done here, a hello (stage 366) | The AI's own words in a card that says so, beside whatever else was asked. Never a figure, a name from the plan, what a short form stands for, or what the law requires |
 | Hand-over | divide a lot; dictated legs or coordinates | The divide panel, or the Import step's typed tables, filled in for checking there; the plan is saved first |
 | Never | points, coordinates, the coordinate system, approval, the surveyor, exports | Said so, with where it's done |
 
@@ -125,6 +126,20 @@ Read-backs go the other way: digit by digit, "decimal" for the point, degrees, m
 - **What went wrong is named** ([`claude-status.ts`](../../src/server/ai/claude-status.ts)): when Claude won't take a request until Farbaek changes something, the reply says that trying again won't help and that the ready messages still work, and Office Space's Health page says which it is.
 - **Common questions are read first by tested rules,** misspelt ones too ([`questions.ts`](../../src/core/survey/assistant/questions.ts)).
 
+## An old plan read in the chat (stage 366)
+
+A photo, scan or PDF of an old plan is added in the conversation (the paperclip, a drop on the panel, or a paste) and goes onto the plan that is open ([ADR 0374](../adr/0374-an-old-plan-read-in-the-chat-goes-onto-the-open-plan.md)).
+
+- **What is sent, and when.** Nothing until Send, with a line over the box that says who reads it. The scans go to `POST /app/survey/<project>/old-plan` with the plan as it is on the screen. The route checks the person, the project, the scans and the day's share, then says each part of the read as it comes in. Stop ends it.
+- **The list.** Each piece of the old plan is one of five things: different on the two plans, not on your plan yet, needs a look, on your plan already, not for this plan ([`merge.ts`](../../src/core/survey/oldplan/merge.ts)). It says what the paper prints, what the plan has, which page and part, and why. New and clear is ticked; a difference is chosen one by one; what wasn't read clearly is never ticked. The sheet shows the plan with the ticked ones on, marked, before anything is put on.
+- **Side by side.** The two plans full screen, with the part of the paper each item came from. On a phone, one at a time with a switch.
+- **The figures** are compared and never carried ([`against-plan.ts`](../../src/core/survey/oldplan/against-plan.ts)): sides, extents and coordinates that differ, and points on one plan only. Differences that matter hold approval until the surveyor says the survey's figures stand.
+- **Put on and take back.** One press, one step of undo. "Put the confirmed dates on the plan" puts on that part and keeps the other ticks in the list. Take back removes that import later, even after a save, gives each value the mark it had before, and leaves what was changed since ([`take-back.ts`](../../src/core/survey/oldplan/take-back.ts)). The plan's history says both.
+- **The report** ([`import-report.ts`](../../src/core/survey/oldplan/import-report.ts)) is counted from the plan whenever it is shown: what is still not on it, what differs, what waits for a word, what was brought over. It is in the project's printed report too, and never says "verified".
+- **In the surveyor's words** ([`ask.ts`](../../src/core/survey/oldplan/ask.ts)), with no model: "Add the original title to my current plan", "Check whether all the old point numbers are included", "Compare the dates in both plans", "Show me which information has not been transferred", "Update the existing plan using the confirmed information", "Check everything again before printing". A question is answered before anything is offered. "Except the dates" leaves that part out; any other "don't" shows the list and puts nothing on.
+- **The same scan again** opens the list that is there, and nothing is sent. The read in hand and its ticks are kept in that browser for a week, for that person, and go when they sign out. What was unticked stays unticked.
+- **On the Sample** a made-up old plan can be tried. A person's own scans are refused there.
+
 ## Beside the sheet (stage 363)
 
 - **The conversation.** What the surveyor said and what came of it, oldest first: the last twelve instructions from the project's record, then this visit's. A turn that was done says what changed, change by change, with Take back. A change that waits shows its card in the conversation. The switch at the head of the column ("Assistant", "Plan tools") gives the tools back; the choice is kept in the browser. Picking something and asking for its details shows the tools for that moment.
@@ -182,6 +197,8 @@ Shift, Ctrl or Cmd plus a tap, or "Select several" on phones, picks items in ord
 - [`fieldreview.test.ts`](../../src/core/survey/assistant/fieldreview.test.ts): what the field test's review found: values said without commas, notes on lots, refusals that caught too much, legs, layers and scales.
 - [`proactive.test.ts`](../../src/core/survey/assistant/proactive.test.ts): today's date, what is done at once, what a change replaces, the owner's example requests read without AI, the answers about the whole plan, what a change did to the checks, what the assistant brings up, and what the model is told.
 - [`messages.test.ts`](../../src/core/survey/assistant/messages.test.ts): every ready message read by the local rules, those to finish, and the kept ones. [`questions.test.ts`](../../src/core/survey/assistant/questions.test.ts): common questions, misspelt too. [`wire.test.ts`](../../src/core/survey/assistant/wire.test.ts): the flat answer turned into each operation.
+- [`old-plan-chat.test.ts`](../../src/app/app/survey/old-plan-chat.test.ts): the twelve situations of the owner's brief through the real route, merge, save, report and PDF, with a labelled fake model; and what happens when a read fails, is stopped or is refused. Beside it, each part's own tests in [`src/core/survey/oldplan/`](../../src/core/survey/oldplan/).
+- [`explain.test.ts`](../../src/core/survey/assistant/explain.test.ts): what an explanation may not say, two questions asked at once, and short forms answered from the plan's own list.
 - [`answer-format.test.ts`](../../src/server/ai/answer-format.test.ts): the size of every form Survey Studio sends, and what a form may not have.
 - [`assistant.test.ts`](../../src/server/survey/assistant.test.ts) (server): metering, refunds, roles and what the model is sent, with a labelled fake model; the browser's day taken only when it is near the server's.
 - [`survey-studio.test.ts`](../../tests/db/survey-studio.test.ts): v96's constraint, grants, roles, decisions, retention and cascade, and a local change recorded as `local`.

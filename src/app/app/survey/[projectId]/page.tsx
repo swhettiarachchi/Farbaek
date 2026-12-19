@@ -192,7 +192,7 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
   const sketchPhotos = step === "draft" && jobClient && doc.sketch ? await loadSketchPhotos(jobClient, projectId, doc.sketch.readAt) : [];
   // The scans an old plan was read from, where the surveyor chose to keep them (stage 360, ADR 0367): asked of the database, never
   // read off the plan. And why a plan can't be drawn from the old plan's figures here, when it can't.
-  const keptScans = step === "draft" && jobClient ? await loadKeptScans(jobClient, projectId) : { ready: false, scans: [] };
+  const keptScans = (step === "draft" || step === "plan") && jobClient ? await loadKeptScans(jobClient, projectId) : { ready: false, scans: [] };
   // Corners an earlier press worked out from the figures, when the plan couldn't be saved after them, are the one case a plan is
   // drawn among points: the import's own record says what they are.
   const onlyFigurePoints = data.sources.length > 0 && data.sources.every((s) => s.settings.oldPlanFigures === true);
@@ -491,7 +491,12 @@ export default async function SurveyProjectPage({ params, searchParams }: { para
       {step === "plan" && anything ? <NeedsYou doc={doc} points={data.points} findings={view.findings} base={base} projectId={projectId} baseVersion={data.drawing.version} readOnly={readOnly} approved={Boolean(approval)} /> : null}
 
       {step === "plan" ? (
-        <AssistantProvider earlier={assistHistory} serverDay={now.toISOString().slice(0, 10)}>
+        <AssistantProvider
+          earlier={assistHistory}
+          serverDay={now.toISOString().slice(0, 10)}
+          // An old plan uploaded beside the open one (stage 366). On the Sample nothing is sent anywhere: a made-up one can be tried.
+          oldPlanSetup={ctx.current && (sample || !readOnly) ? { projectId, orgId: ctx.current.id, userId: sample ? null : me, provider: readAi?.provider ?? "Anthropic", off: sample ? "Nothing is sent from the Sample, so your own scans can't be read here. Start a project to read an old plan of yours, or use the sample one." : aiOff(readAi), canKeep: keptScans.ready, sample } : null}
+        >
         <PlanEditorHost
           focusPoint={focusPoint}
           corrections={data.corrections}

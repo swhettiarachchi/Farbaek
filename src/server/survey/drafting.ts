@@ -19,12 +19,13 @@
  */
 import { createHash } from "node:crypto";
 import { approxTokens, reserveUnits } from "@/core/billing/rate-card";
-import { acceptDraft, placeSources, rawTokens, type DraftResult } from "@/core/survey/ai-draft";
-import { READ_SOURCES_MAX, surveyDocumentSchema, type ReadSource, type SurveyDocument } from "@/core/survey/document";
+import { acceptDraft, rawTokens, type DraftResult } from "@/core/survey/ai-draft";
+import { surveyDocumentSchema, type SurveyDocument } from "@/core/survey/document";
 import { INVISIBLE } from "@/core/survey/import/delimited";
-import { mergeFigures, type FiguresOutput } from "@/core/survey/oldplan/figures";
-import { withInventory, type InventorySaid } from "@/core/survey/oldplan/inventory";
+import type { FiguresOutput } from "@/core/survey/oldplan/figures";
+import type { InventorySaid } from "@/core/survey/oldplan/inventory";
 import type { InventoryOutput } from "@/core/survey/oldplan/lines";
+import { figuresCantBeKept, joinRead, type RawRead } from "@/core/survey/oldplan/read";
 import type { FiguresRead } from "@/core/survey/oldplan/start";
 import { failureCode, type ClaudeFailure } from "@/server/ai/claude-status";
 import type { ProviderUsage } from "@/server/ai/contract-drafter";
@@ -82,6 +83,9 @@ export type FiguresSaid = FiguresRead;
 
 export type SurveyDraftValue = DraftResult & { model: string; figures?: FiguresSaid; /** What the list of the paper's writing came to (stage 361): present on every read of a photo or scan. */ inventory?: InventorySaid };
 
+/** The parts of a read of a photo or scan, each said as it comes back: the plan's details, its writing, and its figures copied twice. */
+export type ReadPart = "details" | "writing" | "figures";
+
 /** A scan as the plan's list names it: the surveyor's file name without anything unseen in it, or its place in the read. */
 export function scanName(name: string | undefined, index: number): string {
   const seen = [...(name ?? "")].filter((c) => !INVISIBLE.test(c)).join("").replace(/\s+/g, " ").trim().slice(0, 200);
@@ -99,39 +103,6 @@ const sumUsage = (list: readonly (ProviderUsage | null)[]): ProviderUsage | null
     cacheReadTokens: (a.cacheReadTokens ?? 0) + (b.cacheReadTokens ?? 0),
   }));
 };
-
-/**
- * The copies of the figures, joined to a read that came back (stage 360). The first copy stands as the figures and the second beside
- * it wherever it differs; with one copy nothing can be called agreed. A deed, or a page that prints no figures, changes nothing, and
- * figures an earlier read left stay. Nothing here checks a figure: the tested core does that wherever the record is shown.
- */
-const FIGURES_DRAWN_SAID = "This plan was drawn from the old plan's figures it already keeps, so they were left as they are and not read again. To read the figures afresh, start another plan from the old plan.";
-const SCANS_FULL_SAID = `This plan has been read from ${READ_SOURCES_MAX} scans already, the most it keeps track of, so the figures weren't read. Start another plan from this old plan.`;
-
-export function withFigures(result: DraftResult, copies: readonly (FiguresOutput | null)[], sent: readonly ReadSource[], at: string, before: SurveyDocument): { document: SurveyDocument; figures: FiguresSaid } {
-  const got = copies.filter((c): c is FiguresOutput => c !== null);
-  const none = (missed: string): { document: SurveyDocument; figures: FiguresSaid } => ({ document: result.document, figures: { reads: got.length === 2 ? 2 : got.length === 1 ? 1 : 0, lots: 0, sides: 0, coordinates: 0, replaces: false, dropped: [], questions: [], missed } });
-  // A plan drawn from its figures keeps them as they were then: its points came from them.
-  if (before.detailsRead?.figures?.drawn) return none(FIGURES_DRAWN_SAID);
-  if (got.length === 0) return none("The old plan's bearings and distances couldn't be copied this time, so none are kept. Read it again for them; the details that were read are not affected.");
-  const listed = placeSources(result.document.detailsRead?.sources ?? [], sent);
-  if (listed.place.some((p) => p < 0)) return none(SCANS_FULL_SAID);
-  const merged = mergeFigures(got[0]!, got[1] ?? null, at, listed.place.map((p) => p + 1));
-  // A page the file doesn't have is its first page, as for a detail.
-  const record = { ...merged.record, lots: merged.record.lots.map((l) => ({ ...l, page: l.page <= (listed.sources[l.file - 1]?.pages ?? 1) ? l.page : 1 })) };
-  const said: FiguresSaid = {
-    reads: got.length === 2 ? 2 : 1,
-    lots: record.lots.length,
-    sides: record.lots.reduce((n, l) => n + l.legs.length, 0),
-    coordinates: record.coordinates.length,
-    replaces: before.detailsRead?.figures !== undefined,
-    dropped: merged.dropped,
-    questions: merged.questions,
-  };
-  if (record.lots.length === 0 && record.coordinates.length === 0) return { document: result.document, figures: { ...said, replaces: false } };
-  const read = result.document.detailsRead;
-  return { document: { ...result.document, detailsRead: { ...(read ?? { toPlace: [], legend: [] }), at, sources: listed.sources, figures: record } }, figures: said };
-}
 
 interface Common {
   orgId: string;
@@ -223,7 +194,7 @@ export async function draftSurveyPlan(deps: Deps, source: ModelSource<SurveyDraf
  * "Read an old plan": photos or scans of an earlier plan or deed, read into the plan's details, each with where it was read (stage
  * 360). With `figures`, the old plan's printed bearings, distances and extents are copied too, twice, and kept as a record.
  */
-export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDrafter>, input: Common & { images: ReadRequest["images"]; figures?: boolean }): Promise<WriteResult<SurveyDraftValue>> {
+export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDrafter>, input: Common & { images: ReadRequest["images"]; figures?: boolean; /** Ends the read when the surveyor stops it or leaves the page. */ signal?: AbortSignal; /** Told of each part as it comes back, with whether it did. */ onPart?: (part: ReadPart, came: boolean) => void }): Promise<WriteResult<SurveyDraftValue & { raw: RawRead }>> {
   const role = await requireContributor(deps, input.orgId);
   if (!role.ok) return role;
   if (input.images.length < 1 || input.images.length > PHOTO_LIMITS.count) return fail("INVALID_REQUEST", `Choose one to ${PHOTO_LIMITS.count} photos or PDF scans.`);
@@ -239,14 +210,14 @@ export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDra
   const detailTokens = approxTokens(SURVEY_READ_PROMPT) + approxTokens(surveyReadMessage()) + scanTokens;
   // The figures aren't asked for, or paid for, where they couldn't be kept: a plan already drawn from its figures, or one whose
   // list of scans is full.
-  const kept = input.document.detailsRead;
-  const notCopied = !input.figures ? null : kept?.figures?.drawn ? FIGURES_DRAWN_SAID : placeSources(kept?.sources ?? [], sent).place.some((p) => p < 0) ? SCANS_FULL_SAID : null;
+  const notCopied = input.figures ? figuresCantBeKept(input.document, sent) : null;
   const copy = input.figures === true && notCopied === null;
   const figureTokens = copy ? 2 * (approxTokens(SURVEY_FIGURES_PROMPT) + approxTokens(surveyFiguresMessage(2)) + scanTokens) : 0;
   const listTokens = approxTokens(SURVEY_INVENTORY_PROMPT) + approxTokens(surveyInventoryMessage()) + scanTokens;
   let copies: (FiguresOutput | null)[] = [];
   let list: InventoryOutput | null = null;
-  return run(
+  const came: { raw?: RawRead } = {};
+  const read = await run(
     deps,
     source,
     { ...input, operation: "survey_read", promptTokens: detailTokens + listTokens + figureTokens, manual: MANUAL_SURVEY_READ, answers: copy ? 4 : 2 },
@@ -254,12 +225,18 @@ export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDra
       // The details, the list of the paper's writing and the two copies of the figures at once: one of the others that fails is left
       // out, never the read with it.
       const lost = { ok: false as const, failure: "PROVIDER_ERROR" as const, usage: null };
-      const figures = (pass: 1 | 2): Promise<SurveyFiguresOutcome | null> => (copy ? Promise.resolve().then(() => d.figures({ images: input.images, pass })).catch(() => lost) : Promise.resolve(null));
-      const [details, listed, first, second] = await Promise.all([
-        Promise.resolve().then(() => d.read({ images: input.images })).catch((): SurveyDraftOutcome => lost),
-        Promise.resolve().then(() => d.inventory({ images: input.images })).catch((): SurveyInventoryOutcome => lost),
-        figures(1),
-        figures(2),
+      const figures = (pass: 1 | 2): Promise<SurveyFiguresOutcome | null> => (copy ? Promise.resolve().then(() => d.figures({ images: input.images, pass }, input.signal)).catch(() => lost) : Promise.resolve(null));
+      const told = <T extends { ok: boolean }>(part: ReadPart, outcome: T): T => {
+        input.onPart?.(part, outcome.ok);
+        return outcome;
+      };
+      const [details, listed, [first, second]] = await Promise.all([
+        Promise.resolve().then(() => d.read({ images: input.images }, input.signal)).catch((): SurveyDraftOutcome => lost).then((o) => told("details", o)),
+        Promise.resolve().then(() => d.inventory({ images: input.images }, input.signal)).catch((): SurveyInventoryOutcome => lost).then((o) => told("writing", o)),
+        Promise.all([figures(1), figures(2)]).then(([a, b]) => {
+          if (copy) input.onPart?.("figures", a?.ok === true || b?.ok === true);
+          return [a, b] as const;
+        }),
       ]);
       copies = [first, second].map((f) => (f?.ok ? f.output : null));
       list = listed.ok ? listed.output : null;
@@ -267,18 +244,13 @@ export async function readSurveyPhotos(deps: Deps, source: ModelSource<SurveyDra
       return details.ok ? { ...details, usage: usage ?? details.usage } : { ...details, usage };
     },
     (o) => {
-      const at = new Date();
-      const result = acceptDraft(o.output, { document: input.document, points: input.points, source: "ai_photo", brief: "", now: at, sources: sent });
-      const figured = !input.figures
-        ? { document: result.document }
-        : notCopied !== null
-          ? { document: result.document, figures: { reads: 0 as const, lots: 0, sides: 0, coordinates: 0, replaces: false, dropped: [], questions: [], missed: notCopied } }
-          : withFigures(result, copies, sent, at.toISOString(), input.document);
-      // The list last, so each line can be joined to the details this read put on the plan.
-      const listedDoc = withInventory({ document: figured.document, accepted: result.accepted }, list, sent, at.toISOString());
-      return { ...result, ...figured, document: listedDoc.document, inventory: listedDoc.inventory };
+      const raw: RawRead = { at: new Date().toISOString(), model: o.usage.model, sources: sent, details: o.output, copies: copy ? copies : null, ...(notCopied !== null ? { notCopied } : {}), list };
+      came.raw = raw;
+      return joinRead(raw, input.document, input.points);
     },
   );
+  if (!read.ok) return read;
+  return { ok: true, value: { ...read.value, raw: came.raw! } };
 }
 
 /**

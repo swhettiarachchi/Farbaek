@@ -66,6 +66,7 @@ import { buttonClasses } from "@/components/ui/button";
 import { StatusGlyph } from "@/components/ui/status-badge";
 import { inputClasses } from "@/components/ui/field";
 import { useAssistant } from "./assistant/assistant-context";
+import { importNote, saysTakenBack } from "@/core/survey/oldplan/take-back";
 import { AssistantPanel, type EditorBridge } from "./assistant/assistant-panel";
 import { handoffKey } from "./assistant/handoff";
 import { CodesPanel, SheetFields, describeSelection, type SurveyorOption } from "./plan-panels";
@@ -225,7 +226,9 @@ export function PlanEditor(props: PlanEditorProps) {
   // The assistant's change while it waits for Apply, shown on the sheet, and what the last turn changed, marked until the next.
   const [previewOps, setPreviewOps] = useState<PlanOp[] | null>(null);
   const [marks, setMarks] = useState<string[]>([]);
-  const preview = useMemo(() => (previewOps ? applyOps(doc, previewOps, props.points) : null), [doc, previewOps, props.points]);
+  // An old plan's details while their list is open (stage 366): the whole plan with them on. A change that waits for Apply is shown first.
+  const [whole, setWhole] = useState<{ doc: SurveyDocument; marks: string[] } | null>(null);
+  const preview = useMemo(() => (previewOps ? applyOps(doc, previewOps, props.points) : whole ? ({ ok: true, doc: whole.doc, touched: whole.marks } as const) : null), [doc, previewOps, whole, props.points]);
   // The codes on the points the library doesn't know, for the Codes tab's suggestions (ADR 0246): worked out only while it's open.
   const unknown = useMemo(() => (tab === "codes" ? unknownCodes(props.points, doc.codes, GRAMMAR[doc.grammar ?? "farbaek"]) : []), [tab, props.points, doc.codes, doc.grammar]);
   // Someone who can't change the plan sees the field points as set on their screen (stage 344); the plan itself is as saved.
@@ -239,11 +242,15 @@ export function PlanEditor(props: PlanEditorProps) {
     [shown, doc.surveyorUserId, props.points, props.corrections, props.crsId, props.crsConfirmation, props.pointsFromOldPlan, props.surveyors, props.approval, props.approvedSurveyor, dirty, baseVersion],
   );
   // As a changed plan is checked: nobody's approval, the surveyor the plan names, and nothing previewed.
-  const checksOf = useCallback(
-    (document: SurveyDocument): Finding[] =>
-      buildPlan({ points: props.points, corrections: props.corrections, document, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: props.surveyors.find((s) => s.userId === document.surveyorUserId) ?? null, approval: null, pointsFromOldPlan: props.pointsFromOldPlan === true }).findings,
+  const planOf = useCallback(
+    (document: SurveyDocument) =>
+      buildPlan({ points: props.points, corrections: props.corrections, document, crsId: props.crsId, crsConfirmation: props.crsConfirmation, surveyor: props.surveyors.find((s) => s.userId === document.surveyorUserId) ?? null, approval: null, pointsFromOldPlan: props.pointsFromOldPlan === true }),
     [props.points, props.corrections, props.crsId, props.crsConfirmation, props.pointsFromOldPlan, props.surveyors],
   );
+  const checksOf = useCallback((document: SurveyDocument): Finding[] => planOf(document).findings, [planOf]);
+  // While something is previewed, what the assistant answers from is the plan as it is, never the plan as it might be.
+  const previewing = preview?.ok === true;
+  const asItIs = useMemo(() => (previewing ? planOf(doc) : null), [previewing, planOf, doc]);
   // What the saved plan's checks said (stage 365), so the assistant can tell which came up with the edits since: worked out once for each
   // save, after the first edit is drawn, so that edit never waits for it.
   const edited = useDeferredValue(dirty);
@@ -359,7 +366,10 @@ export function PlanEditor(props: PlanEditorProps) {
     startSaving(async () => {
       // A call that never reached the server (the connection dropped) is a failed save like any other: said here, and whoever was
       // waiting on it (a press of Print) is told, so nothing stays waiting for good.
-      const r = await saveSurveyDrawingAction({ projectId: props.projectId, baseVersion, document: doc }).catch(() => ({ status: "error" as const, message: "The plan couldn't be saved: Farbaek couldn't be reached. Check the connection, then save again.", version: undefined }));
+      // A scan taken back since the last save is named in what is sent, so the save lets its lines go, and no others (stage 366).
+      const sent = saysTakenBack(history.savedDoc, doc, new Date().toISOString());
+      const note = importNote(history.savedDoc, doc);
+      const r = await saveSurveyDrawingAction({ projectId: props.projectId, baseVersion, document: sent, ...(note ? { note } : {}) }).catch(() => ({ status: "error" as const, message: "The plan couldn't be saved: Farbaek couldn't be reached. Check the connection, then save again.", version: undefined }));
       if (r.status === "done" && r.version) {
         setBaseVersion(r.version);
         props.onSaved?.(r.version);
@@ -1012,8 +1022,11 @@ export function PlanEditor(props: PlanEditorProps) {
   const bridge: EditorBridge = {
     projectId: props.projectId,
     doc,
+    current: () => docRef.current,
     points: props.points,
-    plan,
+    plan: asItIs ?? plan,
+    previewed: previewing ? plan : null,
+    sheet: { page, hidden, marks: markSet, label: `Plan sheet, ${plan.sheet.paper} ${shown.settings.orientation}, scale 1:${plan.sheet.scale ?? "not set"}` },
     // A corner picked on a line is "this point" to the assistant.
     selection: picked.length ? picked : draw.part && "index" in draw.part && draw.partPoints[0] ? [`pt:${(draw.partPoints[0] as SurveyPoint).id}`] : selected ? [selected] : [],
     readOnly,
@@ -1022,6 +1035,14 @@ export function PlanEditor(props: PlanEditorProps) {
     approved: Boolean(props.approval),
     dirty,
     setPreview: (ops) => setPreviewOps(withSlots(ops)),
+    setWhole,
+    replace: (next) => {
+      if (readOnly) return { ok: false, error: readOnly };
+      docRef.current = next;
+      pushDocument(next);
+      setMessage(null);
+      return { ok: true };
+    },
     apply: (ops): Applied => {
       if (readOnly) return { ok: false, error: readOnly };
       const r = applyOps(docRef.current, withSlots(ops), props.points);
@@ -1082,6 +1103,7 @@ export function PlanEditor(props: PlanEditorProps) {
     openEntry: (op) => handOver({ kind: "entry", op }, "import"),
     goto: go,
     checksOf,
+    planOf,
     before,
   };
   const hasAssistant = props.assistantAiOff !== undefined && assistant !== null;

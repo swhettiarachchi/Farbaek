@@ -10,21 +10,27 @@
  *   on the plan; the picked points are taken in the order picked.
  * - The model's own words carry no figures: a reply with a digit or a number
  *   word is replaced, so every number on screen came from the surveyor or the
- *   engine.
+ *   engine. A general explanation is held to the same, sentence by sentence
+ *   (explain.ts).
  * - At most 12 steps for a spoken instruction, 30 for a typed one.
  * - Nothing here can touch points, coordinates, the coordinate system, the
  *   approval, who the surveyor is, or the export.
  * Anything that can't be done is left out with the reason, or asked.
  */
 import { fold, hasPhrase } from "../ai-draft";
+import { entryFor } from "../codes";
 import { legIndex, lotName, type LayerId, type Lot, type SurveyDocument } from "../document";
 import type { SurveyPoint } from "../parcel";
 import type { RefMap } from "./context";
+import { EXPLAIN_MAX, explained } from "./explain";
+import { hasFigure } from "./figures";
 import { scriptOf } from "./languages";
 import { readCoordinateRows, readLegs } from "./measure";
 import { TODAY_FIELDS, type AssistField, type AssistOp, type AssistOutput, type CheckedTurn, type PlanOp } from "./ops";
 import { legFacing } from "./sides";
-import { numbersExactly, readCount, readDate, readLotName, readNumber, readPointList, readScale, saysNumber } from "./spoken";
+import { numbersExactly, readCount, readDate, readLotName, readNumber, readPointList, readScale } from "./spoken";
+
+export { hasFigure };
 
 export const OP_LIMIT = { voice: 12, typed: 30 } as const;
 
@@ -75,6 +81,7 @@ const WHAT: Record<AssistOp["op"], string> = {
   answer: "An answer",
   divide: "Dividing a lot",
   enter_measurements: "Measurements",
+  explain: "An explanation",
   ask: "A question",
   cannot: "Something it can't do",
 };
@@ -97,23 +104,6 @@ export interface CheckInput {
 /** Words that ask for today: only an instruction with one of them may put today's date anywhere. */
 const TODAY_WORDS = /\btoday(?:['’]s)?\b|\bthis day\b|අද|இன்று/i;
 const TODAY_FIELD_WORDS: Record<(typeof TODAY_FIELDS)[number], string> = { planDate: "The plan's date", surveyDate: "The survey date", partitionDate: "The partition date" };
-
-/** Number words the digit readers don't read: fractions, ordinals and Sinhala numbers, as whole words. */
-const FIGURE_WORDS = new Set([
-  // "first", "second", "once" and the Sinhala "එක" or "එකක්" ("the", "a") are left out: they're ordinary words in a question or a reply.
-  "half", "halves", "quarter", "quarters", "third", "thirds", "dozen", "dozens", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
-  "බින්දුව", "එකයි", "දෙක", "දෙකයි", "දෙකක්", "තුන", "තුනයි", "තුනක්", "හතර", "හතරයි", "හතරක්", "පහ", "පහයි", "පහක්", "හය", "හයයි", "හයක්", "හත", "හතයි", "හතක්", "අට", "අටයි", "අටක්", "නවය", "නමය", "නවයයි", "දහය", "දහයයි", "දහයක්", "විස්ස", "තිහ", "හතළිහ", "පනහ", "සියය", "සියයක්", "දහස", "දහසක්", "ලක්ෂය", "දශම", "භාගය", "බාගය", "පළමු", "දෙවන", "තුන්වන",
-]);
-
-/** Whether model text carries a figure: a digit in any script, a number word, a fraction or ordinal, or a Sinhala number word. */
-export function hasFigure(text: string): boolean {
-  if (/\p{N}/u.test(text) || saysNumber(text)) return true;
-  return text
-    .normalize("NFKC")
-    .toLowerCase()
-    .split(/[^\p{L}\p{M}]+/u)
-    .some((w) => FIGURE_WORDS.has(w));
-}
 
 /** Text as written, for matching quotes that carry values: case, runs of spaces and quotation marks aside. Punctuation stays, since "1-5" and "1, 5" read differently. */
 function asWritten(s: string): string {
@@ -199,6 +189,7 @@ export function checkTurn(input: CheckInput): CheckedTurn {
   const dropped: { what: string; why: string }[] = [];
   let question: CheckedTurn["question"] = null;
   let cannot: CheckedTurn["cannot"] = null;
+  let explain = "";
   const byNumber = new Map(points.map((p) => [p.pointId, p]));
   const byId = new Map(points.map((p) => [p.id, p]));
   const known = new Set(byNumber.keys());
@@ -594,6 +585,11 @@ export function checkTurn(input: CheckInput): CheckedTurn {
           if (op.target.trim() && !entity) return dropped.push({ what: "Looking at it", why: `"${op.target.trim()}" isn't on the plan. Pick it on the sheet, then ask again.` }), null;
           return { kind: "answer", topic: "picked", lotId: null, quote: "", ...(entity ? { entity } : {}) };
         }
+        if (op.topic === "code") {
+          const said = op.target.trim();
+          if (!/^\p{L}[\p{L}\p{N}]{0,11}$/u.test(said) || !writtenIn(instruction, said, 1)) return dropped.push({ what: "What a short form means", why: "Say which one, as the plan writes it." }), null;
+          return { kind: "answer", topic: "code", lotId: null, quote: "", code: entryFor(doc.codes, said)?.code ?? said };
+        }
         const lot = op.target ? lotOf(op.target) : null;
         return { kind: "answer", topic: op.topic, lotId: lot?.id ?? null, quote: "" };
       }
@@ -650,6 +646,13 @@ export function checkTurn(input: CheckInput): CheckedTurn {
         r.problems.forEach((p) => drop("A point", p));
         return r.rows.length ? { kind: "measure", mode: "coordinates", rows: r.rows, quote: op.quote } : null;
       }
+      case "explain": {
+        const shown = explained(op.text, doc, points);
+        if (!shown) return dropped.push({ what: "An explanation", why: "It gave a figure or a detail that only the plan may give, so it isn't shown. Ask about your plan, or ask it another way." }), null;
+        // Two questions can come back as two explanations: each is kept, a paragraph to itself, as far as there is room.
+        if (explain.length + shown.length <= EXPLAIN_MAX * 2) explain = explain ? `${explain}\n${shown}` : shown;
+        return null;
+      }
       case "ask":
         if (!question && op.question.trim() && !hasFigure(op.question)) question = { text: op.question.trim().slice(0, 300), choices: op.choices.filter((c) => c.trim() && !hasFigure(c)).slice(0, 4).map((c) => c.trim().slice(0, 80)) };
         return null;
@@ -660,5 +663,5 @@ export function checkTurn(input: CheckInput): CheckedTurn {
   }
 
   const say = input.output.say.trim();
-  return { say: say && !hasFigure(say) ? say.slice(0, 300) : "", ops: out, dropped, question, cannot };
+  return { say: say && !hasFigure(say) ? say.slice(0, 300) : "", ops: out, dropped, question, cannot, explain };
 }
